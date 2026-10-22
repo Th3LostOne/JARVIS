@@ -28,14 +28,32 @@
   "open excel"
   "open powerpoint"
   "open league of legends"
-  "open osu"
-  "open antigravity"
+  "open iracing"                "close iracing"
+  "open assetto corsa"          "close assetto corsa"
+  "open rocket league"          "close rocket league"
+  "open wallpaper engine"
+  "open garage 61"
+  "open crew chief"
+  "open moza"
+  "open riot client"
+  "open proton vpn"
+  "open steelseries"
+  "open wireshark"
+  "open vmware"
+  "open packet tracer"
+  "open xampp"
+  "open malwarebytes"
+  "open revo uninstaller"
+
+  Also works with:  "launch [app]",  "start [app]",  "run [app]"
+  To close:         "quit [app]",  "kill [app]",  "exit [app]"
 
 ════════════════════════════════════════════════════════════════════
   WEBSITES  —  all open in Brave
 ════════════════════════════════════════════════════════════════════
 
   "open youtube"                 youtube.com
+  "open youtube music"           music.youtube.com
   "open gmail"                   mail.google.com
   "open google"                  google.com
   "open github"                  github.com
@@ -79,6 +97,7 @@
 
   Tip: "mode" is flexible — "exam time", "gaming session",
        "work setup" all work the same way.
+  Tip: saying two mode names at once launches both simultaneously.
 
 ════════════════════════════════════════════════════════════════════
   MEDIA CONTROLS
@@ -89,18 +108,93 @@
   "previous song"               Previous track
   "stop music"                  Stop playback
 
-  Add "spotify" or "music" to target Spotify directly.
-  e.g. "pause spotify"  /  "next spotify song"
+  If Spotify is not running, JARVIS will launch it automatically
+  and send the command once it loads.
 
 ════════════════════════════════════════════════════════════════════
-  VOLUME
+  NOW PLAYING
 ════════════════════════════════════════════════════════════════════
 
-  "volume up"                   Increase volume  (stepped)
-  "volume down"                 Decrease volume  (stepped)
-  "mute"                        Toggle mute
-  "set volume to 50"            Set exact level  (0 – 100)
-  "set volume to 75 percent"    Same with percent keyword
+  "what's playing"              Speaks the current track name
+  "now playing"                 ↑ same
+  "what song is playing"        ↑ same
+  "current song"                ↑ same
+  "what's on"                   ↑ same
+
+  Checks Spotify's window title first, then active browser tabs
+  (YouTube, SoundCloud, etc.) as a fallback.
+
+════════════════════════════════════════════════════════════════════
+  MUSIC IDENTIFICATION  —  ShazamIO via system audio  (free, no API key)
+════════════════════════════════════════════════════════════════════
+
+  "what song is this"           Captures 6 sec of system audio
+  "shazam this"                 ↑ same
+  "identify this song"          ↑ same
+  "what music is this"          ↑ same
+  "find this song"              ↑ same
+
+  How it works:
+    1. Records 6 seconds of whatever is playing through your speakers
+    2. Sends the audio fingerprint to ShazamIO (free — no API key needed)
+    3. Speaks the track name and artist
+    4. Opens the Spotify link + YouTube Music search in Brave
+
+  Requires:  pyaudiowpatch  (pip install pyaudiowpatch)
+             shazamio       (pip install shazamio)
+
+════════════════════════════════════════════════════════════════════
+  ANIME OST IDENTIFICATION  —  vocal removal + Shazam
+════════════════════════════════════════════════════════════════════
+
+  "what's the OST"              Full pipeline: record → strip vocals → ID
+  "anime OST"                   ↑ same
+  "what anime song is this"     ↑ same
+  "what's the background music" ↑ same
+  "what's the soundtrack"       ↑ same
+  "identify the soundtrack"     ↑ same
+  "remove the voices"           ↑ same
+
+  How it works:
+    1. Records 10 seconds of system audio
+    2. Runs Demucs to strip character voices (30–60 sec on CPU)
+    3. Sends the isolated background track to Shazam
+    4. Speaks the OST name and artist
+    5. Opens Spotify + YouTube Music in Brave
+
+  Use this when characters are talking over the OST and a plain
+  Shazam can't get a clean match.
+
+  Requires:  pyaudiowpatch  (pip install pyaudiowpatch)
+             demucs + torch  (pip install demucs torch torchaudio)
+             shazamio        (pip install shazamio)
+
+════════════════════════════════════════════════════════════════════
+  SPOTIFY PLAYLIST  —  save identified songs directly to a playlist
+════════════════════════════════════════════════════════════════════
+
+  After identifying a song with "what song is this" or "anime OST",
+  JARVIS will prompt you with the available trigger word.
+
+  Add to playlist
+    "add to [trigger]"            e.g. "add to download"
+    "add this to [trigger]"       ↑ same
+    "add this song to [trigger]"  ↑ same
+    "save to [trigger]"           ↑ same
+    "save this to [trigger]"      ↑ same
+    "put this in [trigger]"       ↑ same
+
+  One-time setup
+    "set up Spotify"              Opens browser for OAuth authorisation
+    "authorize Spotify"           ↑ same
+    "connect Spotify"             ↑ same
+
+  Configure your playlists in jarvis.py — SPOTIFY_PLAYLISTS dict:
+    "trigger word" → Spotify playlist ID
+    (right-click playlist → Share → Copy link → ID is after /playlist/)
+
+  Requires:  spotipy  (pip install spotipy)
+             Spotify Developer app at developer.spotify.com
 
 ════════════════════════════════════════════════════════════════════
   AUDIO OUTPUT  —  powered by SoundSwitch  (Alt+F11)
@@ -115,6 +209,16 @@
   Requires SoundSwitch running in the system tray.
 
 ════════════════════════════════════════════════════════════════════
+  VOLUME
+════════════════════════════════════════════════════════════════════
+
+  "volume up"                   Increase volume  (stepped)
+  "volume down"                 Decrease volume  (stepped)
+  "mute"                        Toggle mute
+  "set volume to 50"            Set exact level  (0 – 100)
+  "set volume to 75 percent"    Same with percent keyword
+
+════════════════════════════════════════════════════════════════════
   TIMERS & REMINDERS
 ════════════════════════════════════════════════════════════════════
 
@@ -122,14 +226,25 @@
     "set a timer for 5 minutes"
     "set a timer for 1 hour 30 minutes"
     "set a 30 second timer"
-    "cancel timer"               Cancels the most recent timer
+    "list timers"  /  "my timers"    Lists all active timers
+    "cancel timer"                   Cancels the most recent timer
 
-  Reminders  (speaks the message when time is up)
+  Reminders  (speaks a custom message when time is up)
     "remind me in 10 minutes to check the oven"
     "remind me in 2 hours to submit the assignment"
     "remind me in 30 seconds to stretch"
 
   Supports:  seconds, minutes, hours  (combinable)
+  Multiple timers can run at the same time.
+
+════════════════════════════════════════════════════════════════════
+  STOPWATCH
+════════════════════════════════════════════════════════════════════
+
+  "start stopwatch"             Starts timing from zero
+  "stop stopwatch"              Stops and speaks elapsed time
+  "check stopwatch"             Speaks elapsed time without stopping
+  "reset stopwatch"             Clears the stopwatch
 
 ════════════════════════════════════════════════════════════════════
   WINDOW MANAGEMENT
@@ -137,7 +252,20 @@
 
   "minimize window"             Win + Down arrow
   "maximize window"             Win + Up arrow
+  "fullscreen"                  ↑ same
   "close window"                Alt + F4
+
+  BROWSER TAB MANAGEMENT
+  ────────────────────────────────────────────
+  "close tab"                   Closes the current tab  (Ctrl+W)
+  "close this tab"              ↑ same
+  "close other tabs"            Closes all tabs except the active one
+  "close all other tabs"        ↑ same
+  "close the YouTube tab"       Closes the first tab whose title contains "YouTube"
+  "close Reddit tab"            ↑ same pattern — any site name works
+  "pop tab"                     Moves current tab to its own new window
+  "pop this tab"                ↑ same
+  "detach tab"                  ↑ same
 
 ════════════════════════════════════════════════════════════════════
   SYSTEM
@@ -146,15 +274,33 @@
   "what time is it"             Speaks the current time
   "what day is it"              Speaks today's date
   "system status"               Speaks CPU % and RAM %
-  "battery status"              Speaks battery level and charge state
+  "cpu"  /  "ram usage"         ↑ same
+  "battery"  /  "battery level" Speaks battery % and charge state
   "check my internet"           Tests connection and speaks latency
+  "am i connected"              ↑ same
   "what's my ip"                Speaks local IP address
   "what's my public ip"         Speaks external IP address
   "what's the weather"          Opens wttr.in in Brave
   "lock screen"                 Locks the workstation
-  "sleep"  /  "hibernate"       Suspends the PC
+  "sleep"  /  "hibernate"       Suspends the PC  (5 sec delay)
   "shutdown"                    Shuts down  (10 sec delay)
   "restart"  /  "reboot"        Restarts PC  (10 sec delay)
+  "abort"  /  "cancel"          Cancels a pending shutdown/restart/sleep
+                                — no wake word needed during the countdown
+
+  Power commands must be the whole phrase ("shut down", "restart the pc")
+  so "shut down discord" closes Discord instead of the PC.
+  "empty recycle bin"           Clears the recycle bin silently
+
+  Party mode (auto) — JARVIS detects when Discord is actively using your
+  mic (i.e. you're in a voice call) and automatically disables the
+  follow-up listening window for the duration of the call, so party chatter
+  is never mistaken for a follow-up command. Every command then needs
+  "jarvis" again. Turns itself back off when the call ends. No command
+  needed — it's automatic.
+
+  "party mode on"  / "discord mode on"    Manual override, force it on
+  "party mode off" / "discord mode off"   Manual override, force it off
 
 ════════════════════════════════════════════════════════════════════
   DISPLAY & THEME
@@ -164,7 +310,9 @@
   "light mode"                  Switch Windows to light mode
   "toggle dark mode"            Toggle between dark and light
   "brightness up"               Increase screen brightness
+  "increase brightness"         ↑ same
   "brightness down"             Decrease screen brightness
+  "lower brightness"            ↑ same
 
 ════════════════════════════════════════════════════════════════════
   WINDOWS SETTINGS  —  opens directly to that page
@@ -219,6 +367,13 @@
   "open appdata"                %APPDATA%
   "open jarvis"                 Jarvis install folder
 
+  Any folder above also works with a terminal instead of File Explorer:
+
+  "open terminal in jarvis"     Windows Terminal, cd'd into Jarvis folder
+  "open git bash in jarvis"     Git Bash, cd'd into Jarvis folder
+  "open terminal in downloads"  Windows Terminal, cd'd into Downloads
+  (works for any folder in the list above — no need to say the full path)
+
 ════════════════════════════════════════════════════════════════════
   NOTES
 ════════════════════════════════════════════════════════════════════
@@ -237,16 +392,66 @@
 
   "what is 5 + 3"
   "what is 100 / 4 * 2"
+  "what's 15 times 4"           Spoken: plus, minus, times, divided by
   Supports:  +  -  *  /  and parentheses
+
+════════════════════════════════════════════════════════════════════
+  UNIT CONVERSION
+════════════════════════════════════════════════════════════════════
+
+  "convert 5 miles to kilometers"
+  "convert 100 fahrenheit to celsius"
+  "convert 10 kilograms to pounds"
+  "convert 2 hours to seconds"
+
+  Supported categories:  length, weight/mass, temperature,
+                         volume, speed, area, time, data
+
+════════════════════════════════════════════════════════════════════
+  WORD DEFINITION
+════════════════════════════════════════════════════════════════════
+
+  "define [word]"
+  "what does [word] mean"
+  "meaning of [word]"
+  "definition of [word]"
+
+  Fetches from the Free Dictionary API and speaks the part of
+  speech and first definition.
+
+════════════════════════════════════════════════════════════════════
+  WIKIPEDIA LOOKUP
+════════════════════════════════════════════════════════════════════
+
+  "who is [person]"             Speaks a 2-sentence Wikipedia summary
+  "who was [person]"            ↑ same
+  "tell me about [topic]"       ↑ same
+
+  Also opens the Wikipedia article in Brave.
+
+════════════════════════════════════════════════════════════════════
+  TIME IN ANOTHER CITY
+════════════════════════════════════════════════════════════════════
+
+  "what time is it in Tokyo"
+  "what's the time in London"
+  "what time is it in New York"
+
+  Works with most major cities worldwide.
 
 ════════════════════════════════════════════════════════════════════
   FUN / RANDOM
 ════════════════════════════════════════════════════════════════════
 
+  "tell me a joke"              Fetches a joke and speaks setup + punchline
+  "make me laugh"               ↑ same
   "flip a coin"                 Heads or Tails
+  "toss a coin"                 ↑ same
   "roll a die"                  Random number 1 – 6
   "random number"               Random number 1 – 100
   "random number between 1 and 50"   Random in custom range
+  "say that again"              Repeats JARVIS's last spoken line
+  "repeat that"                 ↑ same
 
 ════════════════════════════════════════════════════════════════════
   CLIPBOARD
@@ -256,10 +461,31 @@
   "read clipboard"              ↑ same
 
 ════════════════════════════════════════════════════════════════════
-  RECYCLE BIN
+  NEWS BRIEFINGS
 ════════════════════════════════════════════════════════════════════
 
-  "empty recycle bin"           Clears the recycle bin silently
+  World News
+    "world news"
+    "what's going on in the world"
+    "what's happening in the world"
+    "latest news"  /  "news update"
+    "current events"
+    "catch me up on the news"
+    "what's in the news"
+
+    Fetches headlines from BBC, Reuters, Al Jazeera, The Guardian,
+    and NPR — narrates a spoken summary via Ollama and opens the
+    top 2 articles in Brave.
+
+  Formula 1
+    "f1 news"
+    "formula 1 news"  /  "formula one news"
+    "f1 update"  /  "f1 headlines"
+    "what's happening in f1"
+    "latest f1"
+
+    Fetches headlines from Autosport, Motorsport, Sky Sports F1,
+    RaceFans, and BBC Sport — same spoken summary + articles.
 
 ════════════════════════════════════════════════════════════════════
   JARVIS SELF-MANAGEMENT
@@ -270,21 +496,22 @@
   "reset jarvis"                ↑ same
 
 ════════════════════════════════════════════════════════════════════
-  WORLD NEWS BRIEFING
+  DISCORD  —  voice channel control via Discord RPC
 ════════════════════════════════════════════════════════════════════
 
-  "what's going on in the world"
-  "what's happening in the world"
-  "world news"
-  "latest news"
-  "current events"
-  "news update"
-  "catch me up on the news"
-  "what's in the news"
+  "join gaming on discord"       Move into the Gaming voice channel
+  "discord join gaming"          ↑ same
+  "connect to the gaming vc"     ↑ same
 
-  JARVIS fetches live headlines from BBC, Reuters, Al Jazeera,
-  The Guardian, and NPR — then narrates a spoken summary via
-  Ollama and opens the top 2 articles in Brave.
+  Channel names are configured in DISCORD_VOICE_CHANNELS inside
+  jarvis.py — map a trigger word to a Discord channel ID.
+  (Right-click channel → Copy Channel ID, requires Developer Mode on.)
+
+  First use will open a browser OAuth prompt to authorise Discord
+  access.  The token is cached so subsequent calls are instant.
+
+  Requires:  pypresence      (pip install pypresence)
+             Discord running in the background
 
 ════════════════════════════════════════════════════════════════════
   AI  —  fallback for anything not matched above
@@ -295,6 +522,28 @@
   Behaviour:
     ✓  Auto-starts Ollama if not running
     ✓  Auto-pulls llama3 on first use  (one-time download)
+
+════════════════════════════════════════════════════════════════════
+  CONVERSATIONAL MODE  —  multi-turn chat without repeating "JARVIS"
+════════════════════════════════════════════════════════════════════
+
+  After any AI / Ollama response, JARVIS opens a 20-second window.
+  Within that window you can speak follow-ups naturally — no wake
+  word needed.  The 20 seconds starts after JARVIS finishes talking,
+  so long responses never eat into your reply time.
+
+  The conversation keeps a rolling history (up to 5 exchanges) so
+  JARVIS remembers context across follow-ups.
+
+  To dismiss JARVIS from conversation mode, say any of:
+    "that's all"                 "thank you"  /  "thanks"
+    "thank you jarvis"           "goodbye"  /  "bye"
+    "stand down"                 "that will be all"
+    "never mind"                 "no thank you"
+    "you can stop"               "stop talking"
+
+  To start a new topic while still in conversation:
+    Say "JARVIS [new command]" — history is kept, topic resets.
 
 ════════════════════════════════════════════════════════════════════
   SYSTEM TRAY  —  right-click the  J  icon in the taskbar
@@ -319,9 +568,22 @@
 ════════════════════════════════════════════════════════════════════
   INSTALL / SETUP
 ════════════════════════════════════════════════════════════════════
+	MAKE SURE YOU ARE USING PYTHON3.10
 
   pip install speechrecognition pyttsx3 requests pyaudio \
               pystray pillow edge-tts pygame psutil
+
+  Optional (music ID):
+    pip install pyaudiowpatch shazamio
+
+  Optional (anime OST):
+    pip install pyaudiowpatch demucs torch torchaudio shazamio
+
+  Optional (Spotify playlist):
+    pip install spotipy
+
+  Optional (Discord voice channel):
+    pip install pypresence
 
   Ollama:        https://ollama.com  →  ollama pull llama3
                  (auto-started and auto-pulled by JARVIS if needed)

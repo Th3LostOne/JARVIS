@@ -41,7 +41,10 @@ Say **"Jarvis"** followed by a command. Saying "Jarvis" alone prompts for a foll
 ```
 open spotify / brave / discord / vs code / steam / vlc / obs
 open notepad / calculator / explorer / task manager / paint
-open word / excel / powerpoint / league of legends / osu / antigravity
+open word / excel / powerpoint / league of legends
+open iracing / assetto corsa / rocket league / wallpaper engine / riot client
+open garage 61 / crew chief / moza / proton vpn / steelseries
+open wireshark / vmware / packet tracer / xampp / malwarebytes / revo uninstaller
 
 close spotify / brave / discord  (etc.)
 ```

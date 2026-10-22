@@ -1,0 +1,201 @@
+"""Timer app IPC, duration parsing, and timer/stopwatch/reminder handlers."""
+import os
+import re
+import sys
+import json
+import ctypes
+import shutil
+import logging
+import subprocess
+
+from config import (
+    _TIMER_APP, _TIMER_QUEUE, _TIMER_STATE, _TIMER_PID,
+    PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE,
+)
+from logging_config import _NO_WINDOW
+from tts import speak
+
+log = logging.getLogger("JARVIS")
+
+_MAX_TIMER_SECS = 24 * 3600
+
+
+def _timer_pid_alive(pid: int) -> bool:
+    try:
+        h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not h:
+            return False
+        c = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(c))
+        ctypes.windll.kernel32.CloseHandle(h)
+        return c.value == STILL_ACTIVE
+    except Exception:
+        return False
+
+
+def _timer_launch() -> None:
+    if not os.path.exists(_TIMER_APP):
+        log.error(f"timer_app.py not found at {_TIMER_APP}")
+        speak("Timer app not found.")
+        return
+    pid = None
+    if os.path.exists(_TIMER_PID):
+        try:
+            with open(_TIMER_PID) as f:
+                pid = int(f.read().strip())
+        except Exception:
+            pass
+    if pid and _timer_pid_alive(pid):
+        return
+    try:
+        pythonw = shutil.which("pythonw") or sys.executable
+        subprocess.Popen(
+            [pythonw, _TIMER_APP],
+            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+    except Exception as e:
+        log.error(f"Failed to launch timer app: {e}")
+
+
+def _timer_send(cmd: dict) -> None:
+    try:
+        q: list = []
+        if os.path.exists(_TIMER_QUEUE):
+            with open(_TIMER_QUEUE) as f:
+                q = json.load(f)
+    except Exception:
+        q = []
+    q.append(cmd)
+    try:
+        with open(_TIMER_QUEUE, "w") as f:
+            json.dump(q, f)
+    except Exception as e:
+        log.error(f"Timer queue write failed: {e}")
+    _timer_launch()
+
+
+def _parse_duration(text: str) -> int | None:
+    text = re.sub(r"\bhalf\s+an?\s+hour\b",             "30 minutes", text, flags=re.I)
+    text = re.sub(r"\bquarter\s+(?:of\s+an?\s+)?hour\b", "15 minutes", text, flags=re.I)
+    text = re.sub(r"\ban?\s+hour\b",                     "1 hour",     text, flags=re.I)
+    text = re.sub(r"\ba\s+minute\b",                     "1 minute",   text, flags=re.I)
+    text = re.sub(r"\ba\s+second\b",                     "1 second",   text, flags=re.I)
+    total = 0
+    h = re.search(r"(\d+)\s*hour", text)
+    m = re.search(r"(\d+)\s*min",  text)
+    s = re.search(r"(\d+)\s*sec",  text)
+    if h: total += int(h.group(1)) * 3600
+    if m: total += int(m.group(1)) * 60
+    if s: total += int(s.group(1))
+    if total <= 0:
+        return None
+    return min(total, _MAX_TIMER_SECS)
+
+
+def _duration_label(secs: int) -> str:
+    mins, s = divmod(int(secs), 60)
+    hrs,  m = divmod(mins, 60)
+    parts = []
+    if hrs: parts.append(f"{hrs}h")
+    if m:   parts.append(f"{m}m")
+    if s or not parts: parts.append(f"{s}s")
+    return " ".join(parts)
+
+
+# ── Handlers ──────────────────────────────────────────────────────────────────
+def handle_open_timer_app() -> None:
+    speak("Opening the timer app.")
+    _timer_launch()
+    log.info("Timer app launched.")
+
+
+def handle_timer(raw: str) -> None:
+    secs = _parse_duration(raw)
+    if not secs:
+        speak("Couldn't parse that duration.")
+        return
+    label = _duration_label(secs)
+    speak(f"Timer set for {label}.")
+    _timer_send({"cmd": "timer", "label": label, "secs": secs})
+    log.info(f"Timer queued: {label} ({secs}s).")
+
+
+def handle_cancel_timer() -> None:
+    speak("Cancelled.")
+    _timer_send({"cmd": "cancel_all_timers"})
+    log.info("Cancel-all-timers queued.")
+
+
+def handle_reminder(duration_text: str, message: str) -> None:
+    secs = _parse_duration(duration_text)
+    if not secs:
+        speak("I couldn't parse that duration.")
+        return
+    label = _duration_label(secs)
+    speak(f"Reminder in {label}.")
+    _timer_send({"cmd": "reminder", "message": message, "secs": secs})
+    log.info(f"Reminder queued in {label}: {message}")
+
+
+def handle_list_timers() -> None:
+    if not os.path.exists(_TIMER_STATE):
+        speak("You have no active timers.")
+        log.info("list_timers requested.")
+        return
+    try:
+        with open(_TIMER_STATE) as f:
+            st = json.load(f)
+        ts = [t for t in st.get("timers", []) if not t.get("done")]
+        if not ts:
+            speak("No active timers.")
+        elif len(ts) == 1:
+            speak(f"{ts[0]['label']}.")
+        else:
+            speak(f"{len(ts)} timers: {', '.join(t['label'] for t in ts)}.")
+    except Exception:
+        speak("Timer app not responding.")
+    log.info("list_timers requested.")
+
+
+def handle_stopwatch(action: str) -> None:
+    _timer_send({"cmd": "stopwatch", "action": action})
+    if action == "start":
+        speak("Stopwatch started.")
+    elif action == "stop":
+        try:
+            with open(_TIMER_STATE) as f:
+                sw = json.load(f).get("stopwatch", {})
+            elapsed = sw.get("elapsed", 0)
+            m, s = divmod(int(elapsed), 60)
+            h, m = divmod(m, 60)
+            if h:
+                speak(f"Stopped. {h}h {m}m {s}s.")
+            elif m:
+                speak(f"Stopped. {m}m {s}s.")
+            else:
+                speak(f"Stopped. {s}s.")
+        except Exception:
+            speak("Stopped.")
+    elif action == "check":
+        try:
+            with open(_TIMER_STATE) as f:
+                sw = json.load(f).get("stopwatch", {})
+            if not sw.get("running"):
+                speak("Not running.")
+            else:
+                elapsed = sw.get("elapsed", 0)
+                m, s = divmod(int(elapsed), 60)
+                h, m = divmod(m, 60)
+                if h:
+                    speak(f"{h}h {m}m {s}s.")
+                elif m:
+                    speak(f"{m}m {s}s.")
+                else:
+                    speak(f"{s}s.")
+        except Exception:
+            speak("Couldn't read stopwatch.")
+    elif action == "reset":
+        speak("Stopwatch reset.")
+    elif action == "lap":
+        speak("Lap recorded.")
+    log.info(f"Stopwatch {action} queued.")

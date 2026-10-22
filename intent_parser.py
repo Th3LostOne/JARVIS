@@ -1,0 +1,630 @@
+"""Intent parser — maps raw voice text to (intent, *args) tuples."""
+import re
+import difflib
+
+from config import (
+    APP_NAMES, APP_MAP, SITE_MAP, FOLDER_MAP, SEQUENCES, DISCORD_VOICE_CHANNELS,
+)
+
+# ── Action-verb synonym groups ────────────────────────────────────────────────
+# Used in multiple checks below so we define them once here.
+
+_OPEN_VERBS = (
+    "open", "launch", "start", "run",
+    "fire up", "pull up", "bring up", "boot up", "load up", "open up",
+    "start up", "load", "get", "show me", "bring me", "get me",
+    "kick off", "spin up",
+)
+
+_CLOSE_VERBS = (
+    "close", "kill", "quit", "exit", "stop",
+    "shut", "terminate", "end", "force quit", "shut down",
+)
+
+_SITE_OPEN_VERBS = ("open", "go to", "launch", "show", "load", "take me to",
+                    "navigate to", "pull up", "bring up")
+
+# Unambiguous verbs for the fuzzy app fallback — the full lists above include
+# words like "get"/"show me"/"end" that appear in ordinary sentences.
+_STRONG_OPEN_VERBS  = ("open", "launch", "start", "run", "boot up", "fire up")
+_STRONG_CLOSE_VERBS = ("close", "kill", "quit", "exit", "terminate", "force quit")
+
+
+def _has_any(t: str, phrases) -> bool:
+    """Whole-word phrase match — "edge" must not hit "knowledge", "end" not "recommend"."""
+    return any(re.search(rf"\b{re.escape(p)}\b", t) for p in phrases)
+
+
+def _verb_then_app(t: str, verbs, app: str) -> bool:
+    """True if a verb is directly followed by the app name, allowing a few filler
+    words: "open spotify", "fire up the iracing", "shut down my discord"."""
+    alt = "|".join(re.escape(v) for v in sorted(verbs, key=len, reverse=True))
+    return re.search(
+        rf"\b(?:{alt})\s+(?:(?:up|the|my|me)\s+)*{re.escape(app)}\b", t
+    ) is not None
+
+
+# Power actions must be the whole utterance — "shut down discord" closes Discord,
+# "restart the timer" / "i can't sleep" must never power-cycle the PC.
+_POWER_PRE  = r"(?:(?:please|can you|could you)\s+)?"
+_POWER_PC   = r"(?:\s+(?:the|my))?(?:\s+(?:computer|pc|system|machine))?"
+_POWER_POST = r"(?:\s+(?:please|now))?"
+_SHUTDOWN_RE = re.compile(
+    rf"{_POWER_PRE}(?:shut\s?down{_POWER_PC}"
+    rf"|(?:power|turn)\s+off(?:\s+(?:the|my))?\s+(?:computer|pc|system|machine)){_POWER_POST}"
+)
+_RESTART_RE = re.compile(rf"{_POWER_PRE}(?:restart|reboot){_POWER_PC}{_POWER_POST}")
+_SLEEP_RE   = re.compile(
+    rf"{_POWER_PRE}(?:(?:go\s+to\s+)?sleep(?:\s+mode)?{_POWER_PC}|hibernate{_POWER_PC}"
+    rf"|put\s+(?:the|my)\s+(?:computer|pc|system)\s+to\s+sleep){_POWER_POST}"
+)
+_ABORT_RE   = re.compile(
+    r"(?:abort|cancel|stop|don't|do not)(?:\s+(?:it|that|the))?"
+    r"(?:\s+(?:shutdown|shut\s+down|restart|reboot|sleep))?(?:\s+please)?"
+)
+
+# Spoken arithmetic: "15 times 4" → "15 * 4" (only between numbers).
+_SPOKEN_OPS = (
+    (r"multiplied\s+by|times", "*"), (r"divided\s+by|over", "/"),
+    (r"plus", "+"), (r"minus", "-"),
+)
+
+# Phrases that strongly signal an info-seeking question rather than a command.
+# Used by the fuzzy fallback to avoid stealing legitimate AI queries.
+_QUESTION_RE = re.compile(
+    r"^(?:"
+    r"what\s+(?:is|are|was|were|does|do|did|would|will)\b(?!\s+(?:playing|on\b))|"
+    r"how\s+(?:do|does|did|is|are|can|could|would|to)\b|"
+    r"why\s+(?:is|are|did|do|does|would|would)\b|"
+    r"who\s+(?:is|was|are|were)\b|"
+    r"explain\b|"
+    r"describe\b|"
+    r"tell\s+me\s+(?:about|how|why|what|when|where)\b|"
+    r"can\s+you\s+(?:tell|explain|describe|help)\b|"
+    r"could\s+you\s+(?:tell|explain|describe|help)\b|"
+    r"what(?:'s| is)\s+the\s+(?:best|difference|meaning|purpose|point|use)\b"
+    r")"
+)
+
+# One representative, clean trigger phrase per fixed-phrase intent above —
+# used only by the fuzzy recovery step at the end of parse_intent. Not derived
+# from the checks above (they're inline literals), so if a new fixed-phrase
+# intent is added, add its clearest phrase here too.
+_FUZZY_CANONICAL_COMMANDS = (
+    "what's playing", "play music", "next song", "previous song", "stop music",
+    "volume up", "volume down", "mute",
+    "what time is it", "what's the date",
+    "shutdown", "restart jarvis", "restart", "sleep", "lock screen",
+    "screenshot", "what's the weather",
+    "read my notes", "clear my notes", "system status",
+    "what's in my clipboard",
+    "open timer", "cancel timer",
+    "close this tab", "pop this tab", "close other tabs",
+    "minimize window", "maximize window", "close window",
+    "empty recycle bin", "what's my public ip", "what's my ip",
+    "check my internet", "battery", "brightness up", "brightness down",
+    "dark mode", "light mode", "toggle theme", "open settings",
+    "party mode on", "party mode off",
+    "flip a coin", "roll a dice", "random number",
+    "f1 news", "world news", "news update",
+    "switch audio", "shazam this", "what's the ost",
+    "set up spotify", "list timers",
+    "start stopwatch", "stop stopwatch", "reset stopwatch", "check stopwatch",
+    "tell me a joke", "repeat that",
+)
+
+
+def parse_intent(text: str) -> tuple:
+    t = text.lower().strip().rstrip(".!?")
+    if not t:
+        return ("ai", "")
+
+    _is_question = bool(_QUESTION_RE.match(t))
+
+    # ── Abort a pending shutdown/restart/sleep (or just stop talking) ────────
+    if _ABORT_RE.fullmatch(t):
+        return ("abort", None)
+
+    _MODE_SYNONYMS = ["mode", "time", "session", "setup", "settings", "screen"]
+
+    def _seq_matches(seq, text):
+        if seq in text:
+            return True
+        parts = seq.rsplit(" ", 1)
+        if len(parts) == 2:
+            core, _ = parts
+            if core in text and any(syn in text for syn in _MODE_SYNONYMS):
+                return True
+        return False
+
+    matched_sequences = [seq for seq in SEQUENCES if _seq_matches(seq, t)]
+    if len(matched_sequences) > 1:
+        return ("multi_sequence", matched_sequences)
+    elif len(matched_sequences) == 1:
+        return ("sequence", matched_sequences[0])
+
+    # ── Terminal in folder ───────────────────────────────────────────────────
+    # "open terminal in jarvis", "git bash in downloads" — no parent path needed,
+    # any FOLDER_MAP key works. Must run before the generic App open loop below,
+    # since "terminal"/"git bash" would otherwise match there first.
+    _TERMINAL_APPS = ("git bash", "terminal")
+    _terminal_app = next((a for a in _TERMINAL_APPS if a in t), None)
+    if _terminal_app and any(v in t for v in _OPEN_VERBS):
+        _terminal_folder = next((f for f in FOLDER_MAP if f in t), None)
+        if _terminal_folder:
+            return ("open_terminal", _terminal_app, _terminal_folder)
+
+    # ── App open ──────────────────────────────────────────────────────────────
+    if not _is_question:
+        for app_name in APP_NAMES:
+            if _verb_then_app(t, _OPEN_VERBS, app_name):
+                return ("open_app", app_name, APP_MAP.get(app_name))
+
+    # ── Sites ─────────────────────────────────────────────────────────────────
+    for site_name, url in sorted(SITE_MAP.items(), key=lambda x: -len(x[0])):
+        if site_name.lower() in t and any(v in t for v in _SITE_OPEN_VERBS):
+            return ("open_site", site_name, url)
+
+    for w in t.split():
+        if "." in w and len(w) > 4 and any(
+            w.endswith(tld) for tld in
+            [".com", ".co.uk", ".org", ".net", ".io", ".tv", ".gg", ".ai", ".dev", ".uk", ".ca"]
+        ):
+            url = w if w.startswith("http") else "https://" + w
+            return ("open_site", w, url)
+
+    # ── Web search ────────────────────────────────────────────────────────────
+    if "search for" in t or re.search(r'\bsearch\b', t) or "look up" in t or re.search(r'\bgoogle\b', t):
+        query = t
+        for w in ["search for", "look up", "google", "search"]:
+            query = query.replace(w, "").strip()
+        return ("web_search", query)
+
+    # ── Now playing ───────────────────────────────────────────────────────────
+    if (any(w in t for w in ["what's playing", "what is playing", "now playing",
+                               "what song is playing", "current song",
+                               "what's the song"])
+            or re.fullmatch(r"what's on(?:\s+spotify)?", t)):
+        return ("now_playing", None)
+
+    # ── Media play / pause ────────────────────────────────────────────────────
+    _PLAY_PHRASES  = ["play music", "pause music", "play pause"]
+    _RESUME_WORDS  = ["resume", "unpause", "continue playing", "start playing",
+                      "play it", "play that"]
+    _question_ctx  = re.search(r'\b(?:how|what|when|where|why|who|can|could|should|would)\b', t)
+    if (any(w in t for w in _PLAY_PHRASES)
+            or any(w in t for w in _RESUME_WORDS)
+            or (re.search(r'\bplay\b', t) and not _question_ctx)
+            or re.search(r'\bpause\b', t)):
+        return ("media", "playpause")
+
+    if any(w in t for w in ["next song", "next track", "skip",
+                              "next one", "skip this", "skip song"]):
+        return ("media", "next")
+    if any(w in t for w in ["previous song", "previous track", "go back",
+                              "last song", "last track", "back to the last"]):
+        return ("media", "prev")
+    if any(w in t for w in ["stop music", "stop playing"]):
+        return ("media", "stop")
+
+    # ── Volume ────────────────────────────────────────────────────────────────
+    _vol_match = re.search(
+        r"(?:set\s+)?volume\s+(?:to|at)\s+(\d{1,3})\s*(?:percent|%)?", t
+    )
+    if _vol_match:
+        return ("volume", "set", int(_vol_match.group(1)))
+
+    if (re.search(r'\b(volume up|louder|crank\s+(?:it\s+)?up|turn\s+(?:it|the\s+volume)\s+up'
+                  r'|make\s+(?:it\s+)?louder|raise\s+(?:the\s+)?volume'
+                  r'|increase\s+(?:the\s+)?volume)\b', t)
+            or "volume up" in t):
+        return ("volume", "up", None)
+
+    if (re.search(r'\b(volume down|quieter|softer|turn\s+(?:it|the\s+volume)\s+down'
+                  r'|make\s+(?:it\s+)?quieter|lower\s+(?:the\s+)?volume'
+                  r'|decrease\s+(?:the\s+)?volume|make\s+(?:it\s+)?softer)\b', t)
+            or "volume down" in t):
+        return ("volume", "down", None)
+
+    if re.search(r"\bmute\b", t):
+        return ("volume", "mute", None)
+
+    # ── Time / Date ───────────────────────────────────────────────────────────
+    _time_in_m = re.search(r"(?:what(?:'s|\s+is)\s+(?:the\s+)?time|what\s+time\s+is\s+it)\s+in\s+(.+)", t)
+    if _time_in_m:
+        return ("time_in", _time_in_m.group(1).strip())
+
+    if any(w in t for w in ["what time", "what's the time", "do you know the time",
+                              "tell me the time", "got the time", "current time",
+                              "time is it"]):
+        return ("time", None)
+    if any(w in t for w in ["what day", "what's the date", "today's date",
+                              "what date is it", "current date"]):
+        return ("date", None)
+
+    # ── System power ──────────────────────────────────────────────────────────
+    if _SHUTDOWN_RE.fullmatch(t):
+        return ("shutdown", None)
+    if any(w in t for w in ["restart jarvis", "reboot jarvis", "reload jarvis",
+                              "reset jarvis", "refresh jarvis"]):
+        return ("restart_jarvis", None)
+    if _RESTART_RE.fullmatch(t):
+        return ("restart", None)
+    if _SLEEP_RE.fullmatch(t):
+        return ("sleep", None)
+    if any(w in t for w in ["lock screen", "lock the screen",
+                              "lock computer", "lock the computer"]):
+        return ("lock", None)
+
+    # ── Screenshot ────────────────────────────────────────────────────────────
+    if any(w in t for w in ["screenshot", "take a screenshot", "capture screen",
+                              "screen capture", "take a screen", "grab the screen"]):
+        _name_match       = re.search(r"(?:named?|called?)\s+([\w\-]+)", t)
+        _custom_name      = _name_match.group(1) if _name_match else None
+        _new_folder_match = re.search(r"new folder(?:\s+called?|\s+named?)?\s+([\w\-]+)", t)
+        _in_folder_match  = re.search(
+            r"(?:in|into|to|save (?:it )?(?:in|to))\s+(?:my\s+)?([\w\-]+)(?:\s+folder)?", t
+        )
+        if _new_folder_match:
+            _folder_arg = ("new", _new_folder_match.group(1))
+        elif _in_folder_match:
+            _folder_arg = ("known", _in_folder_match.group(1))
+        else:
+            _folder_arg = None
+        return ("screenshot", _custom_name, _folder_arg)
+
+    # ── Weather ───────────────────────────────────────────────────────────────
+    if any(w in t for w in ["weather", "forecast", "temperature outside",
+                              "temperature today", "what's the temperature",
+                              "is it raining", "will it rain", "is it going to rain",
+                              "how cold is it", "how hot is it",
+                              "what's it like outside", "what's the weather",
+                              "do i need an umbrella"]):
+        return ("weather", None)
+
+    # ── App close ─────────────────────────────────────────────────────────────
+    for app_name in APP_NAMES:
+        if _verb_then_app(t, _CLOSE_VERBS, app_name):
+            return ("close_app", app_name)
+
+    # ── Folders ───────────────────────────────────────────────────────────────
+    for folder_name in FOLDER_MAP:
+        if folder_name in t and any(w in t for w in ["open", "show", "go to",
+                                                       "navigate to", "take me to",
+                                                       "bring up"]):
+            return ("open_folder", folder_name)
+
+    # ── Notes ─────────────────────────────────────────────────────────────────
+    if (t.startswith("note ") or t.startswith("take a note")
+            or t.startswith("remember that") or "make a note" in t
+            or t.startswith("jot down") or t.startswith("write down")):
+        note_text = t
+        for prefix in ["take a note that", "take a note", "remember that",
+                        "make a note that", "make a note", "jot down that",
+                        "jot down", "write down that", "write down", "note that", "note"]:
+            if note_text.startswith(prefix):
+                note_text = note_text[len(prefix):].strip()
+                break
+        return ("note", note_text)
+
+    if any(w in t for w in ["read my notes", "what are my notes",
+                              "show my notes", "read notes", "show me my notes"]):
+        return ("read_notes", None)
+
+    # ── System status ─────────────────────────────────────────────────────────
+    if any(w in t for w in ["system status", "how's the system",
+                              "system info", "cpu", "memory usage", "ram usage",
+                              "how's my pc", "how's my computer", "pc status"]):
+        return ("system_status", None)
+
+    # ── Math ──────────────────────────────────────────────────────────────────
+    _math_t = t
+    for _words, _op in _SPOKEN_OPS:
+        _math_t = re.sub(rf"(?<=\d)\s+(?:{_words})\s+(?=\d)", f" {_op} ", _math_t)
+    _math = re.search(
+        r"(?:what(?:\'s|\s+is)\s+)?(\d[\d\s\+\-\*\/\.\(\)]+)(?:\s*=\s*\?)?$", _math_t
+    )
+    if _math and any(op in _math.group(1) for op in ["+", "-", "*", "/", "^"]):
+        return ("calculate", _math.group(1).strip())
+
+    # ── Clipboard ─────────────────────────────────────────────────────────────
+    if any(w in t for w in ["what's in my clipboard", "read clipboard",
+                              "paste that", "clipboard content"]):
+        return ("clipboard_read", None)
+
+    # ── Clear notes ───────────────────────────────────────────────────────────
+    if any(w in t for w in ["clear my notes", "delete my notes",
+                              "wipe my notes", "clear notes"]):
+        return ("clear_notes", None)
+
+    # ── Timer app ─────────────────────────────────────────────────────────────
+    if any(w in t for w in ["open timer", "open the timer",
+                              "timer app", "show timer", "open stopwatch"]):
+        return ("open_timer_app", None)
+
+    # ── Reminder (before timers — "remind me in 10 minutes" has a duration) ──
+    _remind = re.search(r"remind me\s+in\s+(.+?)\s+to\s+(.+)", t)
+    if _remind:
+        return ("reminder", _remind.group(1), _remind.group(2))
+
+    # ── Timer set ─────────────────────────────────────────────────────────────
+    # "give me 5 minutes" / "i need 10 minutes" are caught by the duration
+    # check below — as bare triggers they hijacked "give me a joke".
+    _TIMER_TRIGGERS = (
+        "set a timer", "set timer", "timer for", "start a timer", "start timer",
+        "put a timer", "put on a timer", "countdown", "count down",
+        "time me for", "need a timer",
+    )
+    if any(w in t for w in _TIMER_TRIGGERS):
+        return ("timer", t)
+
+    # Flexible: numeric duration + any timer-ish context
+    _timer_dur = re.search(r'\b\d+\s*(?:second|minute|hour|min|sec|hr)s?\b', t)
+    if _timer_dur and any(w in t for w in [
+        "timer", "count", "time me", "remind me in", "give me", "set",
+        "start", "begin", "put on", "i need",
+    ]):
+        return ("timer", t)
+
+    if any(w in t for w in ["cancel timer", "stop timer",
+                              "cancel the timer", "kill the timer"]):
+        return ("cancel_timer", None)
+
+    # ── Tabs / windows ───────────────────────────────────────────────────────
+    if any(w in t for w in ["close this tab", "close current tab",
+                              "close the current tab", "close tab"]):
+        return ("tab_close_current", None)
+
+    if any(w in t for w in ["pop this tab", "pop the tab", "pop tab",
+                              "move tab to new window", "detach this tab", "detach tab"]):
+        return ("tab_pop", None)
+
+    if any(w in t for w in ["close other tabs", "close all other tabs",
+                              "close all tabs except", "close all tabs but",
+                              "close every other tab"]):
+        return ("tab_close_others", None)
+
+    _tab_m = re.search(r"close (?:the )?(\w[\w\s]+?) tabs?\b", t)
+    if _tab_m and _tab_m.group(1).strip() not in (
+            "this", "the", "current", "active", "other", "all", "every"):
+        return ("tab_close_named", _tab_m.group(1).strip())
+
+    if any(w in t for w in ["minimize window", "minimise window",
+                              "minimize this", "minimise this"]):
+        return ("window", "minimize")
+    if any(w in t for w in ["maximize window", "maximise window", "maximize this",
+                              "maximise this", "fullscreen"]):
+        return ("window", "maximize")
+    if any(w in t for w in ["close window", "close this window"]):
+        return ("window", "close")
+
+    # ── Misc system ──────────────────────────────────────────────────────────
+    if any(w in t for w in ["empty recycle bin", "empty the recycle bin", "clear recycle bin"]):
+        return ("recycle_bin", None)
+
+    if any(w in t for w in ["what's my public ip", "public ip",
+                              "external ip", "what's my ip address"]):
+        return ("ip_address", "public")
+    if any(w in t for w in ["what's my ip", "my ip", "local ip", "ip address"]):
+        return ("ip_address", "local")
+
+    if any(w in t for w in ["check my internet", "am i connected", "internet connection",
+                              "check connection", "check network", "is the internet working",
+                              "do i have internet"]):
+        return ("internet_check", None)
+
+    if any(w in t for w in ["battery", "battery level", "battery status",
+                              "how much battery", "battery life"]):
+        return ("battery", None)
+
+    if "brightness up"   in t or "increase brightness" in t: return ("brightness", "up")
+    if "brightness down" in t or "decrease brightness" in t or "lower brightness" in t:
+        return ("brightness", "down")
+
+    if any(w in t for w in ["dark mode", "enable dark mode", "turn on dark mode"]):
+        return ("theme", "dark")
+    if any(w in t for w in ["light mode", "enable light mode", "turn on light mode"]):
+        return ("theme", "light")
+    if any(w in t for w in ["toggle dark mode", "toggle theme", "switch theme", "toggle mode"]):
+        return ("theme", "toggle")
+
+    # ── Party mode — no follow-up listening window (e.g. during a Discord call) ─
+    if any(w in t for w in ["party mode on", "enable party mode", "turn on party mode",
+                              "discord mode on", "enable discord mode"]):
+        return ("party_mode", True)
+    if any(w in t for w in ["party mode off", "disable party mode", "turn off party mode",
+                              "discord mode off", "disable discord mode"]):
+        return ("party_mode", False)
+
+    # ── Settings ─────────────────────────────────────────────────────────────
+    _settings_map = {
+        "sound settings":     "ms-settings:sound",
+        "display settings":   "ms-settings:display",
+        "bluetooth settings": "ms-settings:bluetooth",
+        "wifi settings":      "ms-settings:network-wifi",
+        "network settings":   "ms-settings:network",
+        "update settings":    "ms-settings:windowsupdate",
+        "privacy settings":   "ms-settings:privacy",
+        "power settings":     "ms-settings:powersleep",
+        "storage settings":   "ms-settings:storagesense",
+        "app settings":       "ms-settings:appsfeatures",
+    }
+    for label, uri in _settings_map.items():
+        if label in t:
+            return ("open_settings", label, uri)
+    if any(w in t for w in ["open settings", "windows settings", "system settings"]):
+        return ("open_settings", "settings", "ms-settings:")
+
+    # ── Random ───────────────────────────────────────────────────────────────
+    if any(w in t for w in ["flip a coin", "toss a coin", "heads or tails"]):
+        return ("random", "coin")
+    if any(w in t for w in ["roll a die", "roll a dice", "roll the dice", "roll dice"]):
+        return ("random", "dice")
+    _rand_match = re.search(r"random number(?:\s+between\s+(\d+)\s+and\s+(\d+))?", t)
+    if _rand_match:
+        lo = int(_rand_match.group(1)) if _rand_match.group(1) else 1
+        hi = int(_rand_match.group(2)) if _rand_match.group(2) else 100
+        return ("random", "number", lo, hi)
+
+    # ── News ─────────────────────────────────────────────────────────────────
+    if any(w in t for w in ["f1 news", "formula 1 news", "formula one news",
+                              "f1 update", "formula 1 update", "f1 headlines",
+                              "what's happening in f1", "what's going on in f1",
+                              "formula 1", "latest f1", "f1 latest"]):
+        return ("f1_news", None)
+
+    if any(w in t for w in ["world news", "current events", "latest news", "news update",
+                              "what's going on in the world", "what is going on in the world",
+                              "what's happening in the world", "catch me up on the news",
+                              "what's in the news"]):
+        return ("world_news", None)
+
+    # ── Audio switch ─────────────────────────────────────────────────────────
+    _sw_specific = re.search(
+        r"switch(?:ing)?\s+(?:audio\s+)?(?:to|output\s+to)\s+(?:my\s+)?([\w\s]+)", t
+    )
+    if _sw_specific:
+        return ("audio_switch", _sw_specific.group(1).strip())
+    if any(w in t for w in ["switch audio", "switch output", "switch sound", "cycle audio",
+                              "switch my audio", "change audio output", "change sound output"]):
+        return ("audio_switch", None)
+
+    # ── Music ID ─────────────────────────────────────────────────────────────
+    if (any(w in t for w in ["what song is this", "what's this song", "identify this song",
+                               "identify the song", "shazam this", "shazam",
+                               "what music is this", "what's this music",
+                               "recognize this song", "song recognition",
+                               "what is this song", "find this song"])
+            or re.search(r"what(?:'?s|\s+is)\s+(?:this|the)\s+(?:song|music|track)", t)
+            or re.search(r"(?:what|which)\s+(?:song|music|track)\s+is\s+(?:this|that|playing)", t)):
+        return ("identify_music", None)
+
+    if (any(w in t for w in ["what anime song is this", "find the anime music",
+                               "what's the ost", "what is the ost", "identify the ost",
+                               "anime ost", "anime music lookup", "what's the background music",
+                               "find the background song", "what's playing in the background",
+                               "isolate the background", "remove the voices",
+                               "what's the soundtrack", "identify the soundtrack"])
+            or re.search(r"what(?:'?s|\s+is)\s+(?:this|the)\s+(?:soundtrack|ost|background\s+music|anime\s+(?:song|music|ost))", t)
+            or re.search(r"(?:what|which)\s+(?:soundtrack|ost)\s+is\s+(?:this|that|playing)", t)):
+        return ("anime_ost", None)
+
+    # ── Spotify ───────────────────────────────────────────────────────────────
+    if any(w in t for w in ["set up spotify", "setup spotify", "authorize spotify",
+                              "connect spotify", "spotify setup", "spotify auth",
+                              "authenticate spotify"]):
+        return ("spotify_auth", None)
+
+    _playlist_m = re.search(
+        r"(?:add|save|put)\s+(?:this\s+)?(?:song\s+)?(?:to|into|in)\s+(?:my\s+)?(.+?)(?:\s+playlist)?$",
+        t,
+    )
+    if _playlist_m:
+        return ("add_to_playlist", _playlist_m.group(1).strip())
+
+    # ── Timers (list/stopwatch) ───────────────────────────────────────────────
+    if any(w in t for w in ["list timers", "active timers", "what timers", "how many timers",
+                              "check timers", "show timers", "my timers"]):
+        return ("list_timers", None)
+
+    if any(w in t for w in ["start stopwatch", "start the stopwatch",
+                              "begin stopwatch", "stopwatch start"]):
+        return ("stopwatch", "start")
+    if any(w in t for w in ["stop stopwatch", "pause stopwatch",
+                              "end stopwatch", "stopwatch stop"]):
+        return ("stopwatch", "stop")
+    if any(w in t for w in ["reset stopwatch", "clear stopwatch", "stopwatch reset"]):
+        return ("stopwatch", "reset")
+    if any(w in t for w in ["elapsed time", "stopwatch time", "check stopwatch",
+                              "how long has it been", "how long have i been"]):
+        return ("stopwatch", "check")
+
+    # ── Misc ─────────────────────────────────────────────────────────────────
+    if any(w in t for w in ["tell me a joke", "tell a joke", "make me laugh",
+                              "say something funny", "give me a joke"]):
+        return ("joke", None)
+
+    if any(w in t for w in ["say that again", "repeat that", "repeat last",
+                              "what did you say", "can you repeat that"]):
+        return ("repeat_last", None)
+
+    _conv_m = re.search(r"convert\s+([\d\.]+)\s+([\w]+)\s+(?:to|into|in)\s+([\w]+)", t)
+    if _conv_m:
+        return ("unit_convert",
+                float(_conv_m.group(1)), _conv_m.group(2).lower(), _conv_m.group(3).lower())
+
+    _def_word = None
+    if t.startswith("define "):
+        _def_word = t[7:].split()[0].rstrip("?")
+    else:
+        _dm = re.search(r"what does (\w+) mean", t)
+        if _dm:
+            _def_word = _dm.group(1)
+        else:
+            _dm2 = re.search(r"(?:meaning|definition) of (\w+)", t)
+            if _dm2:
+                _def_word = _dm2.group(1)
+    if _def_word:
+        return ("define", _def_word)
+
+    _wiki_m = re.search(r"^(?:who\s+(?:is|was|are|were)|tell me about)\s+(.+)", t)
+    if _wiki_m:
+        return ("wikipedia", _wiki_m.group(1).strip().rstrip("?"))
+
+    _disc_m = re.search(
+        r"(?:discord\s+)?(?:join|connect\s+to|go\s+to|enter)\s+(?:the\s+)?([\w][\w ]+?)"
+        r"(?:\s+(?:channel|vc|voice\s+channel))?(?:\s+on\s+discord)?$",
+        t,
+    )
+    if _disc_m and ("discord" in t or "channel" in t or " vc" in t
+                    or any(ch in t for ch in DISCORD_VOICE_CHANNELS)):
+        return ("discord_join", _disc_m.group(1).strip())
+
+    # ── Fuzzy command recovery ────────────────────────────────────────────────
+    # Catches command-like phrases that didn't match exact patterns above.
+    # Skipped when the utterance is clearly an information-seeking question.
+
+    if not _is_question:
+        # Strong open verb + known app name anywhere → open the app
+        if _has_any(t, _STRONG_OPEN_VERBS):
+            for app_name in APP_NAMES:
+                if _has_any(t, (app_name,)):
+                    return ("open_app", app_name, APP_MAP.get(app_name))
+
+        # Strong close verb + known app name anywhere → close the app
+        if _has_any(t, _STRONG_CLOSE_VERBS):
+            for app_name in APP_NAMES:
+                if _has_any(t, (app_name,)):
+                    return ("close_app", app_name)
+
+        # Volume adjectives without volume keyword
+        if re.search(r'\b(louder|quieter|softer)\b', t):
+            if re.search(r'\b(louder)\b', t):
+                return ("volume", "up", None)
+            return ("volume", "down", None)
+
+        # Numeric duration present + weak action word → timer
+        _dur = re.search(r'\b\d+\s*(?:second|minute|hour|min|sec|hr)s?\b', t)
+        if _dur and re.search(r'\b(give|need|want|set|start|put|count)\b', t):
+            return ("timer", t)
+
+        # Weather-domain words with contextual action intent
+        if re.search(r'\b(rain|sunny|cloudy|cold outside|hot outside|outside temperature)\b', t):
+            return ("weather", None)
+
+        # Media: someone asking JARVIS to do something with the music
+        if re.search(r'\b(music|song|track|playlist)\b', t) and re.search(
+                r'\b(play|start|resume|put on|turn on)\b', t):
+            return ("media", "playpause")
+
+    # ── Fuzzy phrase recovery ────────────────────────────────────────────────
+    # Last resort before treating this as an open-ended AI question: STT can
+    # drop or garble a word ("new update" for "news update", "word news" for
+    # "world news"). Check the transcript against known command phrases and,
+    # on a close-enough match, re-parse the clean phrase instead.
+    if not _is_question and len(t) >= 4:
+        _close = difflib.get_close_matches(t, _FUZZY_CANONICAL_COMMANDS, n=1, cutoff=0.75)
+        if _close:
+            return parse_intent(_close[0])
+
+    return ("ai", t)

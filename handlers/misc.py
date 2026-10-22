@@ -1,0 +1,347 @@
+"""Miscellaneous handlers: jokes, news, convert, define, wiki, random, clipboard, calc."""
+import ast
+import re
+import time
+import random
+import logging
+import datetime
+import urllib.parse
+
+import requests
+
+from config import _UNIT_GROUPS, _CITY_TIMEZONES, SPOTIFY_PLAYLISTS
+from tts import speak
+import state
+
+log = logging.getLogger("JARVIS")
+
+# ── Safe AST evaluator ────────────────────────────────────────────────────────
+_SAFE_OPS = {
+    ast.Add:  lambda a, b: a + b,
+    ast.Sub:  lambda a, b: a - b,
+    ast.Mult: lambda a, b: a * b,
+    ast.Div:  lambda a, b: a / b,
+    ast.Pow:  lambda a, b: a ** b,
+    ast.USub: lambda a:    -a,
+    ast.UAdd: lambda a:    +a,
+}
+_SAFE_EVAL_MAX_BASE = 1_000
+_SAFE_EVAL_MAX_EXP  = 100
+
+
+def _safe_eval(expr: str) -> float:
+    def _eval(node):
+        if isinstance(node, ast.Constant):
+            if not isinstance(node.value, (int, float)):
+                raise ValueError(f"Unsupported constant: {node.value}")
+            return node.value
+        if isinstance(node, ast.BinOp):
+            op = type(node.op)
+            if op not in _SAFE_OPS:
+                raise ValueError(f"Unsupported operator: {op}")
+            left, right = _eval(node.left), _eval(node.right)
+            if op is ast.Pow and (abs(right) > _SAFE_EVAL_MAX_EXP
+                                   or abs(left) > _SAFE_EVAL_MAX_BASE):
+                raise ValueError("Exponent too large — refusing to compute.")
+            return _SAFE_OPS[op](left, right)
+        if isinstance(node, ast.UnaryOp):
+            op = type(node.op)
+            if op not in _SAFE_OPS:
+                raise ValueError(f"Unsupported unary: {op}")
+            return _SAFE_OPS[op](_eval(node.operand))
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        raise ValueError(f"Unsupported node: {type(node)}")
+    return _eval(ast.parse(expr, mode="eval"))
+
+
+# ── Utilities ─────────────────────────────────────────────────────────────────
+def _fetch_f1_headlines(max_per_feed: int = 3) -> list:
+    import xml.etree.ElementTree as ET
+    feeds = [
+        "https://www.autosport.com/rss/f1/news/",
+        "https://www.motorsport.com/rss/f1/news/",
+        "https://feeds.feedburner.com/SkySportsF1",
+        "https://www.racefans.net/feed/",
+        "https://www.bbc.co.uk/sport/formula1/rss.xml",
+    ]
+    headlines = []
+    for feed_url in feeds:
+        try:
+            r = requests.get(feed_url, timeout=5, headers={"User-Agent": "Mozilla/5.0"})
+            root = ET.fromstring(r.content)
+            for item in root.findall(".//item")[:max_per_feed]:
+                title = item.findtext("title", "").strip()
+                link  = item.findtext("link",  "").strip()
+                if title and link:
+                    headlines.append((title, link))
+            if headlines:
+                break
+        except Exception as e:
+            log.warning(f"F1 RSS fetch failed ({feed_url}): {e}")
+    return headlines
+
+
+def _fetch_headlines(max_per_feed: int = 2) -> list:
+    import xml.etree.ElementTree as ET
+    feeds = [
+        "http://feeds.bbci.co.uk/news/rss.xml",
+        "https://www.aljazeera.com/xml/rss/all.xml",
+        "https://www.theguardian.com/world/rss",
+        "https://feeds.npr.org/1001/rss.xml",
+    ]
+    headlines = []
+    for feed_url in feeds:
+        try:
+            r = requests.get(feed_url, timeout=5, headers={"User-Agent": "Mozilla/5.0"})
+            root = ET.fromstring(r.content)
+            for item in root.findall(".//item")[:max_per_feed]:
+                title = item.findtext("title", "").strip()
+                link  = item.findtext("link",  "").strip()
+                if title and link:
+                    headlines.append((title, link))
+        except Exception as e:
+            log.warning(f"RSS fetch failed ({feed_url}): {e}")
+    return headlines
+
+
+def _fetch_joke() -> tuple | None:
+    try:
+        r = requests.get("https://official-joke-api.appspot.com/random_joke", timeout=5)
+        if r.status_code == 200:
+            data = r.json()
+            return data.get("setup", ""), data.get("punchline", "")
+    except Exception as e:
+        log.warning(f"Joke API failed: {e}")
+    return None
+
+
+def _convert_units(value: float, from_unit: str, to_unit: str) -> tuple:
+    temp_map = {
+        "f": "fahrenheit", "c": "celsius", "k": "kelvin",
+        "fahrenheit": "fahrenheit", "celsius": "celsius", "kelvin": "kelvin",
+    }
+    if from_unit in temp_map and to_unit in temp_map:
+        f, t = temp_map[from_unit], temp_map[to_unit]
+        if f == t:                                    return value, "temperature"
+        if f == "celsius"    and t == "fahrenheit":   return value * 9/5 + 32, "temperature"
+        if f == "fahrenheit" and t == "celsius":      return (value - 32) * 5/9, "temperature"
+        if f == "celsius"    and t == "kelvin":       return value + 273.15, "temperature"
+        if f == "kelvin"     and t == "celsius":      return value - 273.15, "temperature"
+        if f == "fahrenheit" and t == "kelvin":       return (value - 32) * 5/9 + 273.15, "temperature"
+        if f == "kelvin"     and t == "fahrenheit":   return (value - 273.15) * 9/5 + 32, "temperature"
+    for category, table in _UNIT_GROUPS.items():
+        if from_unit in table and to_unit in table:
+            return value * table[from_unit] / table[to_unit], category
+    return None, None
+
+
+def _get_time_in_city(city: str) -> str | None:
+    tz_name = _CITY_TIMEZONES.get(city.lower().strip())
+    if not tz_name:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        tz  = ZoneInfo(tz_name)
+        now = datetime.datetime.now(tz)
+        hour = now.strftime("%I").lstrip("0") or "12"
+        return f"{hour}:{now.strftime('%M')} {now.strftime('%p')}"
+    except Exception as e:
+        log.warning(f"Timezone lookup error: {e}")
+        return None
+
+
+# ── Handlers ──────────────────────────────────────────────────────────────────
+def handle_f1_news() -> None:
+    from handlers.ai_handler import ask_ai
+    from handlers.apps import open_in_brave
+    speak(random.choice([
+        "Checking the paddock feeds.",
+        "Pulling the latest from the pit lane.",
+        "Scanning the grid.",
+    ]))
+    headlines = _fetch_f1_headlines()
+    if not headlines:
+        speak("F1 feeds unavailable.")
+        return
+    titles = [title for title, _ in headlines]
+    prompt = (
+        "Here are the latest Formula 1 news headlines:\n"
+        + "\n".join(f"- {t}" for t in titles)
+        + "\n\nBriefly summarise what is happening in Formula 1 based on these in 2-3 sentences."
+    )
+    speak(ask_ai(prompt))
+    links = [link for _, link in headlines[:2] if link.startswith("http")]
+    for i, link in enumerate(links):
+        open_in_brave(link, new_tab=i > 0)
+    log.info(f"F1 news: {len(headlines)} headlines, {len(links)} articles opened.")
+
+
+def handle_world_news() -> None:
+    from handlers.ai_handler import ask_ai
+    from handlers.apps import open_in_brave
+    speak(random.choice([
+        "Scanning the feeds.",
+        "Pulling the latest headlines.",
+        "Checking global activity.",
+    ]))
+    headlines = _fetch_headlines()
+    if not headlines:
+        speak("News feeds unavailable.")
+        return
+    titles = [title for title, _ in headlines]
+    prompt = (
+        "Here are today's top news headlines:\n"
+        + "\n".join(f"- {t}" for t in titles)
+        + "\n\nBriefly summarise what is going on in the world based on these in 2-3 sentences."
+    )
+    speak(ask_ai(prompt))
+    links = [link for _, link in headlines[:2] if link.startswith("http")]
+    for i, link in enumerate(links):
+        open_in_brave(link, new_tab=i > 0)
+    log.info(f"World news: {len(headlines)} headlines, {len(links)} articles opened.")
+
+
+def handle_joke() -> None:
+    from handlers.ai_handler import ask_ai
+    joke = _fetch_joke()
+    if joke:
+        setup, punchline = joke
+        speak(setup)
+        time.sleep(1.5)
+        speak(punchline)
+    else:
+        speak(ask_ai(
+            "Tell me a short clever joke. One setup line, one punchline. No markdown."
+        ))
+    log.info("Joke delivered.")
+
+
+def handle_repeat_last() -> None:
+    with state.state_lock:
+        last = state._last_spoken
+    if last:
+        speak(last)
+    else:
+        speak("Nothing to repeat.")
+
+
+def handle_time_in(city: str) -> None:
+    result = _get_time_in_city(city)
+    if result:
+        speak(f"It is {result} in {city.title()}.")
+    else:
+        speak(f"No data for {city}.")
+    log.info(f"Time in {city}: {result}")
+
+
+def handle_unit_convert(value: float, from_unit: str, to_unit: str) -> None:
+    result, category = _convert_units(value, from_unit, to_unit)
+    if result is None:
+        speak(f"Can't convert {from_unit} to {to_unit}.")
+    else:
+        formatted = f"{result:.6f}".rstrip("0").rstrip(".")
+        speak(f"{value} {from_unit} is {formatted} {to_unit}.")
+    log.info(f"Unit convert: {value} {from_unit} \u2192 {to_unit} = {result}")
+
+
+def handle_define(word: str) -> None:
+    try:
+        r = requests.get(
+            f"https://api.dictionaryapi.dev/api/v2/entries/en/{urllib.parse.quote(word)}",
+            timeout=5,
+        )
+        if r.status_code == 200:
+            data     = r.json()
+            meanings = data[0].get("meanings", [])
+            if meanings:
+                part = meanings[0].get("partOfSpeech", "")
+                defn = meanings[0].get("definitions", [{}])[0].get("definition", "")
+                if defn:
+                    speak(f"{word.capitalize()}, {part}: {defn}")
+                else:
+                    speak(f"No clean definition found.")
+            else:
+                speak(f"No definition for {word}.")
+        else:
+            speak("Not found.")
+    except Exception as e:
+        speak("Dictionary unavailable.")
+        log.error(f"Dictionary lookup error: {e}")
+    log.info(f"Define: {word}")
+
+
+def handle_wikipedia(query: str) -> None:
+    from handlers.apps import open_in_brave
+    try:
+        search_term = urllib.parse.quote(query.replace(" ", "_"))
+        r = requests.get(
+            f"https://en.wikipedia.org/api/rest_v1/page/summary/{search_term}",
+            timeout=5, headers={"User-Agent": "JARVIS/2.0"},
+        )
+        if r.status_code == 200:
+            data    = r.json()
+            extract = data.get("extract", "")
+            if extract:
+                sentences = re.split(r"(?<=[.!?])\s+", extract)
+                speak(" ".join(sentences[:2]))
+                page_url = data.get("content_urls", {}).get("desktop", {}).get("page", "")
+                if page_url:
+                    open_in_brave(page_url)
+            else:
+                speak("No summary available.")
+        else:
+            speak("Nothing on Wikipedia for that.")
+    except Exception as e:
+        speak("Wikipedia unavailable.")
+        log.error(f"Wikipedia error: {e}")
+    log.info(f"Wikipedia lookup: {query}")
+
+
+def handle_random(kind: str, *args) -> None:
+    if kind == "coin":
+        result = random.choice(["Heads", "Tails"])
+        speak(f"{result}.")
+        log.info(f"Coin flip: {result}.")
+    elif kind == "dice":
+        result = random.randint(1, 6)
+        speak(f"{result}.")
+        log.info(f"Dice roll: {result}.")
+    elif kind == "number":
+        lo, hi = args[0], args[1]
+        if lo > hi:
+            lo, hi = hi, lo
+        result = random.randint(lo, hi)
+        speak(f"{result}.")
+        log.info(f"Random number ({lo}-{hi}): {result}.")
+
+
+def handle_clipboard_read() -> None:
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        content = root.clipboard_get()
+        root.destroy()
+        if content:
+            short = content[:100] + ("..." if len(content) > 100 else "")
+            speak(f"{short}.")
+        else:
+            speak("Clipboard's empty.")
+    except Exception:
+        speak("Clipboard unavailable.")
+
+
+def handle_calculate(expr: str) -> None:
+    try:
+        safe_expr = re.sub(r"[^\d\s\+\-\*\/\.\(\)\^]", "", expr).replace("^", "**")
+        if not safe_expr.strip():
+            raise ValueError("Empty expression")
+        result = _safe_eval(safe_expr)
+        if isinstance(result, float):
+            # "20" not "20.0"; trim long tails like 3.3333333333 for speech
+            result = int(result) if result.is_integer() else round(result, 4)
+        speak(f"{result}.")
+        log.info(f"Calculated: {expr} = {result}")
+    except Exception:
+        speak("I couldn't compute that.")

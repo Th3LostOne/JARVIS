@@ -1,0 +1,402 @@
+"""All configuration constants, app detection, and Windows API constants."""
+import os
+import sys
+import glob
+import ctypes
+import subprocess
+import threading
+
+from logging_config import log, _NO_WINDOW
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# ── Secrets ──────────────────────────────────────────────────────────────────
+# Client IDs/secrets live in local_secrets.py (gitignored) or env vars — never
+# hardcode them here, this file is committed.
+try:
+    import local_secrets as _local_secrets
+except ImportError:
+    _local_secrets = None
+
+
+def _secret(name: str) -> str:
+    value = os.getenv(name) or getattr(_local_secrets, name, "")
+    if not value:
+        log.warning(f"  ✗ {name} not set — add it to local_secrets.py")
+    return value
+
+# ── AI backend ───────────────────────────────────────────────────────────────
+# 127.0.0.1, not localhost: resolving "localhost" via requests/urllib3 on this
+# machine costs ~2s per call (IPv6-then-IPv4 fallback) — literal IP skips that.
+OLLAMA_HOST     = "http://127.0.0.1:11434"
+OLLAMA_URL      = f"{OLLAMA_HOST}/api/generate"
+OLLAMA_CHAT_URL = f"{OLLAMA_HOST}/api/chat"
+OLLAMA_MODEL    = "llama3"
+OLLAMA_KEEP_ALIVE = "30m"
+
+# ── Wake word / TTS ───────────────────────────────────────────────────────────
+WAKE_WORD     = "jarvis"
+TTS_RATE      = 175
+TTS_VOLUME    = 1.0
+TTS_VOICE     = "en-GB-RyanNeural"
+TTS_EDGE_RATE = "+30%"
+
+# ── Conversational mode ───────────────────────────────────────────────────────
+CONVO_TIMEOUT     = 20
+CONVO_HISTORY_MAX = 10
+ECHO_GUARD        = 1.5
+
+# ── Phrase sets ───────────────────────────────────────────────────────────────
+_INTERRUPT_PHRASES = frozenset({
+    "no", "stop", "wait", "hold on", "cancel that", "that's wrong",
+    "wrong", "never mind that", "not that", "incorrect", "no no",
+    "that's not right", "not what i said", "you heard wrong",
+    "that's not what i said", "stop that", "no wait", "abort",
+    "wrong command", "that was wrong",
+})
+_ABORT_SHUTDOWN_PHRASES = frozenset({
+    "abort", "cancel", "stop", "no", "abort shutdown", "cancel shutdown",
+})
+_DISMISS_PHRASES = frozenset({
+    "that's all", "that's it", "thank you", "thanks",
+    "thank you jarvis", "thanks jarvis", "goodbye", "bye",
+    "stand down", "that will be all", "never mind",
+    "no thank you", "you can stop", "stop talking",
+})
+
+# ── Folders ───────────────────────────────────────────────────────────────────
+FOLDER_MAP = {
+    "downloads":  os.path.expanduser("~/Downloads"),
+    "download":   os.path.expanduser("~/Downloads"),
+    "desktop":    os.path.expanduser("~/Desktop"),
+    "documents":  os.path.expanduser("~/Documents"),
+    "pictures":   os.path.expanduser("~/Pictures"),
+    "music":      os.path.expanduser("~/Music"),
+    "videos":     os.path.expanduser("~/Videos"),
+    "appdata":    os.path.expandvars("%APPDATA%"),
+    "jarvis":     BASE_DIR,
+}
+NOTES_FILE = os.path.join(BASE_DIR, "jarvis_notes.txt")
+
+# ── Spotify ───────────────────────────────────────────────────────────────────
+SPOTIFY_CLIENT_ID     = _secret("SPOTIFY_CLIENT_ID")
+SPOTIFY_CLIENT_SECRET = _secret("SPOTIFY_CLIENT_SECRET")
+SPOTIFY_REDIRECT_URI  = "http://127.0.0.1:8888/callback"
+SPOTIFY_PLAYLISTS     = {
+    "one": "17P7AMrDqqjbu2UnWcwO1k",
+    "two": "4DJE1vPBKygJsUFaFthViX",
+    "three": "40NTnlrxLi56cs4NkAAyZl",
+}
+SPOTIFY_TOKEN_CACHE   = os.path.join(BASE_DIR, ".spotify_token_cache")
+
+# ── Discord ───────────────────────────────────────────────────────────────────
+DISCORD_CLIENT_ID      = _secret("DISCORD_CLIENT_ID")
+DISCORD_CLIENT_SECRET  = _secret("DISCORD_CLIENT_SECRET")
+DISCORD_REDIRECT_URI   = "http://localhost:8888/callback"
+DISCORD_GUILD_ID       = "763225156167663646"
+DISCORD_VOICE_CHANNELS = {"gaming": "763225156167663652"}
+DISCORD_TOKEN_CACHE    = os.path.join(BASE_DIR, ".discord_token_cache")
+
+# ── Timer IPC paths ───────────────────────────────────────────────────────────
+_TIMER_APP   = os.path.join(BASE_DIR, "timer_app.py")
+_TIMER_QUEUE = os.path.join(BASE_DIR, ".timer_queue.json")
+_TIMER_STATE = os.path.join(BASE_DIR, ".timer_state.json")
+_TIMER_PID   = os.path.join(BASE_DIR, ".timer_pid")
+
+# ── Windows API constants ─────────────────────────────────────────────────────
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+STILL_ACTIVE       = 259
+KEYEVENTF_KEYDOWN  = 0x0000
+KEYEVENTF_KEYUP    = 0x0002
+VK_WIN  = 0x5B
+VK_DOWN = 0x28
+VK_UP   = 0x26
+VK_F4   = 0x73
+VK_ALT  = 0x12
+VK_F11  = 0x7A
+VK_CTRL = 0x11
+VK_W    = 0x57
+VK_TAB  = 0x09
+VK_L    = 0x4C
+VK_A    = 0x41
+VK_C    = 0x43
+WM_APPCOMMAND               = 0x0319
+APPCOMMAND_MEDIA_PLAY_PAUSE = 14
+APPCOMMAND_MEDIA_NEXTTRACK  = 11
+APPCOMMAND_MEDIA_PREVTRACK  = 12
+APPCOMMAND_MEDIA_STOP       = 13
+
+# ── Unit conversion tables ────────────────────────────────────────────────────
+_UNIT_GROUPS = {
+    "length": {
+        "m": 1, "meter": 1, "meters": 1,
+        "km": 1000, "kilometer": 1000, "kilometers": 1000,
+        "mile": 1609.344, "miles": 1609.344,
+        "foot": 0.3048, "feet": 0.3048, "ft": 0.3048,
+        "inch": 0.0254, "inches": 0.0254,
+        "cm": 0.01, "centimeter": 0.01, "centimeters": 0.01,
+        "yard": 0.9144, "yards": 0.9144,
+    },
+    "mass": {
+        "kg": 1, "kilogram": 1, "kilograms": 1,
+        "g": 0.001, "gram": 0.001, "grams": 0.001,
+        "lb": 0.453592, "pound": 0.453592, "pounds": 0.453592, "lbs": 0.453592,
+        "oz": 0.0283495, "ounce": 0.0283495, "ounces": 0.0283495,
+    },
+    "volume": {
+        "l": 1, "liter": 1, "liters": 1,
+        "ml": 0.001, "milliliter": 0.001, "milliliters": 0.001,
+        "gallon": 3.78541, "gallons": 3.78541,
+        "pint": 0.473176, "pints": 0.473176,
+        "cup": 0.236588, "cups": 0.236588,
+    },
+    "speed": {
+        "mps": 1, "mph": 0.44704, "kph": 0.277778, "kmh": 0.277778,
+        "knot": 0.514444, "knots": 0.514444,
+    },
+}
+
+# ── City → timezone map ───────────────────────────────────────────────────────
+_CITY_TIMEZONES = {
+    "london": "Europe/London", "uk": "Europe/London", "england": "Europe/London",
+    "paris": "Europe/Paris", "france": "Europe/Paris",
+    "berlin": "Europe/Berlin", "germany": "Europe/Berlin",
+    "amsterdam": "Europe/Amsterdam", "netherlands": "Europe/Amsterdam",
+    "rome": "Europe/Rome", "italy": "Europe/Rome",
+    "madrid": "Europe/Madrid", "spain": "Europe/Madrid",
+    "moscow": "Europe/Moscow", "russia": "Europe/Moscow",
+    "istanbul": "Europe/Istanbul", "turkey": "Europe/Istanbul",
+    "dubai": "Asia/Dubai", "uae": "Asia/Dubai",
+    "riyadh": "Asia/Riyadh", "saudi arabia": "Asia/Riyadh",
+    "mumbai": "Asia/Kolkata", "delhi": "Asia/Kolkata", "india": "Asia/Kolkata",
+    "karachi": "Asia/Karachi", "pakistan": "Asia/Karachi",
+    "bangkok": "Asia/Bangkok", "thailand": "Asia/Bangkok",
+    "singapore": "Asia/Singapore",
+    "jakarta": "Asia/Jakarta", "indonesia": "Asia/Jakarta",
+    "hong kong": "Asia/Hong_Kong",
+    "beijing": "Asia/Shanghai", "shanghai": "Asia/Shanghai", "china": "Asia/Shanghai",
+    "seoul": "Asia/Seoul", "korea": "Asia/Seoul",
+    "tokyo": "Asia/Tokyo", "japan": "Asia/Tokyo",
+    "sydney": "Australia/Sydney", "australia": "Australia/Sydney",
+    "new york": "America/New_York", "nyc": "America/New_York",
+    "chicago": "America/Chicago",
+    "los angeles": "America/Los_Angeles", "la": "America/Los_Angeles",
+    "toronto": "America/Toronto", "ottawa": "America/Toronto",
+    "vancouver": "America/Vancouver",
+    "mexico city": "America/Mexico_City", "mexico": "America/Mexico_City",
+    "sao paulo": "America/Sao_Paulo", "brazil": "America/Sao_Paulo",
+    "buenos aires": "America/Argentina/Buenos_Aires",
+    "argentina": "America/Argentina/Buenos_Aires",
+    "cairo": "Africa/Cairo", "egypt": "Africa/Cairo",
+    "nairobi": "Africa/Nairobi", "kenya": "Africa/Nairobi",
+    "johannesburg": "Africa/Johannesburg", "south africa": "Africa/Johannesburg",
+}
+
+# ── Sites ─────────────────────────────────────────────────────────────────────
+SITE_MAP = {
+    "youtube":               "https://www.youtube.com",
+    "youtube music":         "https://music.youtube.com",
+    "gmail":                 "https://mail.google.com",
+    "google":                "https://www.google.com",
+    "github":                "https://www.github.com",
+    "reddit":                "https://www.reddit.com",
+    "twitter":               "https://www.twitter.com",
+    "netflix":               "https://www.netflix.com",
+    "twitch":                "https://www.twitch.tv",
+    "spotify web":           "https://open.spotify.com",
+    "chatgpt":               "https://chat.openai.com",
+    "claude":                "https://claude.ai",
+    "amazon":                "https://www.amazon.com",
+    "wikipedia":             "https://www.wikipedia.org",
+    "brightspace carleton":  "https://brightspace.carleton.ca/d2l/home",
+    "brightspace algonquin": "https://brightspace.algonquincollege.com/d2l/home",
+}
+
+# ── Apps ──────────────────────────────────────────────────────────────────────
+APP_NAMES = [
+    "spotify", "brave", "chrome", "edge",
+    "notepad", "calculator", "explorer", "task manager", "paint",
+    "word", "excel", "powerpoint",
+    "vs code", "discord", "steam", "vlc", "league of legends",
+    "soundswitch",
+    "git bash", "terminal", "7-zip", "qbittorrent",
+    "iracing", "assetto corsa", "rocket league", "wallpaper engine",
+    "garage 61", "crew chief", "moza", "riot client",
+    "proton vpn", "steelseries", "wireshark", "vmware", "packet tracer",
+    "xampp", "malwarebytes", "revo uninstaller",
+]
+
+APP_EXTRA_CANDIDATES = {
+    "spotify":      [r"%APPDATA%\Spotify\Spotify.exe",
+                     r"%LOCALAPPDATA%\Microsoft\WindowsApps\Spotify.exe"],
+    "brave":        [r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"],
+    "chrome":       [r"%PROGRAMFILES%\Google\Chrome\Application\chrome.exe",
+                     r"%PROGRAMFILES(X86)%\Google\Chrome\Application\chrome.exe",
+                     r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"],
+    "edge":         [r"%PROGRAMFILES(X86)%\Microsoft\Edge\Application\msedge.exe",
+                     r"%PROGRAMFILES%\Microsoft\Edge\Application\msedge.exe"],
+    "discord":      [r"%LOCALAPPDATA%\Discord\app-*\Discord.exe",
+                     r"%APPDATA%\discord\Discord.exe"],
+    "vs code":      [r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"],
+    "steam":        [r"C:\Program Files (x86)\Steam\Steam.exe"],
+    "vlc":          [r"C:\Program Files\VideoLAN\VLC\vlc.exe",
+                     r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe"],
+    "league of legends": [r"%USERPROFILE%\Desktop\League of Legends.lnk",
+                          r"%PROGRAMDATA%\Microsoft\Windows\Start Menu\Programs\Riot Games\League of Legends.lnk"],
+    "word":         [r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE",
+                     r"C:\Program Files (x86)\Microsoft Office\root\Office16\WINWORD.EXE"],
+    "excel":        [r"C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE",
+                     r"C:\Program Files (x86)\Microsoft Office\root\Office16\EXCEL.EXE"],
+    "powerpoint":   [r"C:\Program Files\Microsoft Office\root\Office16\POWERPNT.EXE"],
+    "soundswitch":  [r"%LOCALAPPDATA%\Programs\SoundSwitch\SoundSwitch.exe",
+                     r"%LOCALAPPDATA%\SoundSwitch\SoundSwitch.exe",
+                     r"C:\Program Files\SoundSwitch\SoundSwitch.exe",
+                     r"C:\Program Files (x86)\SoundSwitch\SoundSwitch.exe"],
+    "git bash":     [r"%PROGRAMFILES%\Git\git-bash.exe",
+                     r"%PROGRAMFILES(X86)%\Git\git-bash.exe"],
+    "terminal":     [r"%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe"],
+    "7-zip":        [r"%PROGRAMFILES%\7-Zip\7zFM.exe",
+                     r"%PROGRAMFILES(X86)%\7-Zip\7zFM.exe"],
+    "qbittorrent":  [r"%PROGRAMFILES%\qBittorrent\qbittorrent.exe",
+                     r"%PROGRAMFILES(X86)%\qBittorrent\qbittorrent.exe",
+                     r"%LOCALAPPDATA%\Programs\qBittorrent\qbittorrent.exe"],
+    # Steam games launch via Steam's .url shortcuts (steam://rungameid/...)
+    "iracing":          [r"%APPDATA%\Microsoft\Windows\Start Menu\Programs\Steam\iRacing.url",
+                         r"%USERPROFILE%\Desktop\iRacing.url"],
+    "assetto corsa":    [r"%APPDATA%\Microsoft\Windows\Start Menu\Programs\Steam\Assetto Corsa.url"],
+    "rocket league":    [r"%APPDATA%\Microsoft\Windows\Start Menu\Programs\Steam\Rocket League.url",
+                         r"%USERPROFILE%\Desktop\Rocket League.url"],
+    "wallpaper engine": [r"%APPDATA%\Microsoft\Windows\Start Menu\Programs\Steam\Wallpaper Engine.url",
+                         r"%USERPROFILE%\Desktop\Wallpaper Engine.url"],
+    "garage 61":        [r"%APPDATA%\garage61-install\garage61-launcher.exe"],
+    "crew chief":       [r"%PROGRAMFILES(X86)%\Britton IT Ltd\CrewChiefV4\CrewChiefV4.exe"],
+    "moza":             [r"%PROGRAMFILES(X86)%\MOZA Pit House\MOZA Pit House.exe"],
+    "riot client":      [r"C:\Riot Games\Riot Client\RiotClientServices.exe"],
+    "proton vpn":       [r"%PROGRAMFILES%\Proton\VPN\ProtonVPN.Launcher.exe"],
+    "steelseries":      [r"%PROGRAMFILES%\SteelSeries\GG\SteelSeriesGG.exe"],
+    "wireshark":        [r"%PROGRAMFILES%\Wireshark\Wireshark.exe"],
+    "vmware":           [r"%PROGRAMFILES(X86)%\VMware\VMware Workstation\vmware.exe"],
+    "packet tracer":    [r"%PROGRAMFILES%\Cisco Packet Tracer 8.2.2\bin\PacketTracer.exe"],
+    "xampp":            [r"C:\xampp\xampp-control.exe"],
+    "malwarebytes":     [r"%PROGRAMFILES%\Malwarebytes\Anti-Malware\Malwarebytes.exe"],
+    "revo uninstaller": [r"%PROGRAMFILES%\VS Revo Group\Revo Uninstaller\RevoUnin.exe"],
+}
+
+APP_SHELL_ALIAS = {
+    "notepad":      "notepad.exe",
+    "calculator":   "calc.exe",
+    "explorer":     "explorer.exe",
+    "task manager": "taskmgr.exe",
+    "paint":        "mspaint.exe",
+}
+
+SEQUENCES = {
+    "work mode":     [APP_EXTRA_CANDIDATES["discord"], APP_EXTRA_CANDIDATES["brave"],
+                      APP_EXTRA_CANDIDATES["spotify"]],
+    "gaming mode":   [APP_EXTRA_CANDIDATES["discord"], APP_EXTRA_CANDIDATES["spotify"],
+                      APP_EXTRA_CANDIDATES["steam"]],
+    "research mode": ["https://www.wikipedia.org", "https://scholar.google.com",
+                      "https://www.google.com"],
+    "movie mode":    ["https://shuttletv.su/", "https://aether.bar/"],
+    "anime mode":    ["https://anikototv.to/home", APP_EXTRA_CANDIDATES["discord"]],
+}
+SEQUENCES = {k.lower(): v for k, v in SEQUENCES.items()}
+
+
+# ── App discovery ─────────────────────────────────────────────────────────────
+def _registry_lookup(app_keyword):
+    try:
+        import winreg
+        roots = [
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_CURRENT_USER,  r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        ]
+        kw = app_keyword.lower().replace(" ", "")
+        for hive, path in roots:
+            try:
+                reg = winreg.OpenKey(hive, path)
+            except OSError:
+                continue
+            for i in range(winreg.QueryInfoKey(reg)[0]):
+                try:
+                    sub_name = winreg.EnumKey(reg, i)
+                    sub = winreg.OpenKey(reg, sub_name)
+                    try:
+                        disp, _ = winreg.QueryValueEx(sub, "DisplayName")
+                        if kw in disp.lower().replace(" ", ""):
+                            try:
+                                loc, _ = winreg.QueryValueEx(sub, "InstallLocation")
+                                if loc:
+                                    for exe in [f"{disp}.exe", f"{sub_name}.exe",
+                                                "brave.exe", "firefox.exe", "Code.exe",
+                                                "Discord.exe", "Spotify.exe"]:
+                                        candidate = os.path.join(loc, exe)
+                                        if os.path.exists(candidate):
+                                            return candidate
+                            except OSError:
+                                pass
+                    except OSError:
+                        pass
+                except OSError:
+                    continue
+    except ImportError:
+        pass
+    return None
+
+
+def resolve_app_path(name):
+    if name in APP_SHELL_ALIAS:
+        return APP_SHELL_ALIAS[name]
+    for raw in APP_EXTRA_CANDIDATES.get(name, []):
+        expanded = os.path.expandvars(raw)
+        if "*" in expanded:
+            matches = glob.glob(expanded)
+            if matches:
+                return sorted(matches)[-1]
+        elif os.path.exists(expanded):
+            return expanded
+    reg = _registry_lookup(name)
+    if reg:
+        return reg
+    try:
+        result = subprocess.run(
+            ["where", name.replace(" ", "") + ".exe"],
+            capture_output=True, text=True,
+        )
+        if result.returncode == 0:
+            found = result.stdout.strip().splitlines()[0]
+            if found and os.path.exists(found):
+                return found
+    except Exception:
+        pass
+    return None
+
+
+# ── App discovery (background) ────────────────────────────────────────────────
+APP_MAP: dict = {}
+_APP_MAP_READY = threading.Event()
+
+
+def _scan_apps() -> None:
+    log.info("Scanning for apps (background)...")
+    for _n in APP_NAMES:
+        _p = resolve_app_path(_n)
+        if _p:
+            APP_MAP[_n] = _p
+            log.info(f"  \u2713 {_n}")
+        else:
+            log.info(f"  \u2717 {_n}")
+    log.info(f"  \U0001f4cb Sequences: {list(SEQUENCES.keys())}")
+    _APP_MAP_READY.set()
+
+
+threading.Thread(target=_scan_apps, daemon=True, name="app-scan").start()
+
+# ── Lower process priority ────────────────────────────────────────────────────
+try:
+    _handle = ctypes.windll.kernel32.GetCurrentProcess()
+    ctypes.windll.kernel32.SetPriorityClass(_handle, 0x4000)
+    log.info("  \u2713 Priority: below-normal")
+except Exception as _e:
+    log.warning(f"Could not set priority: {_e}")

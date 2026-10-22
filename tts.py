@@ -1,0 +1,293 @@
+"""TTS engine, cache, speak(), interrupt events, personality quips."""
+import os
+import sys
+import time
+import queue
+import hashlib
+import asyncio
+import tempfile
+import logging
+import random
+import threading
+import subprocess
+
+from logging_config import log, _NO_WINDOW
+from config import (
+    TTS_VOICE, TTS_EDGE_RATE, TTS_RATE, TTS_VOLUME,
+    BASE_DIR, CONVO_TIMEOUT,
+)
+import state
+
+# ── Edge TTS + pygame ─────────────────────────────────────────────────────────
+_USE_EDGE_TTS     = False
+_tts_engine_ready = threading.Event()
+_EDGE_COOLDOWN    = 60     # seconds to skip edge-tts after it fails 3× (e.g. offline)
+_edge_down_until  = 0.0
+edge_tts          = None
+pygame            = None
+
+
+def _init_pygame_mixer() -> bool:
+    global pygame
+    try:
+        import pygame as _pg
+        if pygame is None:
+            pygame = _pg
+        if _pg.mixer.get_init():
+            return True
+        _pg.mixer.pre_init(frequency=24000, size=-16, channels=2, buffer=512)
+        _pg.mixer.init()
+        log.info("  \u2713 pygame mixer initialised")
+        return True
+    except Exception as e:
+        log.warning(f"  \u2717 pygame mixer init failed: {e}")
+        return False
+
+
+def _init_tts_engine() -> None:
+    global _USE_EDGE_TTS, edge_tts
+    try:
+        import edge_tts as _et
+        edge_tts = _et
+        # Audio service may not be up yet at boot; _speak_edge re-inits the mixer on demand.
+        _init_pygame_mixer()
+        _USE_EDGE_TTS = True
+        log.info(f"  \u2713 edge-tts ready ({TTS_VOICE})")
+    except ImportError as e:
+        log.warning(f"  \u2717 edge-tts unavailable ({e}) \u2014 falling back to pyttsx3")
+    finally:
+        _tts_engine_ready.set()
+
+
+threading.Thread(target=_init_tts_engine, daemon=True, name="tts-engine-init").start()
+
+# ── Queues / interrupt events ─────────────────────────────────────────────────
+_tts_queue    = queue.Queue()
+_interrupt_event = threading.Event()
+_ai_cancelled    = threading.Event()
+
+# ── On-disk TTS cache ─────────────────────────────────────────────────────────
+_TTS_CACHE_DIR = os.path.join(BASE_DIR, ".tts_cache")
+os.makedirs(_TTS_CACHE_DIR, exist_ok=True)
+_audio_cache: dict = {}
+_TTS_CACHE_MAX = 300
+
+
+def _tts_cache_key(text: str) -> str:
+    return hashlib.md5(f"{TTS_VOICE}|{TTS_EDGE_RATE}|{text}".encode()).hexdigest()
+
+
+def _get_cached_tts(text: str) -> str | None:
+    key = _tts_cache_key(text)
+    if key in _audio_cache:
+        p = _audio_cache[key]
+        if os.path.exists(p) and os.path.getsize(p) > 0:
+            return p
+        del _audio_cache[key]
+    path = os.path.join(_TTS_CACHE_DIR, key + ".mp3")
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        _audio_cache[key] = path
+        return path
+    return None
+
+
+async def _cache_tts_async(text: str) -> str:
+    key  = _tts_cache_key(text)
+    path = os.path.join(_TTS_CACHE_DIR, key + ".mp3")
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        _audio_cache[key] = path
+        return path
+    tmp = path + ".tmp"
+    try:
+        await edge_tts.Communicate(text, voice=TTS_VOICE, rate=TTS_EDGE_RATE).save(tmp)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    if len(_audio_cache) >= _TTS_CACHE_MAX:
+        _audio_cache.pop(next(iter(_audio_cache)))
+    _audio_cache[key] = path
+    return path
+
+
+# ── TTS backends ──────────────────────────────────────────────────────────────
+def _speak_pyttsx3(text: str) -> None:
+    code = (
+        f"import pyttsx3\n"
+        f"try:\n"
+        f"    e=pyttsx3.init(); e.setProperty('rate',{TTS_RATE}); e.setProperty('volume',{TTS_VOLUME})\n"
+        f"    v=e.getProperty('voices')\n"
+        f"    if v: e.setProperty('voice',v[0].id)\n"
+        f"    e.say({repr(text)}); e.runAndWait()\n"
+        f"except Exception: pass\n"
+    )
+    subprocess.run([sys.executable, "-c", code], shell=False, creationflags=_NO_WINDOW)
+
+
+def _speak_edge(text: str) -> None:
+    for attempt in range(3):
+        audio_path = None
+        is_temp    = False
+        try:
+            if not pygame.mixer.get_init():
+                log.warning("pygame mixer not initialised — retrying...")
+                if not _init_pygame_mixer():
+                    time.sleep(2 ** attempt)
+                    continue
+
+            cached = _get_cached_tts(text)
+            if cached:
+                audio_path = cached
+            else:
+                with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
+                    audio_path = f.name
+                asyncio.run(
+                    edge_tts.Communicate(text, voice=TTS_VOICE, rate=TTS_EDGE_RATE).save(audio_path)
+                )
+                is_temp = True
+
+            pygame.mixer.music.load(audio_path)
+            _interrupt_event.clear()
+            pygame.mixer.music.play()
+            while pygame.mixer.music.get_busy():
+                if _interrupt_event.is_set():
+                    pygame.mixer.music.stop()
+                    pygame.mixer.music.unload()
+                    return
+                time.sleep(0.05)
+            pygame.mixer.music.unload()
+            return
+
+        except Exception as e:
+            log.warning(f"Edge TTS attempt {attempt + 1}/3 failed: {e}")
+            if is_temp and audio_path:
+                try:
+                    os.unlink(audio_path)
+                except OSError:
+                    pass
+            try:
+                pygame.mixer.quit()
+            except Exception:
+                pass
+            if attempt < 2:
+                time.sleep(2 ** attempt)
+            else:
+                global _edge_down_until
+                _edge_down_until = time.time() + _EDGE_COOLDOWN
+                log.error("Edge TTS failed 3\u00d7 — using pyttsx3 for this message.")
+                _speak_pyttsx3(text)
+
+
+# ── TTS worker thread ─────────────────────────────────────────────────────────
+def _tts_worker() -> None:
+    _tts_engine_ready.wait(timeout=30)
+    while True:
+        text = _tts_queue.get()
+        if text is None:
+            break
+        try:
+            state.jarvis_speaking = True
+            if _USE_EDGE_TTS and time.time() >= _edge_down_until:
+                _speak_edge(text)
+            else:
+                _speak_pyttsx3(text)
+        except Exception as ex:
+            log.error(f"TTS worker error: {ex}")
+        finally:
+            state.jarvis_speaking   = False
+            state.jarvis_spoke_time = time.time()
+            with state.convo_lock:
+                if state.convo_active:
+                    state.convo_expires = time.time() + CONVO_TIMEOUT
+        _tts_queue.task_done()
+
+
+threading.Thread(target=_tts_worker, daemon=True).start()
+
+
+def speak(text: str) -> None:
+    with state.state_lock:
+        state._last_spoken = text
+    log.info(f"\U0001f50a {text}")
+    _tts_queue.put(text)
+
+
+def _stop_tts() -> None:
+    _interrupt_event.set()
+    _ai_cancelled.set()
+    if _USE_EDGE_TTS:
+        try:
+            pygame.mixer.music.stop()
+        except Exception:
+            pass
+    while not _tts_queue.empty():
+        try:
+            _tts_queue.get_nowait()
+            _tts_queue.task_done()
+        except queue.Empty:
+            break
+
+
+# ── Response pools ────────────────────────────────────────────────────────────
+_QUIPS_LAUNCH = [
+    "On it.", "Got it.", "Sure.", "Done.",
+]
+_QUIPS_DONE = [
+    "Done.", "All set.", "Finished.",
+]
+_QUIPS_SEARCH = [
+    "Searching.", "On it.", "Looking it up.",
+]
+_QUIPS_MEDIA = {
+    "playpause": ["Done.", "Toggling playback.", "On it."],
+    "next":      ["Next.", "Skipping.", "Done."],
+    "prev":      ["Going back.", "Previous.", "Done."],
+    "stop":      ["Stopping.", "Done.", "Music off."],
+}
+_QUIPS_VOLUME = {
+    "up":   ["Louder.", "Volume up.", "Done."],
+    "down": ["Quieter.", "Volume down.", "Done."],
+    "mute": ["Muted.", "Done.", "Quiet."],
+}
+
+
+def _q(pool: list) -> str:
+    return random.choice(pool)
+
+
+# ── Pre-warm TTS cache ────────────────────────────────────────────────────────
+def _precache_quips() -> None:
+    if not _USE_EDGE_TTS:
+        return
+    phrases = list(dict.fromkeys(
+        _QUIPS_LAUNCH + _QUIPS_DONE + _QUIPS_SEARCH
+        + [q for pool in _QUIPS_MEDIA.values()  for q in pool]
+        + [q for pool in _QUIPS_VOLUME.values() for q in pool]
+        + [
+            "Online.",
+            "Yeah?", "Ready.", "What's up?", "Go ahead.",
+            "My bad.", "No worries.",
+            "On it.", "One moment.", "Sure.", "Let me check.",
+            "Checking the feeds.", "Pulling the latest headlines.",
+            "Checking global activity.",
+            "Stopwatch started.", "Stopwatch stopped.", "Stopwatch reset.",
+            "Not running.", "No active timers.",
+            "Nothing detected.",
+            "Checking the F1 feeds.", "Checking the grid.",
+        ]
+    ))
+
+    async def _warm():
+        for phrase in phrases:
+            try:
+                await _cache_tts_async(phrase)
+            except Exception as e:
+                log.debug(f"Pre-cache skipped '{phrase[:30]}': {e}")
+        log.info(f"  \u2713 TTS cache warm — {len(_audio_cache)} phrases ready.")
+
+    threading.Thread(
+        target=lambda: asyncio.run(_warm()), daemon=True, name="tts-precache"
+    ).start()

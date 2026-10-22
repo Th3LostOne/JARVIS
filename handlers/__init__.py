@@ -1,0 +1,150 @@
+"""Command dispatcher — maps parsed intents to domain handler functions."""
+import time
+import logging
+import random
+
+from intent_parser import parse_intent
+from tts import speak, _ai_cancelled, _tts_queue, _q, _QUIPS_DONE
+import state
+
+from handlers.apps import (
+    handle_open_app, handle_close_app, handle_sequence, handle_multi_sequence,
+    handle_open_site, handle_web_search, handle_open_folder, handle_open_terminal,
+    handle_tab_close_current, handle_tab_close_others, handle_tab_close_named, handle_tab_pop,
+)
+from handlers.media import (
+    handle_media, handle_volume, handle_now_playing,
+    handle_identify_music, handle_anime_ost, handle_spotify_auth,
+    handle_add_to_playlist, handle_discord_join,
+)
+from handlers.system import (
+    handle_shutdown, handle_restart_jarvis, handle_restart, handle_sleep, handle_lock,
+    handle_screenshot, handle_weather, handle_system_status, handle_battery,
+    handle_brightness, handle_theme, handle_open_settings, handle_recycle_bin,
+    handle_window, handle_ip_address, handle_internet_check, handle_audio_switch,
+    handle_party_mode, handle_abort,
+)
+from handlers.timers import (
+    handle_timer, handle_cancel_timer, handle_reminder,
+    handle_open_timer_app, handle_list_timers, handle_stopwatch,
+)
+from handlers.notes import handle_note, handle_read_notes, handle_clear_notes
+from handlers.misc import (
+    handle_f1_news, handle_world_news, handle_joke, handle_repeat_last,
+    handle_time_in, handle_unit_convert, handle_define, handle_wikipedia,
+    handle_random, handle_clipboard_read, handle_calculate,
+)
+from handlers.ai_handler import ask_ai
+
+log = logging.getLogger("JARVIS")
+
+
+def process_command(text: str) -> None:
+    _ai_cancelled.clear()
+    log.info(f"\U0001f4e5 {text}")
+    intent, *args = parse_intent(text)
+    log.info(f"\U0001f3af {intent} | {args}")
+    try:
+        _dispatch(text, intent, args)
+    except Exception as e:
+        # Runs on a daemon thread under pythonw — without this a handler crash
+        # is silent: no log line, no voice feedback.
+        log.error(f"Handler for {intent!r} crashed: {e}", exc_info=True)
+        speak("Something went wrong with that one.")
+
+
+def _dispatch(text: str, intent: str, args: list) -> None:
+    if   intent == "abort":           handle_abort()
+    elif intent == "open_app":        handle_open_app(args[0], args[1])
+    elif intent == "close_app":       handle_close_app(args[0])
+    elif intent == "sequence":        handle_sequence(args[0])
+    elif intent == "multi_sequence":  handle_multi_sequence(args[0])
+    elif intent == "open_site":       handle_open_site(args[0], args[1])
+    elif intent == "web_search":      handle_web_search(args[0])
+    elif intent == "open_folder":     handle_open_folder(args[0])
+    elif intent == "open_terminal":   handle_open_terminal(args[0], args[1])
+
+    elif intent == "media":           handle_media(args[0])
+    elif intent == "volume":          handle_volume(args[0], args[1])
+    elif intent == "now_playing":     handle_now_playing()
+    elif intent == "identify_music":  handle_identify_music()
+    elif intent == "anime_ost":       handle_anime_ost()
+    elif intent == "spotify_auth":    handle_spotify_auth()
+    elif intent == "add_to_playlist": handle_add_to_playlist(args[0] if args else None)
+    elif intent == "audio_switch":    handle_audio_switch(args[0] if args else None)
+    elif intent == "discord_join":    handle_discord_join(args[0])
+
+    elif intent == "shutdown":        handle_shutdown()
+    elif intent == "restart_jarvis":  handle_restart_jarvis()
+    elif intent == "restart":         handle_restart()
+    elif intent == "sleep":           handle_sleep()
+    elif intent == "lock":            handle_lock()
+    elif intent == "screenshot":      handle_screenshot(args[0] if args else None,
+                                                         args[1] if len(args) > 1 else None)
+    elif intent == "weather":         handle_weather()
+    elif intent == "system_status":   handle_system_status()
+    elif intent == "battery":         handle_battery()
+    elif intent == "brightness":      handle_brightness(args[0])
+    elif intent == "theme":           handle_theme(args[0])
+    elif intent == "party_mode":      handle_party_mode(args[0])
+    elif intent == "open_settings":   handle_open_settings(args[0], args[1])
+    elif intent == "recycle_bin":     handle_recycle_bin()
+    elif intent == "window":          handle_window(args[0])
+    elif intent == "tab_close_current": handle_tab_close_current()
+    elif intent == "tab_close_others": handle_tab_close_others()
+    elif intent == "tab_close_named":  handle_tab_close_named(args[0])
+    elif intent == "tab_pop":          handle_tab_pop()
+    elif intent == "ip_address":      handle_ip_address(args[0])
+    elif intent == "internet_check":  handle_internet_check()
+
+    elif intent == "timer":           handle_timer(args[0])
+    elif intent == "cancel_timer":    handle_cancel_timer()
+    elif intent == "reminder":        handle_reminder(args[0], args[1])
+    elif intent == "open_timer_app":  handle_open_timer_app()
+    elif intent == "list_timers":     handle_list_timers()
+    elif intent == "stopwatch":       handle_stopwatch(args[0])
+
+    elif intent == "note":            handle_note(args[0])
+    elif intent == "read_notes":      handle_read_notes()
+    elif intent == "clear_notes":     handle_clear_notes()
+
+    elif intent == "time":
+        speak(f"{time.strftime('%I:%M %p')}.")
+    elif intent == "date":
+        speak(f"{time.strftime('%A, %B %d')}.")
+
+    elif intent == "f1_news":         handle_f1_news()
+    elif intent == "world_news":      handle_world_news()
+    elif intent == "joke":            handle_joke()
+    elif intent == "repeat_last":     handle_repeat_last()
+    elif intent == "time_in":         handle_time_in(args[0])
+    elif intent == "unit_convert":    handle_unit_convert(args[0], args[1], args[2])
+    elif intent == "define":          handle_define(args[0])
+    elif intent == "wikipedia":       handle_wikipedia(args[0])
+    elif intent == "random":          handle_random(args[0], *args[1:])
+    elif intent == "clipboard_read":  handle_clipboard_read()
+    elif intent == "calculate":       handle_calculate(args[0])
+
+    elif intent == "ai":
+        state.ai_processing = True
+        try:
+            speak(random.choice([
+                "On it.", "Let me think on that.", "One moment.", "Calculating.",
+            ]))
+            _tts_queue.join()
+            if _ai_cancelled.is_set():
+                log.info("AI query cancelled — interrupted before Ollama was contacted.")
+                return
+            history = state.convo_get_history() or None
+            reply   = ask_ai(args[0], history=history)
+            if not _ai_cancelled.is_set() and reply:
+                speak(reply)
+        finally:
+            state.ai_processing = False
+
+    else:
+        log.warning(f"Unhandled intent: {intent!r} | args={args}")
+        speak("Didn't catch that.")
+
+    record_reply = state._last_spoken if intent == "ai" else None
+    state.convo_record(text, record_reply)
