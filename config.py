@@ -110,6 +110,7 @@ WOLFRAM_APP_ID = _secret("WOLFRAM_APP_ID", optional=True)
 # Stocks: Yahoo Finance (unofficial) · F1: Jolpica (Ergast successor)
 # Translate: MyMemory · Location: ipinfo.io
 HOME_CITY     = ""      # "" = detect from IP each session. Set e.g. "London" if a VPN skews it.
+HOME_REGION   = ""      # holidays: "" = from IP. ISO code like "CA-ON" or "US-NY" if a VPN skews it.
 HOME_CURRENCY = "CAD"   # what bare "dollars" means, and the currency prices are quoted in
 TEMP_UNIT     = "celsius"  # or "fahrenheit"
 INFO_UA       = {"User-Agent": "Mozilla/5.0 (JARVIS voice assistant)"}

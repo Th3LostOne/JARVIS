@@ -66,6 +66,8 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 - **Money:** currency conversion, crypto prices, stocks and market indexes.
 - **F1:** next race, last results, driver and constructor standings.
 - **Sky:** sunrise, sunset and daylight length; air quality index.
+- **Holidays:** next public holiday for your province or state, and countdowns
+  ("how many days until christmas").
 - **Language:** translate a phrase (result is copied to the clipboard).
 - **Morning briefing:** date, weather, next F1 race and note count in one go.
 - **News:** live world headlines narrated by the AI.
@@ -77,6 +79,7 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
   "wake me up at 6:30 tomorrow".
 - Voice notes: "note that…", "read my notes", "clear my notes".
 - Quick maths, unit conversion, definitions, Wikipedia summaries, clipboard read-out.
+- "Summarize my clipboard" / "explain what I copied": the local AI reads it for you.
 
 ### System
 
@@ -85,6 +88,7 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 - Window minimise/maximise/close, lock, sleep, hibernate.
 - Shutdown and restart with a 10-second countdown you can cancel by saying "abort".
 - System status, internet check, local and public IP.
+- "What's using my CPU / RAM": the top apps, grouped (all of Chrome counts as one).
 - Party mode: follow-up listening switches off automatically during Discord calls.
 
 ### AI fallback
@@ -151,6 +155,7 @@ flowchart TD
 | CoinGecko | Crypto prices | No |
 | Yahoo Finance (unofficial) | Stocks and indexes | No |
 | Jolpica | Formula 1 data | No |
+| Nager.Date | Public holidays | No |
 | MyMemory | Translation | No |
 | ipinfo.io | Home location | No |
 | Wolfram\|Alpha | Factual answers (optional) | Free App ID |
@@ -257,11 +262,15 @@ Right-click the **J** icon:
 2. Write the handler in the matching `handlers/` module.
 3. Dispatch it in `handlers/__init__.py`.
 4. List it in `command_catalog.py` and `docs/JARVIS_COMMANDS.txt`.
-5. Run the self-test:
+5. Add a routing case to `tests/test_jarvis.py`, then run the tests:
 
 ```powershell
-py -3.10 -c "import command_catalog as c; raise SystemExit(c.selftest())"
+py -3.10 -m unittest discover tests -v
 ```
+
+The suite needs no microphone, speakers or network. It checks command routing,
+the power-safety rules ("shut down discord" must never power off the PC), every
+phrase in the Command Center catalog, clock-time parsing and the calculator sandbox.
 
 ### Add an app
 

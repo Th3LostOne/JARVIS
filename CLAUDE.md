@@ -69,6 +69,8 @@ Jarvis/
 ├── installer.py           # One-click pip installer script
 ├── START_JARVIS.bat        # Launcher: runs py -3.10 jarvis.py via pythonw
 ├── setup.bat              # First-time setup helper
+├── tests/
+│   └── test_jarvis.py     # unittest suite: routing, power safety, catalog, clock parsing, calc
 ├── docs/
 │   └── JARVIS_COMMANDS.txt # User-facing command reference
 ├── assets/
@@ -130,6 +132,7 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **Secrets** go in `local_secrets.py` (gitignored), read via `config._secret()`. Never hardcode keys in `config.py` — it's committed. Keys for optional features use `_secret(name, optional=True)` so a missing key doesn't log a warning.
 - **Jolpica (F1) returns 403** for fake browser User-Agents — send a plain one (`JARVIS/2.0`), not `INFO_UA`.
 - **Intent matching is whole-word**: use `_has_any()` / `_verb_then_app()` in `intent_parser.py`, never bare `"x" in t` for short words (substring matching made "shut down discord" power off the PC). Power intents (`shutdown`/`restart`/`sleep`) must `fullmatch`.
+- **Tests**: run `py -3.10 -m unittest discover tests` after any parser/handler change. Add a case to `tests/test_jarvis.py` for every new intent (and a `TO_AI` case for phrases it must *not* steal).
 - **Command Center catalog**: when adding/renaming a voice command, update `command_catalog.py` too and run `py -3.10 -c "import command_catalog as c; raise SystemExit(c.selftest())"` — it checks every listed phrase routes to its declared intent.
 - **HUD full screen** is native (strip WS_CAPTION, SetWindowPos to the monitor rect). Tk 8.6's `-fullscreen` always fills the *primary* monitor. Target monitor = EDID code in `hud_app.TARGET_MONITOR_IDS` (HP = `HPN`/`HWP`).
 - **Crash handling** lives in `logging_config.py`: `threading.excepthook` + `sys.excepthook` log CRITICAL with traceback → `_CrashReportHandler` writes `crash_reports/`. `recent_problems()` is an in-memory WARNING+ buffer (diagnostics reads that, never `jarvis.log`). Deliberate exits must call `end_session()` first, or the next start reports a crash.

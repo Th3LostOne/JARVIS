@@ -8,13 +8,14 @@ import datetime
 import html
 import logging
 import random
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
 from config import (
-    HOME_CITY, HOME_CURRENCY, TEMP_UNIT, INFO_UA, NOTES_FILE, TRANSLATE_LANGS,
+    HOME_CITY, HOME_REGION, HOME_CURRENCY, TEMP_UNIT, INFO_UA, NOTES_FILE, TRANSLATE_LANGS,
 )
 from tts import speak
 
@@ -102,6 +103,175 @@ def _resolve_place(location: str | None) -> dict | None:
 
 def _spoken_time(iso: str) -> str:
     return datetime.datetime.fromisoformat(iso).strftime("%I:%M %p").lstrip("0")
+
+
+# ── Public holidays (Nager.Date — free, no key) ───────────────────────────────
+_REGION_CODES = {   # ipinfo gives region names; Nager uses ISO 3166-2 codes
+    "CA": {"Alberta": "AB", "British Columbia": "BC", "Manitoba": "MB", "New Brunswick": "NB",
+           "Newfoundland and Labrador": "NL", "Nova Scotia": "NS", "Ontario": "ON",
+           "Prince Edward Island": "PE", "Quebec": "QC", "Saskatchewan": "SK",
+           "Northwest Territories": "NT", "Nunavut": "NU", "Yukon": "YT"},
+}
+_US_STATES = (
+    "Alabama Alaska Arizona Arkansas California Colorado Connecticut Delaware Florida "
+    "Georgia Hawaii Idaho Illinois Indiana Iowa Kansas Kentucky Louisiana Maine Maryland "
+    "Massachusetts Michigan Minnesota Mississippi Missouri Montana Nebraska Nevada "
+    "New_Hampshire New_Jersey New_Mexico New_York North_Carolina North_Dakota Ohio Oklahoma "
+    "Oregon Pennsylvania Rhode_Island South_Carolina South_Dakota Tennessee Texas Utah "
+    "Vermont Virginia Washington West_Virginia Wisconsin Wyoming")
+_REGION_CODES["US"] = {
+    name.replace("_", " "): code for name, code in zip(_US_STATES.split(), (
+        "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV "
+        "NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY").split())}
+# Popular dates that aren't public holidays, so "how many days until halloween" works.
+_OBSERVANCES = {
+    "halloween": (10, 31), "valentine's": (2, 14), "valentines": (2, 14),
+    "christmas eve": (12, 24), "new year's eve": (12, 31), "new years eve": (12, 31),
+    "st patrick's": (3, 17), "saint patrick's": (3, 17), "st patricks": (3, 17),
+    "april fools": (4, 1), "april fool's": (4, 1), "boxing": (12, 26),
+}
+_hol_cache: dict = {}
+_region_cache: dict = {}
+
+
+def _home_region() -> tuple:
+    """(country code, ISO region code or None), e.g. ("CA", "CA-ON")."""
+    if HOME_REGION:
+        return HOME_REGION.split("-")[0].upper(), HOME_REGION.upper()
+    if not _region_cache:
+        try:
+            d = requests.get("https://ipinfo.io/json", timeout=_TIMEOUT).json()
+            cc = d.get("country", "")
+            sub = _REGION_CODES.get(cc, {}).get(d.get("region", ""))
+            _region_cache.update(cc=cc, region=f"{cc}-{sub}" if sub else None)
+        except Exception as e:
+            log.warning(f"Region lookup failed: {e}")
+            return "", None
+    return _region_cache["cc"], _region_cache["region"]
+
+
+def _holidays(cc: str, year: int) -> list:
+    key = (cc, year)
+    if key not in _hol_cache:
+        r = requests.get(f"https://date.nager.at/api/v3/PublicHolidays/{year}/{cc}",
+                         timeout=_TIMEOUT)
+        r.raise_for_status()
+        _hol_cache[key] = r.json() if r.content else []
+    return _hol_cache[key]
+
+
+def _applies(h: dict, region: str | None) -> bool:
+    return h.get("global") or (region is not None and region in (h.get("counties") or []))
+
+
+def _ordinal(n: int) -> str:
+    return f"{n}{'th' if 11 <= n % 100 <= 13 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def _spoken_date(d: datetime.date) -> str:
+    return f"{d:%A}, {d:%B} {_ordinal(d.day)}"
+
+
+def _away(days: int) -> str:
+    return "today" if days == 0 else "tomorrow" if days == 1 else f"in {days} days"
+
+
+def _norm_hol(s: str) -> str:
+    s = s.lower().replace("’", "'").replace(".", "")
+    s = re.sub(r"\b(day|the)\b", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _easter(year: int) -> datetime.date:
+    """Western Easter Sunday (anonymous Gregorian algorithm)."""
+    a, b, c = year % 19, year // 100, year % 100
+    d, e = divmod(b, 4)
+    g = (8 * b + 13) // 25
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7  # noqa: E741
+    m = (a + 11 * h + 22 * l) // 451
+    month, day = divmod(h + l - 7 * m + 114, 31)
+    return datetime.date(year, month, day + 1)
+
+
+def handle_holiday(kind: str = "next", name: str | None = None) -> None:
+    today = datetime.date.today()
+    if kind == "until" and name and _norm_hol(name) in ("easter", "easter sunday"):
+        date = _easter(today.year)
+        if date < today:
+            date = _easter(today.year + 1)
+        days = (date - today).days
+        speak(f"Easter is {_away(days)}, on {_spoken_date(date)}." if days > 1
+              else f"Easter is {_away(days)}!")
+        return
+    if kind == "until" and name:
+        q = _norm_hol(name)
+        for obs, (m, d) in _OBSERVANCES.items():
+            if _norm_hol(obs) == q:
+                date = datetime.date(today.year, m, d)
+                if date < today:
+                    date = date.replace(year=today.year + 1)
+                days = (date - today).days
+                speak(f"{name.title()} is {_away(days)}, on {_spoken_date(date)}."
+                      if days > 1 else f"{name.title()} is {_away(days)}!")
+                return
+    cc, region = _home_region()
+    if not cc:
+        speak("I couldn't work out which country you're in.")
+        return
+    try:
+        hols = _holidays(cc, today.year) + _holidays(cc, today.year + 1)
+    except Exception as e:
+        log.warning(f"Holiday lookup failed: {e}")
+        speak("I couldn't reach the holiday calendar right now.")
+        return
+    if not hols:
+        speak("I don't have a holiday calendar for your country.")
+        return
+    dated = [(datetime.date.fromisoformat(h["date"]), h) for h in hols]
+    upcoming = [(d, h) for d, h in dated if d >= today]
+
+    if kind in ("today", "tomorrow"):
+        day = today + datetime.timedelta(days=kind == "tomorrow")
+        hits = [h for d, h in dated if d == day and _applies(h, region)]
+        if hits:
+            speak(f"Yes, {kind} is {hits[0]['name']}.")
+        else:
+            nxt = next(((d, h) for d, h in upcoming if d > day and _applies(h, region)), None)
+            speak(f"No, {kind} isn't a holiday." +
+                  (f" The next one is {nxt[1]['name']}, {_away((nxt[0] - today).days)}."
+                   if nxt else ""))
+        return
+
+    if kind == "until" and name:
+        q = _norm_hol(name)
+        match = next(((d, h) for d, h in upcoming
+                      if q and (q in _norm_hol(h["name"]) or q in _norm_hol(h["localName"])
+                                or _norm_hol(h["name"]) in q)), None)
+        if not match:
+            speak(f"I don't have a date for {name}.")
+            return
+        d, h = match
+        days = (d - today).days
+        speak(f"{h['name']} is {_away(days)}, on {_spoken_date(d)}." if days > 1
+              else f"{h['name']} is {_away(days)}!")
+        return
+
+    mine = [(d, h) for d, h in upcoming if _applies(h, region)]
+    if not mine:
+        speak("I couldn't find any upcoming holidays.")
+        return
+    d, h = mine[0]
+    days = (d - today).days
+    msg = (f"Today is {h['name']}!" if days == 0 else
+           f"The next holiday is {h['name']}, {_spoken_date(d)}. That's {_away(days)}.")
+    if days and d.weekday() in (0, 4):
+        msg += " Long weekend."
+    if len(mine) > 1 and days < 14:
+        d2, h2 = mine[1]
+        msg += f" After that, {h2['name']} {_away((d2 - today).days)}."
+    speak(msg)
 
 
 # ── Sunrise / sunset ──────────────────────────────────────────────────────────

@@ -70,6 +70,7 @@ _WEB_APIS = [
     ("CoinGecko (crypto)", "https://api.coingecko.com/api/v3/ping", INFO_UA),
     ("Yahoo Finance (stocks)", "https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC?range=1d&interval=1d", INFO_UA),
     ("Jolpica (F1)", "https://api.jolpi.ca/ergast/f1/current.json?limit=1", {"User-Agent": "JARVIS/2.0"}),
+    ("Nager.Date (holidays)", "https://date.nager.at/api/v3/AvailableCountries", None),
     ("MyMemory (translate)", "https://api.mymemory.translated.net/get?q=hi&langpair=en|fr", None),
     ("ipinfo (location)", "https://ipinfo.io/json", None),
     ("Dictionary", "https://api.dictionaryapi.dev/api/v2/entries/en/test", None),
@@ -463,6 +464,23 @@ def _check_system(rep: Report) -> None:
         pass
 
 
+def _running_jarvis_pids() -> list:
+    """Other python processes running jarvis.py (for the standalone tool)."""
+    try:
+        import psutil
+    except ImportError:
+        return []
+    pids = []
+    for p in psutil.process_iter(["pid", "name", "cmdline"]):
+        try:
+            if (p.info["pid"] != os.getpid() and "python" in (p.info["name"] or "").lower()
+                    and any(a.lower().endswith("jarvis.py") for a in (p.info["cmdline"] or []))):
+                pids.append(p.info["pid"])
+        except (psutil.Error, TypeError):
+            continue
+    return pids
+
+
 def _check_health_history(rep: Report) -> None:
     rep.section("Crash history")
     ls = logging_config.last_session
@@ -472,8 +490,15 @@ def _check_health_history(rep: Report) -> None:
                  "reboot": "PC was restarted (fine)", "clean": "clean",
                  "first": "first run"}.get(ls, ls),
                 "See crash reports below / jarvis.log" if ls == "unclean" else "")
-    elif os.path.exists(logging_config.SESSION_FILE):
-        rep.add(WARN, "Last shutdown", "JARVIS did not exit cleanly (or is running now)")
+    else:
+        running = _running_jarvis_pids()
+        if running:
+            rep.add(INFO, "JARVIS process", f"running now (pid {', '.join(map(str, running))})")
+        elif os.path.exists(logging_config.SESSION_FILE):
+            rep.add(WARN, "Last shutdown", "JARVIS did not exit cleanly — it crashed or was killed",
+                    "See crash reports below / jarvis.log")
+        else:
+            rep.add(OK, "Last shutdown", "clean")
     reports = []
     if os.path.isdir(logging_config.CRASH_DIR):
         reports = sorted(f for f in os.listdir(logging_config.CRASH_DIR) if f.startswith("crash_"))

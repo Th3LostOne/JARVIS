@@ -142,6 +142,7 @@ _FUZZY_CANONICAL_COMMANDS = (
     "good morning", "daily briefing", "next race", "f1 standings",
     "who won the last race", "unmute", "show commands", "close commands",
     "run diagnostics", "repair jarvis", "when is sunset", "air quality",
+    "next holiday", "top processes", "summarize my clipboard",
 )
 
 
@@ -360,6 +361,20 @@ def parse_intent(text: str) -> tuple:
         if _src and _dst:
             return ("currency", 1.0, _src, _dst)
 
+    # ── Public holidays (before time — "how many days until christmas") ──────
+    _days_until = re.search(r"\bhow\s+(?:many|long)\s+(?:days\s+)?(?:is\s+it\s+)?(?:until|till|til|before)\s+"
+                            r"(?:the\s+)?([a-z][a-z' .-]+?)\??$", t)
+    if (_days_until and _days_until.group(1) not in ("the weekend", "weekend", "friday", "tomorrow")
+            and not re.match(r"(?:my|it|i|we|you|this|that)\b", _days_until.group(1))
+            and not _has_any(_days_until.group(1), ("timer", "stopwatch", "reminder", "alarm"))):
+        return ("holiday", "until", _days_until.group(1).strip())
+    if _has_any(t, ("next holiday", "next public holiday", "next stat holiday", "next stat",
+                    "next bank holiday", "next long weekend", "upcoming holidays",
+                    "upcoming holiday", "when's the next holiday", "holidays coming up")):
+        return ("holiday", "next", None)
+    if re.search(r"\bis\s+(today|tomorrow)\s+a\s+(?:public\s+|stat\s+|statutory\s+|bank\s+)?holiday\b", t):
+        return ("holiday", re.search(r"\b(today|tomorrow)\b", t).group(1), None)
+
     # ── Sunrise / sunset, air quality (before time & weather) ───────────────────────
     _sun = re.search(r"\b(sunrise|sunset|sun ?rise|sun ?set|sun come up|sun go down|"
                      r"sun goes down|sun comes up|golden hour|dusk|dawn)\b", t)
@@ -473,6 +488,17 @@ def parse_intent(text: str) -> tuple:
                               "show my notes", "read notes", "show me my notes"]):
         return ("read_notes", None)
 
+    # ── Top processes (before system status, which matches bare "cpu") ───────
+    _top = re.search(r"\b(?:what(?:'s|\s+is)|which\s+(?:app|program|process)(?:'s|\s+is)?)\s+"
+                     r"(?:using|eating|hogging|taking(?:\s+up)?|draining|maxing(?:\s+out)?)\s+"
+                     r"(?:all\s+)?(?:(?:of\s+)?(?:my|the)\s+)?(?:most\s+)?(cpu|processor|memory|ram)\b", t)
+    if _top:
+        return ("top_processes", "cpu" if _top.group(1) in ("cpu", "processor") else "memory")
+    if _has_any(t, ("top processes", "biggest processes", "heaviest apps", "resource hogs",
+                    "what's slowing down my pc", "what's slowing down my computer",
+                    "why is my pc slow", "why is my computer slow", "what's slowing my pc")):
+        return ("top_processes", "memory" if _has_any(t, ("memory", "ram")) else "cpu")
+
     # ── System status ─────────────────────────────────────────────────────────
     if any(w in t for w in ["system status", "how's the system",
                               "system info", "cpu", "memory usage", "ram usage",
@@ -490,6 +516,12 @@ def parse_intent(text: str) -> tuple:
         return ("calculate", _math.group(1).strip())
 
     # ── Clipboard ─────────────────────────────────────────────────────────────
+    _clip_ai = re.search(r"\b(summari[sz]e|explain|simplify|break down)\s+(?:my|the|what's in my|what's on my|"
+                         r"what i(?:'ve| have)?\s+(?:just\s+)?copied|this\s+copied\s+text)"
+                         r"(?:\s+(?:clipboard|copied text))?\b", t)
+    if _clip_ai and _has_any(t, ("clipboard", "copied")):
+        return ("clipboard_ai", "summarize" if _clip_ai.group(1).startswith("summar") else "explain")
+
     if any(w in t for w in ["what's in my clipboard", "read clipboard",
                               "paste that", "clipboard content"]):
         return ("clipboard_read", None)
@@ -726,7 +758,10 @@ def parse_intent(text: str) -> tuple:
 
     # ── Timers (list/stopwatch) ───────────────────────────────────────────────
     if any(w in t for w in ["list timers", "active timers", "what timers", "how many timers",
-                              "check timers", "show timers", "my timers"]):
+                              "check timers", "show timers", "my timers",
+                              "on my timer", "until my timer", "time left on", "time is left", "time's left",
+                              "left on the timer", "until the timer", "until the alarm",
+                              "until my alarm"]):
         return ("list_timers", None)
 
     if any(w in t for w in ["start stopwatch", "start the stopwatch",
@@ -737,6 +772,10 @@ def parse_intent(text: str) -> tuple:
         return ("stopwatch", "stop")
     if any(w in t for w in ["reset stopwatch", "clear stopwatch", "stopwatch reset"]):
         return ("stopwatch", "reset")
+    if (re.fullmatch(r"(?:new\s+|another\s+)?lap", t)
+            or _has_any(t, ("stopwatch lap", "lap stopwatch", "record a lap", "mark a lap",
+                            "record lap", "mark lap", "lap time", "split time"))):
+        return ("stopwatch", "lap")
     if any(w in t for w in ["elapsed time", "stopwatch time", "check stopwatch",
                               "how long has it been", "how long have i been"]):
         return ("stopwatch", "check")

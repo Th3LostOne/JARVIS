@@ -22,7 +22,7 @@ from handlers.system import (
     handle_screenshot, handle_system_status, handle_battery,
     handle_brightness, handle_theme, handle_open_settings, handle_recycle_bin,
     handle_window, handle_ip_address, handle_internet_check, handle_audio_switch,
-    handle_party_mode, handle_abort, handle_night_light,
+    handle_party_mode, handle_abort, handle_night_light, handle_top_processes,
 )
 from handlers.timers import (
     handle_timer, handle_cancel_timer, handle_reminder, handle_alarm, handle_reminder_at,
@@ -32,12 +32,12 @@ from handlers.notes import handle_note, handle_read_notes, handle_clear_notes
 from handlers.misc import (
     handle_f1_news, handle_world_news, handle_joke, handle_repeat_last,
     handle_time_in, handle_unit_convert, handle_define, handle_wikipedia,
-    handle_random, handle_clipboard_read, handle_calculate,
+    handle_random, handle_clipboard_read, handle_calculate, handle_clipboard_ai,
 )
 from handlers.info import (
     handle_weather, handle_weather_web, handle_currency, handle_crypto, handle_stock,
     handle_f1_next, handle_f1_results, handle_f1_standings, handle_translate,
-    handle_briefing, handle_sun, handle_air_quality,
+    handle_briefing, handle_sun, handle_air_quality, handle_holiday,
 )
 from handlers.ai_handler import ask_ai, ask_wolfram
 from handlers.hud import handle_hud
@@ -115,6 +115,9 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "alarm":           handle_alarm(args[0])
     elif intent == "sun":             handle_sun(args[0], args[1], args[2])
     elif intent == "air_quality":     handle_air_quality(args[0])
+    elif intent == "holiday":         handle_holiday(args[0], args[1])
+    elif intent == "top_processes":   handle_top_processes(args[0])
+    elif intent == "clipboard_ai":    handle_clipboard_ai(args[0])
     elif intent == "open_timer_app":  handle_open_timer_app()
     elif intent == "list_timers":     handle_list_timers()
     elif intent == "stopwatch":       handle_stopwatch(args[0])

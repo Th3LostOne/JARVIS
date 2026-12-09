@@ -160,6 +160,84 @@ def handle_system_status() -> None:
         speak("psutil not installed.")
 
 
+_PROC_NAMES = {
+    "msedge": "Edge", "chrome": "Chrome", "brave": "Brave", "firefox": "Firefox",
+    "code": "VS Code", "discord": "Discord", "spotify": "Spotify", "steam": "Steam",
+    "steamwebhelper": "Steam", "explorer": "File Explorer", "ollama": "Ollama",
+    "ollama_llama_server": "Ollama", "ollama app": "Ollama", "dwm": "Windows graphics",
+    "msmpeng": "Windows Defender", "memcompression": "Memory compression",
+    "searchhost": "Windows Search", "wallpaper64": "Wallpaper Engine",
+    "wallpaper32": "Wallpaper Engine", "python": "Python", "pythonw": "JARVIS / Python",
+    "iracingsim64dx11": "iRacing", "acs": "Assetto Corsa", "rocketleague": "Rocket League",
+    "leagueclient": "League of Legends", "league of legends": "League of Legends",
+    "riotclientservices": "Riot Client", "vmware-vmx": "VMware", "audiodg": "Windows audio",
+    "llama-server": "Ollama", "svchost": "Windows services", "wmiprvse": "Windows management",
+    "asusfancontrolservice": "Asus fan control", "steelseriesgg": "SteelSeries GG",
+    "steelseriesengine": "SteelSeries GG", "nvcontainer": "Nvidia", "nvidia web helper": "Nvidia",
+    "radeonsoftware": "AMD Radeon", "onedrive": "OneDrive", "teams": "Teams", "ms-teams": "Teams",
+    "msedgewebview2": "Edge WebView", "runtimebroker": "Windows runtime", "obs64": "OBS",
+}
+_SKIP_PROCS = {"system idle process", "idle", "system", "registry", "memory compression"}
+
+
+def _friendly_proc(name: str) -> str:
+    base = name.lower().removesuffix(".exe")
+    return _PROC_NAMES.get(base, base.replace("_", " ").title())
+
+
+def top_processes(kind: str = "cpu", n: int = 3) -> list:
+    """[(friendly name, value)] — value is % of total CPU, or MB of RAM.
+    Grouped by app, so Chrome's 30 helper processes count as one."""
+    import psutil
+    totals: dict = {}
+    procs = list(psutil.process_iter(["name", "memory_info"]))
+    if kind == "cpu":
+        for p in procs:
+            try:
+                p.cpu_percent(None)          # prime the counter
+            except psutil.Error:
+                pass
+        time.sleep(1.0)
+    ncpu = psutil.cpu_count() or 1
+    for p in procs:
+        try:
+            name = p.info["name"] or ""
+            if name.lower().removesuffix(".exe") in _SKIP_PROCS or not name:
+                continue
+            val = (p.cpu_percent(None) / ncpu if kind == "cpu"
+                   else p.info["memory_info"].rss / 2**20)
+        except (psutil.Error, AttributeError):
+            continue
+        key = _friendly_proc(name)
+        totals[key] = totals.get(key, 0.0) + val
+    return sorted(totals.items(), key=lambda kv: kv[1], reverse=True)[:n]
+
+
+def handle_top_processes(kind: str = "cpu") -> None:
+    try:
+        import psutil
+    except ImportError:
+        speak("psutil isn't installed.")
+        return
+    top = top_processes(kind)
+    if not top:
+        speak("I couldn't read the process list.")
+        return
+    if kind == "cpu":
+        total = psutil.cpu_percent(interval=None)
+        if top[0][1] < 2:
+            speak(f"Nothing's working hard. CPU is at {total:.0f} percent overall.")
+            return
+        parts = [f"{n} {v:.0f} percent" for n, v in top if v >= 1]
+        speak(f"CPU is at {total:.0f} percent. Top users: {', '.join(parts)}.")
+    else:
+        vm = psutil.virtual_memory()
+        fmt = lambda mb: f"{mb / 1024:.1f} gigs" if mb >= 1024 else f"{mb:.0f} megs"  # noqa: E731
+        parts = [f"{n} {fmt(v)}" for n, v in top]
+        speak(f"Memory is {vm.percent:.0f} percent used. Biggest: {', '.join(parts)}.")
+    log.info(f"Top {kind}: {top}")
+
+
 def handle_battery() -> None:
     try:
         import psutil

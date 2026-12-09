@@ -338,6 +338,7 @@
   "stop stopwatch"              Stops and speaks elapsed time
   "check stopwatch"             Speaks elapsed time without stopping
   "reset stopwatch"             Clears the stopwatch
+  "lap" / "stopwatch lap"       Records a lap
 
 ════════════════════════════════════════════════════════════════════
   WINDOW MANAGEMENT
@@ -367,6 +368,9 @@
   "what time is it"             Speaks the current time
   "what day is it"              Speaks today's date
   "system status"               Speaks CPU % and RAM %
+  "what's using my cpu"         Top 3 apps by CPU (grouped, e.g. all Chrome)
+  "what's eating my ram"        Top 3 apps by memory
+  "why is my pc slow"           ↑ CPU version
   "cpu"  /  "ram usage"         ↑ same
   "battery"  /  "battery level" Speaks battery % and charge state
   "check my internet"           Tests connection and speaks latency
@@ -378,6 +382,11 @@
   "weather this week"           7-day range + wettest day
   "weather in tokyo"            Any city worldwide
   "when is sunset"              Sunrise / sunset + hours of daylight
+  "next holiday"                Next public holiday where you live
+                                (province/state aware; flags long weekends)
+  "how many days until christmas"   Countdown — also halloween, easter,
+                                    new year's, any public holiday
+  "is today a holiday"          Also "is tomorrow a holiday"
   "what time is sunrise tomorrow"
   "sunset in tokyo"             Any city
   "what's the air quality"      Air quality index (US AQI) + advice
@@ -573,6 +582,8 @@
 
   "what's in my clipboard"      Reads clipboard content aloud
   "read clipboard"              ↑ same
+  "summarize my clipboard"      Local AI summarises whatever you copied
+  "explain what i copied"       Local AI explains copied text or code
 
 ════════════════════════════════════════════════════════════════════
   NEWS BRIEFINGS

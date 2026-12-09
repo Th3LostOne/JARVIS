@@ -336,6 +336,38 @@ def handle_clipboard_read() -> None:
         speak("Clipboard unavailable.")
 
 
+_CLIP_PROMPTS = {
+    "summarize": ("Summarize the following text in two or three short spoken sentences. "
+                  "No lists, no markdown.\n\n"),
+    "explain":   ("Explain the following in plain, simple language in a few short spoken "
+                  "sentences. If it is code, say what it does. No lists, no markdown.\n\n"),
+}
+
+
+def handle_clipboard_ai(mode: str = "summarize") -> None:
+    try:
+        import pyperclip
+        content = (pyperclip.paste() or "").strip()
+    except Exception:
+        speak("Clipboard unavailable.")
+        return
+    if not content:
+        speak("Your clipboard's empty. Copy something first.")
+        return
+    if len(content) < 40 and mode == "summarize":
+        speak(f"That's short enough to read. It says: {content}.")
+        return
+    from handlers.ai_handler import ask_ai     # lazy: keeps handlers decoupled at import
+    speak("Reading it now." if mode == "summarize" else "Let me take a look.")
+    state.ai_processing = True
+    try:
+        reply = ask_ai(_CLIP_PROMPTS[mode] + content[:6000])
+    finally:
+        state.ai_processing = False
+    speak(reply or "I couldn't get an answer from the AI.")
+    log.info(f"Clipboard {mode}: {len(content)} chars")
+
+
 def handle_calculate(expr: str) -> None:
     try:
         safe_expr = re.sub(r"[^\d\s\+\-\*\/\.\(\)\^]", "", expr).replace("^", "**")
