@@ -96,6 +96,13 @@ class Routing(unittest.TestCase):
         ("how much storage do i have", ("storage", None)),
         ("open storage settings", ("open_settings", "storage settings", "ms-settings:storagesense")),
         ("move this window to the other monitor", ("window_move", "right")),
+        ("clip that", ("clip", None)),
+        ("yo clip that", ("clip", None)),
+        ("save that", ("clip", None)),
+        ("save the replay", ("clip", None)),
+        ("save this song", ("spotify_ctl", "like")),
+        ("open my clips", ("open_clips", None)),
+        ("what's in my clipboard", ("clipboard_read", None)),
     ]
     # Things that must fall through to the AI rather than hijack a command.
     TO_AI = ["what's wrong with my code", "explain quantum physics", "lapse of judgement",
@@ -122,6 +129,15 @@ class SpotifyRelevance(unittest.TestCase):
         self.assertTrue(_relevant(song, _query_words("numb by linkin park")))
         self.assertFalse(_relevant({"name": "Woodstock", "artists": [{"name": "Vagabond Mafia"}]},
                                    _query_words("zzqxjv nonexistent song")))
+
+
+class Clips(unittest.TestCase):
+    def test_game_name_from_game_bar_filename(self):
+        from handlers.system import _clip_game_name
+        self.assertEqual(_clip_game_name(
+            "Rocket League (64-bit, DX11, Cooked) 11_29_2026 2_12_04 PM.mp4"), "Rocket League")
+        self.assertEqual(_clip_game_name("Monster Hunter Wilds 11_28_2026 11_02_36 AM.mp4"),
+                         "Monster Hunter Wilds")
 
 
 class Catalog(unittest.TestCase):

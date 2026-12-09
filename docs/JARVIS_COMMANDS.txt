@@ -219,6 +219,21 @@
              shazamio        (pip install shazamio)
 
 ════════════════════════════════════════════════════════════════════
+  GAME CLIPS  —  "clip that" while you're playing
+════════════════════════════════════════════════════════════════════
+
+  "clip that"                   Saves the last 30 seconds of your game
+  "yo clip that" / "save that"  ↑ same (also "clip it", "save the replay")
+  "open my clips"               Opens Videos\Captures
+
+  Uses Windows Game Bar's background recording ("Record what happened",
+  already on, 30 s buffer). JARVIS confirms when the file lands, e.g.
+  "Clipped the last 30 seconds of Rocket League."
+  Want longer clips? Settings → Gaming → Captures → "Record the last…"
+  (JARVIS reads that setting and says the right length).
+  Game Bar only records the focused game window.
+
+════════════════════════════════════════════════════════════════════
   SPOTIFY PLAYBACK  —  play anything by name (Spotify Premium)
 ════════════════════════════════════════════════════════════════════
 

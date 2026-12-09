@@ -14,7 +14,7 @@ import requests
 
 from config import (
     FOLDER_MAP, BASE_DIR,
-    VK_WIN, VK_DOWN, VK_UP, VK_F4, VK_ALT, VK_F11, VK_LEFT, VK_RIGHT, VK_SHIFT,
+    VK_WIN, VK_DOWN, VK_UP, VK_F4, VK_ALT, VK_F11, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_G,
     KEYEVENTF_KEYDOWN, KEYEVENTF_KEYUP,
 )
 from logging_config import _NO_WINDOW, end_session
@@ -586,6 +586,107 @@ def handle_window_move(direction: str = "right") -> None:
     for key in (vk, VK_SHIFT, VK_WIN):
         user32.keybd_event(key, 0, KEYEVENTF_KEYUP, 0)
     log.info(f"Window moved {direction}.")
+
+
+# ── Game clips (Windows Game Bar "Record what happened") ─────────────────────
+_GAMEDVR_KEY = r"Software\Microsoft\Windows\CurrentVersion\GameDVR"
+_clip_lock = threading.Lock()
+
+
+def captures_dir() -> str:
+    """Game Bar saves to <Videos known folder>\Captures (OneDrive-redirected here)."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders") as k:
+            videos = winreg.QueryValueEx(k, "My Video")[0]
+    except OSError:
+        videos = os.path.join(os.path.expanduser("~"), "Videos")
+    return os.path.join(videos, "Captures")
+
+
+def game_bar_replay() -> dict:
+    """{'enabled': bool, 'seconds': int} from Game Bar's background-recording settings."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _GAMEDVR_KEY) as k:
+            def val(name, default):
+                try:
+                    return winreg.QueryValueEx(k, name)[0]
+                except OSError:
+                    return default
+            enabled = bool(val("AppCaptureEnabled", 0)) and bool(val("HistoricalCaptureEnabled", 0))
+            length, unit = int(val("HistoricalBufferLength", 30)), int(val("HistoricalBufferLengthUnit", 1))
+        # unit 1 = seconds, 2 = minutes, 3 = hours
+        secs = length * {1: 1, 2: 60, 3: 3600}.get(unit, 1)
+        return {"enabled": enabled, "seconds": secs}
+    except OSError:
+        return {"enabled": False, "seconds": 0}
+
+
+def _clip_game_name(filename: str) -> str:
+    name = re.sub(r"\s+\d{1,2}_\d{1,2}_\d{4}\s+\d{1,2}_\d{2}_\d{2}\s*[AP]M.*$", "", filename)
+    name = re.sub(r"\s*\(.*?\)", "", name).strip()
+    return name or "the game"
+
+
+def _span(secs: int) -> str:
+    if secs % 60 == 0 and secs >= 60:
+        m = secs // 60
+        return f"{m} minute{'s' * (m != 1)}"
+    return f"{secs} seconds"
+
+
+def handle_clip() -> None:
+    """'Clip that': Win+Alt+G saves Game Bar's rolling buffer, then confirm the file."""
+    if not _clip_lock.acquire(blocking=False):
+        return                                  # a double "clip that" saves one clip
+    try:
+        replay = game_bar_replay()
+        if not replay["enabled"]:
+            speak("Background recording is off. Turn on Record what happened in "
+                  "Settings, Gaming, Captures, and I can clip.")
+            return
+        folder = captures_dir()
+        try:
+            existing = set(os.listdir(folder))
+        except OSError:
+            existing = set()
+        user32 = ctypes.windll.user32
+        for key in (VK_WIN, VK_ALT, VK_G):
+            user32.keybd_event(key, 0, KEYEVENTF_KEYDOWN, 0)
+        for key in (VK_G, VK_ALT, VK_WIN):
+            user32.keybd_event(key, 0, KEYEVENTF_KEYUP, 0)
+        log.info("Clip: sent Win+Alt+G.")
+        # Game Bar writes the .mp4 a few seconds later; wait for it to appear.
+        clip = None
+        for _ in range(30):
+            time.sleep(0.5)
+            try:
+                fresh = [f for f in os.listdir(folder)
+                         if f.lower().endswith(".mp4") and f not in existing]
+            except OSError:
+                fresh = []
+            if fresh:
+                clip = max(fresh, key=lambda f: os.path.getmtime(os.path.join(folder, f)))
+                break
+        if clip:
+            speak(f"Clipped the last {_span(replay['seconds'])} of {_clip_game_name(clip)}.")
+            log.info(f"Clip saved: {clip}")
+        else:
+            speak("No clip appeared. Game Bar only records while a game window has focus.")
+            log.warning("Clip: no new .mp4 in captures folder after 15s.")
+    finally:
+        _clip_lock.release()
+
+
+def handle_open_clips() -> None:
+    folder = captures_dir()
+    if not os.path.isdir(folder):
+        speak("You don't have any clips yet.")
+        return
+    speak("Opening your clips.")
+    os.startfile(folder)
 
 
 def handle_audio_switch(device: str | None = None) -> None:

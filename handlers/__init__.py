@@ -25,6 +25,7 @@ from handlers.system import (
     handle_window, handle_ip_address, handle_internet_check, handle_audio_switch,
     handle_party_mode, handle_abort, handle_night_light, handle_top_processes,
     handle_speed_test, handle_ping_test, handle_storage, handle_window_move,
+    handle_clip, handle_open_clips,
 )
 from handlers.timers import (
     handle_timer, handle_cancel_timer, handle_reminder, handle_alarm, handle_reminder_at,
@@ -125,6 +126,8 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "ping_test":       handle_ping_test()
     elif intent == "storage":         handle_storage()
     elif intent == "window_move":     handle_window_move(args[0])
+    elif intent == "clip":            handle_clip()
+    elif intent == "open_clips":      handle_open_clips()
     elif intent == "top_processes":   handle_top_processes(args[0])
     elif intent == "clipboard_ai":    handle_clipboard_ai(args[0])
     elif intent == "open_timer_app":  handle_open_timer_app()

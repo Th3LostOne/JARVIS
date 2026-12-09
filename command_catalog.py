@@ -128,6 +128,8 @@ CATEGORIES = [
         ("night mode",                    "Night light on — 'turn off night mode'", "night_light"),
         ("minimize window",               "Also maximize / close window", "window"),
         ("move this window to the other monitor", "Also: snap window left / right", "window_move"),
+        ("clip that",                     "Save the last 30 s of your game (Game Bar)", "clip"),
+        ("open my clips",                 "Open the Captures folder", "open_clips"),
         ("close this tab",                "Also 'close other tabs', 'pop this tab'", "tab_close_current"),
         ("open sound settings",           "Also display, bluetooth, wifi, power…", "open_settings"),
         ("what's my ip",                  "Local IP — 'public ip' for external", "ip_address"),

@@ -467,6 +467,17 @@ def _check_system(rep: Report) -> None:
         pass
     rep.add(INFO, "Timer app", "running" if timer_alive else "closed")
     try:
+        from handlers.system import game_bar_replay, captures_dir
+        gb = game_bar_replay()
+        if gb["enabled"]:
+            rep.add(OK, "Game clips (clip that)", f"Game Bar keeps the last {gb['seconds']}s → "
+                                                  f"{captures_dir()}")
+        else:
+            rep.add(WARN, "Game clips (clip that)", "Game Bar background recording is off",
+                    "Settings → Gaming → Captures → turn on “Record what happened”")
+    except Exception as e:
+        rep.add(INFO, "Game clips", f"couldn't check ({type(e).__name__})")
+    try:
         r = subprocess.run(["powercfg", "/getactivescheme"], capture_output=True, text=True,
                            timeout=5, creationflags=_NO_WINDOW)
         scheme = r.stdout.strip().split("(")[-1].rstrip(")") if r.stdout else "?"

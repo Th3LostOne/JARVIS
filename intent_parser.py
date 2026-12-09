@@ -72,7 +72,9 @@ def _spotify_control(t: str):
     if re.fullmatch(r"(?:un-?like|unsave|unheart)\s+(?:this|that|the)(?:\s+(?:song|track))?"
                     r"|remove\s+(?:this|that)(?:\s+(?:song|track))?\s+from\s+(?:my\s+)?liked\s+songs", t):
         return ("spotify_ctl", "unlike")
-    if (re.fullmatch(r"(?:like|save|love|heart)\s+(?:this|that|the)(?:\s+(?:song|track|tune))?(?:\s+on spotify)?"
+    # Bare "save that" is a game clip; saving a song needs the word song/track.
+    if (re.fullmatch(r"(?:like|love|heart)\s+(?:this|that|the)(?:\s+(?:song|track|tune))?(?:\s+on spotify)?"
+                     r"|save\s+(?:this|that|the)\s+(?:song|track|tune)(?:\s+on spotify)?"
                      r"|(?:add|save|put)\s+(?:this|that)(?:\s+(?:song|track))?\s+(?:to|in)\s+"
                      r"(?:my\s+)?(?:liked songs|likes|favorites|favourites|library)", t)
             or t in ("i like this song", "i love this song", "i love this", "i like this")):
@@ -256,6 +258,7 @@ _FUZZY_CANONICAL_COMMANDS = (
     "next holiday", "top processes", "summarize my clipboard",
     "play my hype playlist", "shuffle my racing playlist",
     "like this song", "speed test", "what's my ping", "how much storage",
+    "clip that", "open my clips",
 )
 
 
@@ -644,6 +647,18 @@ def parse_intent(text: str) -> tuple:
         return ("calculate", _math.group(1).strip())
 
     # ── Clipboard ─────────────────────────────────────────────────────────────
+    # ── Game clips ("clip that") — before clipboard rules ───────────────────
+    if (re.fullmatch(r"(?:(?:yo|oh|bro|dude|wow|nice|let's go|that was (?:sick|insane|crazy|nuts))[, ]+)?"
+                     r"(?:clip|clipped|save|record)\s+(?:that|it|this)(?:\s+(?:clip|moment|play))?"
+                     r"(?:\s+(?:please|now|real quick))?", t)
+            or _has_any(t, ("clip the last", "save the last 30 seconds", "save a clip",
+                            "make a clip", "take a clip", "save that clip", "save the replay",
+                            "save replay", "instant replay"))):
+        return ("clip", None)
+    if _has_any(t, ("open my clips", "show my clips", "open clips", "show me my clips",
+                    "open the clips folder", "open captures", "where are my clips")):
+        return ("open_clips", None)
+
     _clip_ai = re.search(r"\b(summari[sz]e|explain|simplify|break down)\s+(?:my|the|what's in my|what's on my|"
                          r"what i(?:'ve| have)?\s+(?:just\s+)?copied|this\s+copied\s+text)"
                          r"(?:\s+(?:clipboard|copied text))?\b", t)

@@ -94,6 +94,8 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 - System status, internet check, local and public IP.
 - Internet speed test, ping/jitter/packet loss with a gaming verdict, free space on every drive.
 - "Move this window to the other monitor", "snap window left".
+- **"Clip that"** while gaming saves the last 30 seconds (Windows Game Bar background
+  recording) and confirms the clip by game name.
 - "What's using my CPU / RAM": the top apps, grouped (all of Chrome counts as one).
 - Party mode: follow-up listening switches off automatically during Discord calls.
 
