@@ -1,242 +1,283 @@
 # J.A.R.V.I.S — LINKS Mark II
-# I AM VIBE CODING ALL OF THIS SO I AM TAKING NO CREDIT
-A lightweight Windows voice assistant that runs silently in the system tray. Wake it with **"Jarvis"**, give a command, and it handles the rest — opening apps, controlling media, taking screenshots, running system commands, and falling back to a local AI (Ollama) for anything else.
+
+<p align="center">
+  <strong>Say the word. It handles the rest.</strong><br>
+  A Windows voice assistant that lives in your system tray: apps, media, live info,
+  timers, system control and a local AI, all hands-free.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white" alt="Python 3.10">
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white" alt="Windows 10 | 11">
+  <img src="https://img.shields.io/badge/AI-Ollama%20(llama3)-000000?logo=ollama&logoColor=white" alt="Ollama llama3">
+  <img src="https://img.shields.io/badge/Voice-edge--tts-0A84FF" alt="edge-tts">
+  <img src="https://img.shields.io/badge/APIs-free%2C%20no%20keys-3DFFB0" alt="Free APIs, no keys">
+</p>
+
+<p align="center">
+  <a href="#overview">Overview</a> ·
+  <a href="#capabilities">Capabilities</a> ·
+  <a href="#command-center">Command Center</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#diagnostics-and-troubleshooting">Troubleshooting</a> ·
+  <a href="#development">Development</a>
+</p>
 
 ---
 
-## Setup
+## Overview
 
-**1. Install Python dependencies**
+JARVIS runs quietly in the Windows system tray and listens for its wake word. Say
+**"Jarvis"** followed by a command, or say "Jarvis" alone and it waits for a follow-up.
 
-Run `setup.bat` or manually:
-```
-pip install speechrecognition pyttsx3 requests pyaudio pystray pillow edge-tts pygame psutil
-```
+- **Local first.** Speech is matched to commands by a fast rule-based parser; anything it
+  doesn't recognise goes to a local Ollama model, so conversations stay on your PC.
+- **Free live data.** Weather, currency, crypto, stocks, F1, translation, sunrise/sunset
+  and air quality come from free public APIs with no sign-ups or keys.
+- **Native system control.** Volume, per-monitor brightness, dark mode, night light,
+  windows and power through Windows APIs, not fragile key presses.
+- **Self-diagnosing.** Crashes are recorded automatically, and one voice command runs a
+  full health check and repairs what it safely can.
 
-> If PyAudio fails: `pip install pipwin` then `pipwin install pyaudio`
+> Built with a lot of AI-assisted ("vibe") coding. This is a personal project, shared as-is.
 
-**2. Install Ollama** (for AI fallback)
+## Capabilities
 
-Download from [ollama.com](https://ollama.com), then:
-```
-ollama pull llama3
-```
-JARVIS will auto-start Ollama and auto-pull the model on first use if needed.
+### Apps, sites and modes
 
-**3. Start JARVIS**
+- Open or close 38 auto-discovered apps: Spotify, Brave, Discord, Steam, VS Code,
+  iRacing, Assetto Corsa, Wireshark, VMware and more.
+- Open websites by name ("open youtube") or by domain ("go to twitch.tv").
+- Site search: "search youtube for lo-fi", "search github for pystray".
+- Modes launch several things at once: work, gaming, research, movie and anime mode.
 
-Double-click `START_JARVIS.bat`. A **J** icon appears in the system tray — JARVIS is now listening.
+### Media
 
----
+- Spotify play/pause, skip, previous and stop; launches Spotify if needed.
+- "Add this to my hype playlist": saves the current song to a named playlist.
+- Volume up/down, set an exact level, mute/unmute; switch audio output via SoundSwitch.
+- "What song is this": recognises music playing on your PC (Shazam).
+- Join a Discord voice channel by voice.
 
-## Usage
+### Live info
 
-Say **"Jarvis"** followed by a command. Saying "Jarvis" alone prompts for a follow-up within 8 seconds.
+- **Weather:** now, tomorrow or this week, for home or any city.
+- **Money:** currency conversion, crypto prices, stocks and market indexes.
+- **F1:** next race, last results, driver and constructor standings.
+- **Sky:** sunrise, sunset and daylight length; air quality index.
+- **Language:** translate a phrase (result is copied to the clipboard).
+- **Morning briefing:** date, weather, next F1 race and note count in one go.
+- **News:** live world headlines narrated by the AI.
 
----
+### Time and productivity
 
-## Commands
-
-### Apps
-```
-open spotify / brave / discord / vs code / steam / vlc / obs
-open notepad / calculator / explorer / task manager / paint
-open word / excel / powerpoint / league of legends
-open iracing / assetto corsa / rocket league / wallpaper engine / riot client
-open garage 61 / crew chief / moza / proton vpn / steelseries
-open wireshark / vmware / packet tracer / xampp / malwarebytes / revo uninstaller
-
-close spotify / brave / discord  (etc.)
-```
-
-### Websites
-All open in Brave Browser.
-```
-open youtube / gmail / google / github / reddit / twitter
-open netflix / twitch / spotify web / chatgpt / claude / amazon / wikipedia
-open brightspace carleton / brightspace algonquin
-open anime / nokia / nokia services
-```
-Or say any domain directly: *"go to twitch.tv"*, *"open github.com"*
-
-### Modes — launch multiple apps/sites at once
-```
-work mode       → Discord + Brave + Spotify
-gaming mode     → Discord + Spotify + Steam + League
-research mode   → Wikipedia + Google Scholar + Google
-exam mode       → YouTube + Brightspace (both) + Nokia guides
-movie mode      → xprime.stream + aether.mom
-anime mode      → AniWatch + Discord
-```
-> "mode" is flexible — *"gaming session"*, *"exam time"*, *"work setup"* all work.
-
-### Web Search
-```
-search for [query]
-look up [query]
-google [query]
-```
-
-### Media — always targets Spotify (launches it if not running)
-```
-play / pause
-next song / skip
-previous song
-stop music
-```
-
-### Volume
-```
-volume up / volume down
-mute
-set volume to 50
-set volume to 75 percent
-```
-
-### Audio Output
-Requires [SoundSwitch](https://soundswitch.aaflalo.me/) running in the tray.
-```
-switch audio / switch output / cycle audio
-switch to headphones / switch to speakers
-```
-
-### Timers & Reminders
-```
-set a timer for 5 minutes
-set a timer for 1 hour 30 minutes
-set a 30 second timer
-cancel timer
-
-remind me in 10 minutes to check the oven
-remind me in 2 hours to submit the assignment
-```
-
-### Screenshots
-```
-take a screenshot                         → Desktop
-screenshot named report                   → named file
-screenshot in downloads                   → specific folder
-screenshot named budget in documents      → named + folder
-screenshot in a new folder called charts  → creates folder on Desktop
-```
-Folders searched: Downloads, Desktop, Documents, Pictures, Videos, Music, home, OneDrive.
-
-### Folders
-```
-open downloads / desktop / documents / pictures / music / videos / appdata / jarvis
-```
-
-### Notes
-```
-note that [text]
-remember that [text]
-make a note [text]
-read my notes          → speaks your last 3 notes
-clear my notes
-```
-Saved to `jarvis_notes.txt` in the JARVIS folder.
+- Timers, stopwatch with laps, and reminders: "remind me to stretch in 20 minutes".
+- Clock-time reminders and alarms: "remind me at 5:30 pm to call mom",
+  "wake me up at 6:30 tomorrow".
+- Voice notes: "note that…", "read my notes", "clear my notes".
+- Quick maths, unit conversion, definitions, Wikipedia summaries, clipboard read-out.
 
 ### System
-```
-what time is it
-what day is it
-system status          → CPU % and RAM %
-battery status
-check my internet      → connection test with latency
-what's my ip           → local IP
-what's my public ip    → external IP
-what's the weather     → opens wttr.in
-lock screen
-sleep / hibernate
-shutdown               → 10 sec delay
-restart / reboot       → 10 sec delay
+
+- Screenshots, named and saved to any folder.
+- Brightness on every monitor, dark/light mode, night light.
+- Window minimise/maximise/close, lock, sleep, hibernate.
+- Shutdown and restart with a 10-second countdown you can cancel by saying "abort".
+- System status, internet check, local and public IP.
+- Party mode: follow-up listening switches off automatically during Discord calls.
+
+### AI fallback
+
+Anything that isn't a command is answered in character by **Ollama (llama3)** running
+locally. Factual questions can optionally go to Wolfram|Alpha first if you add a free key.
+
+The complete phrase list is in [`docs/JARVIS_COMMANDS.txt`](docs/JARVIS_COMMANDS.txt).
+
+## Command Center
+
+Say **"show commands"**, or left-click the tray icon, to open the Command Center: a
+full-screen HUD with a rotating 3D neural-network globe and a searchable list of every
+voice command. It opens only when you ask for it, never on the wake word.
+
+- The globe pulses green while JARVIS is listening and glows amber while it speaks.
+- A live activity log shows what was heard, the intent it matched and the reply.
+- Search filters nearly 100 commands across 11 modules as you type.
+- It opens on a chosen monitor (set in `hud_app.TARGET_MONITOR_IDS`). F11 toggles
+  full screen; Esc or "close commands" closes it.
+
+## Architecture
+
+### High-level flow
+
+```mermaid
+flowchart TD
+    MIC[Microphone] --> VL[voice_listener<br/>wake word + Google STT]
+    VL --> IP[intent_parser<br/>text → intent, args]
+    IP --> D[handlers/__init__<br/>process_command]
+    D --> H[handlers/*<br/>apps · media · info · system · timers · …]
+    D -->|no match| AI[ai_handler<br/>Ollama / Wolfram]
+    H --> TTS[tts<br/>edge-tts → pygame]
+    AI --> TTS
+    TTS -.status.-> HB[hud_bridge] -.-> HUD[hud_app<br/>Command Center]
+    H -.IPC.-> TA[timer_app]
 ```
 
-### Display & Theme
-```
-dark mode / light mode / toggle dark mode
-brightness up / brightness down
+### Main project areas
+
+| Path | Responsibility |
+|---|---|
+| `jarvis.py` | Entry point: dependency check, crash-session marker, starts tray and listener |
+| `voice_listener.py` | Microphone loop, wake word, speech-to-text, follow-up window |
+| `intent_parser.py` | Pure function turning recognised text into `(intent, *args)` |
+| `handlers/` | One module per feature area; `process_command()` is the single entry point |
+| `tts.py` | Speech queue and worker, edge-tts with a cached MP3 store, pyttsx3 fallback |
+| `config.py` | All constants: app discovery, sites, modes, playlists, API settings |
+| `tray.py` | System tray icon and menu (runs on the main thread) |
+| `hud_app.py`, `hud_bridge.py` | Command Center window and its file-based link to JARVIS |
+| `timer_app.py` | Stand-alone timer, stopwatch and reminder window |
+| `command_catalog.py` | Command list shown in the HUD, with a self-test against the parser |
+| `logging_config.py` | Logging, crash reports and unclean-shutdown detection |
+| `handlers/diagnostics.py`, `diagnose.py` | Health checks and safe self-repair |
+
+### Free services used
+
+| Service | Used for | Key needed |
+|---|---|---|
+| Google Speech API | Speech-to-text | No |
+| Microsoft Edge TTS | Neural voice | No |
+| Open-Meteo | Weather, geocoding, sunrise/sunset, air quality | No |
+| Frankfurter | Currency rates | No |
+| CoinGecko | Crypto prices | No |
+| Yahoo Finance (unofficial) | Stocks and indexes | No |
+| Jolpica | Formula 1 data | No |
+| MyMemory | Translation | No |
+| ipinfo.io | Home location | No |
+| Wolfram\|Alpha | Factual answers (optional) | Free App ID |
+| Spotify Web API | Saving songs to playlists (optional) | Free developer app |
+| Discord RPC | Joining voice channels (optional) | Free developer app |
+
+## Installation
+
+### Requirements
+
+- Windows 10 or 11 with a microphone.
+- Python **3.10** exactly; newer versions break several audio dependencies.
+- [Ollama](https://ollama.com) for the AI fallback.
+- Optional: [SoundSwitch](https://soundswitch.aaflalo.me/) for "switch audio".
+
+### Windows — PowerShell
+
+```powershell
+git clone https://github.com/Th3LostOne/JARVIS.git
+cd JARVIS
+
+# Install dependencies (or run setup.bat / installer.py)
+py -3.10 -m pip install speechrecognition pyaudio pyttsx3 edge-tts pygame pystray pillow `
+    requests psutil "numpy<2.0" pycaw screen-brightness-control pyperclip `
+    spotipy shazamio pyaudiowpatch pypresence
+
+# AI model
+ollama pull llama3
 ```
 
-### Windows Settings
-```
-open settings / sound settings / display settings / bluetooth settings
-open wifi settings / network settings / power settings / update settings
-open privacy settings / storage settings / app settings
+`numpy` must stay below 2.0: the PyTorch build used for vocal removal crashes on numpy 2.
+If PyAudio fails to install, run `py -3.10 -m pip install pipwin` then
+`py -3.10 -m pipwin install pyaudio`.
+
+### Optional keys
+
+Optional integrations read their keys from `local_secrets.py`, which is gitignored and
+never committed. Create it in the project folder:
+
+```python
+SPOTIFY_CLIENT_ID     = ""   # developer.spotify.com — for "add this to my playlist"
+SPOTIFY_CLIENT_SECRET = ""
+DISCORD_CLIENT_ID     = ""   # discord.com/developers — for joining voice channels
+DISCORD_CLIENT_SECRET = ""
+WOLFRAM_APP_ID        = ""   # developer.wolframalpha.com — factual answers
 ```
 
-### Window Management
-```
-minimize window
-maximize window
-close window
-```
+Environment variables with the same names override the file. Everything else works
+without any keys.
 
-### Quick Math
-```
-what is 5 + 3
-what is 100 / 4 * 2
-```
+### First launch
 
-### Fun
-```
-flip a coin
-roll a die
-random number
-random number between 1 and 50
-```
+1. Double-click `START_JARVIS.bat`. A **J** icon appears in the system tray.
+2. Say **"Jarvis, what time is it?"** to check the microphone and voice.
+3. Say **"show commands"** to browse everything JARVIS can do.
+4. Optionally say **"set up spotify"** to authorise playlist saving.
+5. Say **"run diagnostics"** to confirm every subsystem is healthy.
 
-### Clipboard
-```
-what's in my clipboard
-read clipboard
-```
+For a console with live logs, run `py -3.10 jarvis.py` instead.
 
-### Misc
-```
-empty recycle bin
-restart jarvis
-```
+## System tray
 
-### World News Briefing
-```
-what's going on in the world
-what's happening in the world
-world news / latest news / current events
-news update / catch me up on the news
-```
-Fetches live headlines from BBC, Reuters, Al Jazeera, The Guardian, and NPR. Ollama narrates a spoken summary, then the top 2 articles open in Brave.
-
-### AI Fallback
-Anything not matched above is sent to **Ollama (llama3)** running locally. JARVIS responds in character as the AI assistant from Iron Man.
-
----
-
-## System Tray
-
-Right-click the **J** icon in the taskbar:
+Right-click the **J** icon:
 
 | Item | Action |
 |---|---|
-| Status | Speaks "all systems operational" |
-| Screenshot | Takes a screenshot to Desktop |
-| System Info | Speaks CPU % and RAM % |
-| Lock Screen | Locks the workstation |
-| Open Downloads / Desktop | Opens folder |
-| Open Notes | Opens `jarvis_notes.txt` |
+| Status / System Info | Speaks status, CPU and RAM |
+| Screenshot / Lock Screen | Quick actions |
+| Open Downloads / Desktop / Notes | Opens the folder or notes file |
 | View Log | Opens `jarvis.log` |
-| Restart Ollama | Kills and restarts Ollama |
-| Voice Commands (Help) | Shows command list popup |
-| Restart JARVIS | Reloads the assistant |
-| Quit JARVIS | Exits |
+| Restart Ollama | Restarts the local AI server |
+| Run Diagnostics | Full health check with a spoken summary |
+| Open Crash Reports | Opens the `crash_reports` folder |
+| Command Center | Opens the HUD (also the left-click action) |
+| Restart JARVIS / Quit JARVIS | Reloads or exits cleanly |
+
+## Diagnostics and troubleshooting
+
+- **"Run diagnostics"** (or "something's wrong", "health check") runs about 40 checks:
+  packages, microphone, speakers, voice engine, Ollama with a live answer test, internet,
+  every web API, Spotify and Discord, app discovery, background threads, stuck states,
+  CPU, RAM, disk, crash history and a routing test of every documented command. It speaks
+  a summary and opens a full report from `diagnostics/`.
+- **"Repair jarvis"** runs the same checks, then applies safe fixes: unmute speakers,
+  start Ollama, re-initialise audio, reset the voice engine, clear stuck flags.
+- **JARVIS won't start?** Double-click `DIAGNOSE_JARVIS.bat`. It loads each module in
+  turn and names the exact file and line that fails.
+- **Crashes** in any thread are saved with a full traceback to `crash_reports/`. If
+  JARVIS didn't shut down cleanly, it tells you on the next start.
+
+## Development
+
+### Project conventions
+
+- Python 3.10 only; imports are strictly one-way (see `CLAUDE.md` for the chain).
+- Intent matching is whole-word. Power intents must match the whole phrase, so
+  "shut down discord" can never power off the PC.
+- Secrets live only in `local_secrets.py`; `config.py` is committed.
+- No `eval()`. Maths uses a hand-written AST evaluator.
+
+### Add a voice command
+
+1. Add a rule in `intent_parser.py` that returns a new intent.
+2. Write the handler in the matching `handlers/` module.
+3. Dispatch it in `handlers/__init__.py`.
+4. List it in `command_catalog.py` and `docs/JARVIS_COMMANDS.txt`.
+5. Run the self-test:
+
+```powershell
+py -3.10 -c "import command_catalog as c; raise SystemExit(c.selftest())"
+```
+
+### Add an app
+
+Add its name to `APP_NAMES` and its install paths to `APP_EXTRA_CANDIDATES` in
+`config.py`. Apps are also found through the Windows uninstall registry and Start Menu.
+
+## Documentation
+
+| Guide | Description |
+|---|---|
+| [`docs/JARVIS_COMMANDS.txt`](docs/JARVIS_COMMANDS.txt) | Every voice command, grouped by feature |
+| [`CLAUDE.md`](CLAUDE.md) | Architecture, file map and coding conventions |
 
 ---
 
-## Requirements
-
-- Windows 10/11
-- Python 3.10+
-- Microphone
-- [Ollama](https://ollama.com) — for AI fallback
-- [SoundSwitch](https://soundswitch.aaflalo.me/) — optional, for audio output switching
-- [nircmd](https://www.nirsoft.net/utils/nircmd.html) — optional, for volume/brightness control
+<p align="center">
+  <strong>J.A.R.V.I.S — LINKS Mark II</strong><br>
+  <sub>Just A Rather Very Intelligent System, for Windows.</sub>
+</p>
