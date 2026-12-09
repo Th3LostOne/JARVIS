@@ -11,6 +11,7 @@ from handlers.apps import (
     handle_open_app, handle_close_app, handle_sequence, handle_multi_sequence,
     handle_open_site, handle_web_search, handle_open_folder, handle_open_terminal,
     handle_tab_close_current, handle_tab_close_others, handle_tab_close_named, handle_tab_pop,
+    handle_steam_game,
 )
 from handlers.media import (
     handle_media, handle_volume, handle_now_playing,
@@ -26,6 +27,7 @@ from handlers.system import (
     handle_party_mode, handle_abort, handle_night_light, handle_top_processes,
     handle_speed_test, handle_ping_test, handle_storage, handle_window_move,
     handle_clip, handle_open_clips,
+    handle_game_capture, handle_monitors_off,
 )
 from handlers.timers import (
     handle_timer, handle_cancel_timer, handle_reminder, handle_alarm, handle_reminder_at,
@@ -45,6 +47,7 @@ from handlers.info import (
 from handlers.ai_handler import ask_ai, ask_wolfram
 from handlers.hud import handle_hud
 from handlers.diagnostics import handle_diagnostics
+from handlers.routines import handle_goodnight
 import hud_bridge
 
 log = logging.getLogger("JARVIS")
@@ -128,6 +131,10 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "window_move":     handle_window_move(args[0])
     elif intent == "clip":            handle_clip()
     elif intent == "open_clips":      handle_open_clips()
+    elif intent == "game_capture":    handle_game_capture(args[0])
+    elif intent == "monitors_off":    handle_monitors_off()
+    elif intent == "goodnight":       handle_goodnight()
+    elif intent == "steam_game":      handle_steam_game(args[0], args[1])
     elif intent == "top_processes":   handle_top_processes(args[0])
     elif intent == "clipboard_ai":    handle_clipboard_ai(args[0])
     elif intent == "open_timer_app":  handle_open_timer_app()

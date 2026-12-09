@@ -103,6 +103,15 @@ class Routing(unittest.TestCase):
         ("save this song", ("spotify_ctl", "like")),
         ("open my clips", ("open_clips", None)),
         ("what's in my clipboard", ("clipboard_read", None)),
+        ("screenshot the game", ("game_capture", "screenshot")),
+        ("take a screenshot", ("screenshot", None, None)),
+        ("start recording", ("game_capture", "record_start")),
+        ("stop recording", ("game_capture", "record_stop")),
+        ("turn off my monitors", ("monitors_off", None)),
+        ("goodnight", ("goodnight", None)),
+        ("i'm going to bed", ("goodnight", None)),
+        ("go to sleep", ("sleep", None)),
+        ("play numb", ("spotify_play", "track", "numb", "play")),
     ]
     # Things that must fall through to the AI rather than hijack a command.
     TO_AI = ["what's wrong with my code", "explain quantum physics", "lapse of judgement",
@@ -129,6 +138,39 @@ class SpotifyRelevance(unittest.TestCase):
         self.assertTrue(_relevant(song, _query_words("numb by linkin park")))
         self.assertFalse(_relevant({"name": "Woodstock", "artists": [{"name": "Vagabond Mafia"}]},
                                    _query_words("zzqxjv nonexistent song")))
+
+
+class SteamMatching(unittest.TestCase):
+    GAMES = {"Monster Hunter Wilds": "2246340", "Subnautica 2": "1962700",
+             "Enshrouded": "1203620", "Rocket League": "252950"}
+
+    def setUp(self):
+        import intent_parser
+        self._saved = intent_parser.STEAM_GAMES
+        intent_parser.STEAM_GAMES = self.GAMES
+
+    def tearDown(self):
+        import intent_parser
+        intent_parser.STEAM_GAMES = self._saved
+
+    def test_matches(self):
+        from intent_parser import match_steam_game
+        for spoken, name in [("monster hunter wilds", "Monster Hunter Wilds"),
+                             ("monster hunter", "Monster Hunter Wilds"),
+                             ("hunter wilds", "Monster Hunter Wilds"),
+                             ("subnautica two", "Subnautica 2"), ("enshrouded", "Enshrouded")]:
+            with self.subTest(spoken=spoken):
+                self.assertEqual(match_steam_game(spoken)[0], name)
+
+    def test_songs_are_not_games(self):
+        from intent_parser import match_steam_game
+        for spoken in ["numb", "blinding lights", "the game", "rocket", "hunter", "monster"]:
+            with self.subTest(spoken=spoken):
+                self.assertIsNone(match_steam_game(spoken))
+
+    def test_launch_phrase(self):
+        self.assertEqual(parse_intent("launch subnautica two"),
+                         ("steam_game", "Subnautica 2", "1962700"))
 
 
 class Clips(unittest.TestCase):

@@ -15,6 +15,7 @@ import requests
 from config import (
     FOLDER_MAP, BASE_DIR,
     VK_WIN, VK_DOWN, VK_UP, VK_F4, VK_ALT, VK_F11, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_G,
+    VK_R, VK_SNAPSHOT,
     KEYEVENTF_KEYDOWN, KEYEVENTF_KEYUP,
 )
 from logging_config import _NO_WINDOW, end_session
@@ -678,6 +679,81 @@ def handle_clip() -> None:
             log.warning("Clip: no new .mp4 in captures folder after 15s.")
     finally:
         _clip_lock.release()
+
+
+def _press(*keys) -> None:
+    user32 = ctypes.windll.user32
+    for key in keys:
+        user32.keybd_event(key, 0, KEYEVENTF_KEYDOWN, 0)
+    for key in reversed(keys):
+        user32.keybd_event(key, 0, KEYEVENTF_KEYUP, 0)
+
+
+def _wait_new_capture(existing: set, ext: str, timeout: float = 15.0) -> str | None:
+    folder = captures_dir()
+    for _ in range(int(timeout / 0.5)):
+        time.sleep(0.5)
+        try:
+            fresh = [f for f in os.listdir(folder)
+                     if f.lower().endswith(ext) and f not in existing]
+        except OSError:
+            fresh = []
+        if fresh:
+            return max(fresh, key=lambda f: os.path.getmtime(os.path.join(folder, f)))
+    return None
+
+
+_recording = {"on": False, "since": 0.0}
+
+
+def handle_game_capture(action: str) -> None:
+    """Game Bar: screenshot (Win+Alt+PrtScn), record toggle (Win+Alt+R)."""
+    try:
+        existing = set(os.listdir(captures_dir()))
+    except OSError:
+        existing = set()
+    if action == "screenshot":
+        _press(VK_WIN, VK_ALT, VK_SNAPSHOT)
+        shot = _wait_new_capture(existing, ".png", timeout=6)
+        speak(f"Screenshot of {_clip_game_name(shot)} saved." if shot else
+              "No screenshot appeared. Game Bar only captures the focused game.")
+        return
+    if action == "record_start":
+        if _recording["on"]:
+            speak("Already recording.")
+            return
+        _press(VK_WIN, VK_ALT, VK_R)
+        _recording.update(on=True, since=time.time())
+        speak("Recording.")
+        log.info("Game Bar recording started.")
+        return
+    # record_stop
+    if not _recording["on"]:
+        # We may not know (started by hand) — Win+Alt+R would START one, so don't guess.
+        speak("I didn't start a recording. Press Windows, Alt, R to stop one you started.")
+        return
+    _press(VK_WIN, VK_ALT, VK_R)
+    mins = (time.time() - _recording["since"]) / 60
+    _recording["on"] = False
+    vid = _wait_new_capture(existing, ".mp4", timeout=20)
+    speak(f"Recording saved, {mins:.0f} minute{'s' * (round(mins) != 1)} of "
+          f"{_clip_game_name(vid)}." if vid and mins >= 1 else
+          "Recording saved." if vid else "Recording stopped, but no file showed up yet.")
+    log.info(f"Game Bar recording stopped: {vid}")
+
+
+def handle_monitors_off() -> None:
+    """Power down all displays (any mouse move / key press wakes them)."""
+    speak("Screens off.")
+    try:
+        from tts import _tts_queue
+        _tts_queue.join()                       # let "Screens off" finish first
+    except Exception:
+        time.sleep(1.5)
+    time.sleep(0.5)
+    # PostMessage, not SendMessage: a broadcast SendMessage can hang on a stuck window.
+    ctypes.windll.user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)   # WM_SYSCOMMAND, SC_MONITORPOWER, off
+    log.info("Monitors off.")
 
 
 def handle_open_clips() -> None:

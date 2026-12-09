@@ -1,5 +1,6 @@
 """All configuration constants, app detection, and Windows API constants."""
 import os
+import re
 import sys
 import glob
 import ctypes
@@ -188,6 +189,8 @@ VK_LEFT = 0x25
 VK_RIGHT = 0x27
 VK_SHIFT = 0x10
 VK_G     = 0x47
+VK_R     = 0x52
+VK_SNAPSHOT = 0x2C
 VK_F4   = 0x73
 VK_ALT  = 0x12
 VK_F11  = 0x7A
@@ -477,3 +480,46 @@ try:
     log.info("  \u2713 Priority: below-normal")
 except Exception as _e:
     log.warning(f"Could not set priority: {_e}")
+
+
+# ── Steam games (installed, from every Steam library) ────────────────────────
+# {name: appid}. Read once at import — a few small text files, a couple of ms.
+_STEAM_SKIP = re.compile(r"redistributable|proton|steam linux runtime|steamvr|"
+                         r"dedicated server|soundtrack|sdk\b", re.I)
+
+
+def _scan_steam_games() -> dict:
+    games: dict = {}
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+            steam = winreg.QueryValueEx(k, "SteamPath")[0]
+    except OSError:
+        return games
+    libs = [os.path.normpath(steam)]
+    try:
+        with open(os.path.join(steam, "steamapps", "libraryfolders.vdf"), encoding="utf-8") as f:
+            libs += [os.path.normpath(p.replace("\\\\", "\\"))
+                     for p in re.findall(r'"path"\s+"(.+?)"', f.read())]
+    except OSError:
+        pass
+    for lib in dict.fromkeys(libs):
+        apps = os.path.join(lib, "steamapps")
+        try:
+            names = [n for n in os.listdir(apps) if n.startswith("appmanifest_")]
+        except OSError:
+            continue
+        for n in names:
+            try:
+                with open(os.path.join(apps, n), encoding="utf-8", errors="replace") as f:
+                    txt = f.read()
+                name = re.search(r'"name"\s+"(.+?)"', txt).group(1)
+                appid = re.search(r'"appid"\s+"(\d+)"', txt).group(1)
+            except (OSError, AttributeError):
+                continue
+            if not _STEAM_SKIP.search(name):
+                games[name] = appid
+    return games
+
+
+STEAM_GAMES: dict = _scan_steam_games()

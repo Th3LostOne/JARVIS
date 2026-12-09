@@ -4,7 +4,7 @@ import difflib
 
 from config import (
     APP_NAMES, APP_MAP, SITE_MAP, FOLDER_MAP, SEQUENCES, DISCORD_VOICE_CHANNELS,
-    TRANSLATE_LANGS, CURRENCY_NAMES, CRYPTO_IDS, MARKET_INDEXES,
+    TRANSLATE_LANGS, CURRENCY_NAMES, CRYPTO_IDS, MARKET_INDEXES, STEAM_GAMES,
 )
 
 # ── Action-verb synonym groups ────────────────────────────────────────────────
@@ -30,6 +30,51 @@ _PLAY_GENERIC = re.compile(
 _PLAY_NOT_MUSIC = re.compile(r"(?:a\s+game|games?|chess|cards|with\s+.+|along|dead|nice|fair|"
                              r"a\s+video|the\s+video|video|youtube|the\s+next\b.*|next\b.*|"
                              r"(?:the\s+)?(?:previous|last)\s+(?:song|track|one))")
+
+
+# ── Steam games by spoken name ───────────────────────────────────────────────
+_NUM_WORDS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
+              "seven": "7", "eight": "8", "nine": "9", "ten": "10",
+              "ii": "2", "iii": "3", "iv": "4", "v": "5"}
+
+
+def _game_norm(text: str) -> list:
+    words = re.findall(r"[a-z0-9]+", text.lower().replace("'", ""))
+    return [_NUM_WORDS.get(w, w) for w in words if w not in ("the", "a")]
+
+
+def match_steam_game(query: str):
+    """(name, appid) of the installed Steam game the user means, or None.
+    Strict on purpose — "play numb" must never launch a game."""
+    q = _game_norm(query)
+    if not q or not STEAM_GAMES:
+        return None
+    qs = " ".join(q)
+    best = None
+    for name, appid in STEAM_GAMES.items():
+        n = _game_norm(name)
+        ns = " ".join(n)
+        if qs == ns or qs.replace(" ", "") == ns.replace(" ", ""):
+            return (name, appid)
+        if ns.startswith(qs + " ") and len(q) >= 2:              # "monster hunter", not "monster" (a song)
+            best = best or (name, appid)
+        elif len(q) >= 2 and all(w in n for w in q):               # "hunter wilds"
+            best = best or (name, appid)
+        elif difflib.SequenceMatcher(None, qs, ns).ratio() >= 0.88:  # STT misspellings
+            best = best or (name, appid)
+    return best
+
+
+_GAME_VERBS = r"(?:open|launch|start|run|boot(?:\s+up)?|fire\s+up|load(?:\s+up)?|play|hop\s+on|get\s+on)"
+
+
+def _steam_request(t: str):
+    m = re.fullmatch(_GAME_VERBS + r"\s+(?:up\s+)?(?:the\s+game\s+|a\s+game\s+of\s+|some\s+)?(.+?)"
+                     r"(?:\s+(?:on|from|in)\s+steam)?(?:\s+please)?", t)
+    if not m:
+        return None
+    hit = match_steam_game(m.group(1))
+    return ("steam_game", hit[0], hit[1]) if hit else None
 
 
 # Apps whose volume can be set on their own ("turn down discord").
@@ -258,7 +303,8 @@ _FUZZY_CANONICAL_COMMANDS = (
     "next holiday", "top processes", "summarize my clipboard",
     "play my hype playlist", "shuffle my racing playlist",
     "like this song", "speed test", "what's my ping", "how much storage",
-    "clip that", "open my clips",
+    "clip that", "open my clips", "goodnight", "turn off my monitors",
+    "start recording", "stop recording",
 )
 
 
@@ -382,6 +428,31 @@ def parse_intent(text: str) -> tuple:
                                "what's the song"])
             or re.fullmatch(r"what's on(?:\s+spotify)?", t)):
         return ("now_playing", None)
+
+    # ── Game capture: screenshot / recording (Game Bar) ─────────────────────
+    if (re.fullmatch(r"(?:take\s+an?\s+)?(?:game|in-?game)\s+screenshot|screenshot\s+(?:the|this|my)\s+game"
+                     r"|(?:take\s+a\s+)?screenshot\s+(?:of\s+)?(?:the|this|my)\s+game|"
+                     r"(?:capture|snap)\s+(?:the|this)\s+(?:game|moment)", t)):
+        return ("game_capture", "screenshot")
+    if re.fullmatch(r"(?:start|begin)\s+(?:a\s+)?(?:game\s+|screen\s+)?recording(?:\s+(?:the|this|my)\s+game)?"
+                    r"|record\s+(?:the|this|my)\s+(?:game|gameplay|screen)", t):
+        return ("game_capture", "record_start")
+    if re.fullmatch(r"(?:stop|end|finish)\s+(?:the\s+)?(?:game\s+|screen\s+)?recording", t):
+        return ("game_capture", "record_stop")
+
+    # ── Monitors off / goodnight ─────────────────────────────────────────────
+    if re.search(r"\b(?:turn|switch|shut)\s+off\s+(?:my\s+|the\s+|both\s+|all\s+)*"
+                 r"(?:monitors?|screens?|displays?)\b|\b(?:monitors?|screens?|displays?)\s+off\b", t):
+        return ("monitors_off", None)
+    if re.fullmatch(r"(?:good\s*night|night\s+night|nighty\s+night)(?:\s+jarvis)?"
+                    r"|(?:i'?m|i\s+am)\s+(?:going|off|heading)\s+to\s+bed(?:\s+now)?"
+                    r"|(?:i'?m|i\s+am)\s+(?:going|heading)\s+to\s+sleep(?:\s+now)?|bedtime", t):
+        return ("goodnight", None)
+
+    # ── Steam games ("launch monster hunter wilds", "play subnautica two") ──
+    _sg = _steam_request(t)
+    if _sg:
+        return _sg
 
     # ── Per-app volume, Spotify toggles (before the general volume / play) ──
     _av = _app_volume_request(t)

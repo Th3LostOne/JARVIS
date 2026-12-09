@@ -381,6 +381,12 @@ def _check_apps(rep: Report) -> None:
     if not _APP_MAP_READY.wait(timeout=15):
         rep.add(WARN, "App scan", "still running after 15s")
         return
+    try:
+        from config import STEAM_GAMES
+        rep.add(INFO, "Steam games", f"{len(STEAM_GAMES)} installed: " + ", ".join(sorted(STEAM_GAMES))
+                if STEAM_GAMES else "none found (Steam not installed?)")
+    except ImportError:
+        pass
     missing = [n for n in APP_NAMES if n not in APP_MAP]
     rep.add(OK if len(missing) < len(APP_NAMES) // 2 else WARN, "App discovery",
             f"{len(APP_NAMES) - len(missing)}/{len(APP_NAMES)} apps found")

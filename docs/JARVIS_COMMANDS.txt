@@ -219,12 +219,31 @@
              shazamio        (pip install shazamio)
 
 ════════════════════════════════════════════════════════════════════
+  BEDTIME & SCREENS
+════════════════════════════════════════════════════════════════════
+
+  "goodnight" / "i'm going to bed"
+                                Pauses Spotify, tells you your alarm (or
+                                first reminder) and tomorrow's weather,
+                                then locks the PC.  (Not "go to sleep" —
+                                that still puts the PC to sleep.)
+  "turn off my monitors"        Screens off; move the mouse to wake them
+
+════════════════════════════════════════════════════════════════════
   GAME CLIPS  —  "clip that" while you're playing
 ════════════════════════════════════════════════════════════════════
 
   "clip that"                   Saves the last 30 seconds of your game
   "yo clip that" / "save that"  ↑ same (also "clip it", "save the replay")
   "open my clips"               Opens Videos\Captures
+  "screenshot the game"         Game Bar screenshot (works in fullscreen)
+  "start recording"             Records gameplay until "stop recording"
+
+  STEAM GAMES — every installed game, by name (read from your Steam
+  libraries at startup, all drives):
+  "launch monster hunter wilds" / "play subnautica two" / "open enshrouded"
+  Partial names work ("monster hunter", "hunter wilds"); songs never
+  launch games, and "play [song]" still goes to Spotify.
 
   Uses Windows Game Bar's background recording ("Record what happened",
   already on, 30 s buffer). JARVIS confirms when the file lands, e.g.

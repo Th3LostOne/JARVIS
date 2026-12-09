@@ -46,6 +46,7 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 
 ### Apps, sites and modes
 
+- Launch any installed Steam game by name ("launch monster hunter wilds", "play subnautica two").
 - Open or close 38 auto-discovered apps: Spotify, Brave, Discord, Steam, VS Code,
   iRacing, Assetto Corsa, Wireshark, VMware and more.
 - Open websites by name ("open youtube") or by domain ("go to twitch.tv").
@@ -95,7 +96,9 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 - Internet speed test, ping/jitter/packet loss with a gaming verdict, free space on every drive.
 - "Move this window to the other monitor", "snap window left".
 - **"Clip that"** while gaming saves the last 30 seconds (Windows Game Bar background
-  recording) and confirms the clip by game name.
+  recording) and confirms the clip by game name. "Screenshot the game", "start/stop recording".
+- "Goodnight": pauses music, tells you your alarm and tomorrow's weather, locks the PC.
+- "Turn off my monitors".
 - "What's using my CPU / RAM": the top apps, grouped (all of Chrome counts as one).
 - Party mode: follow-up listening switches off automatically during Discord calls.
 

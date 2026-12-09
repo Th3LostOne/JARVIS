@@ -303,3 +303,15 @@ def handle_tab_pop() -> None:
     else:
         webbrowser.open_new(url)
     log.info(f"Popped tab to new window: {url}")
+
+
+# ── Steam games ───────────────────────────────────────────────────────────────
+def handle_steam_game(name: str, appid: str) -> None:
+    """Launch an installed Steam game through Steam (starts Steam if needed)."""
+    speak(f"Launching {name}.")
+    try:
+        os.startfile(f"steam://rungameid/{appid}")
+        log.info(f"Steam launch: {name} ({appid})")
+    except OSError as e:
+        log.error(f"Steam launch failed for {name}: {e}")
+        speak("Steam didn't respond.")
