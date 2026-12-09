@@ -1,0 +1,405 @@
+"""Live-info handlers backed by free, keyless web APIs.
+
+Weather (Open-Meteo), currency (Frankfurter/ECB), crypto (CoinGecko),
+stocks (Yahoo Finance, unofficial), F1 data (Jolpica), translation (MyMemory),
+plus a morning briefing that combines them.
+"""
+import datetime
+import html
+import logging
+import random
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+import requests
+
+from config import (
+    HOME_CITY, HOME_CURRENCY, TEMP_UNIT, INFO_UA, NOTES_FILE, TRANSLATE_LANGS,
+)
+from tts import speak
+
+log = logging.getLogger("JARVIS")
+
+_TIMEOUT = 6
+
+# ── Spoken-number helpers ─────────────────────────────────────────────────────
+def _deg(v: float) -> str:
+    n = round(v)
+    return f"minus {abs(n)}" if n < 0 else str(n)
+
+
+def _money(v: float) -> str:
+    if v >= 100:
+        return f"{v:,.0f}"
+    if v >= 1:
+        return f"{v:,.2f}"
+    return f"{v:.4f}".rstrip("0")
+
+
+def _pct_change(now: float, prev: float) -> str:
+    if not prev:
+        return ""
+    pct = (now - prev) / prev * 100
+    if abs(pct) < 0.05:
+        return "flat today"
+    return f"{'up' if pct > 0 else 'down'} {abs(pct):.1f} percent today"
+
+
+_CURRENCY_SPOKEN = {
+    "CAD": "Canadian dollars", "USD": "US dollars", "EUR": "euros", "GBP": "pounds",
+    "JPY": "yen", "CNY": "yuan", "INR": "rupees", "AUD": "Australian dollars",
+    "CHF": "Swiss francs", "MXN": "pesos", "KRW": "won", "BRL": "reais",
+    "SEK": "kronor", "TRY": "lira", "PLN": "zloty", "ZAR": "rand",
+    "NZD": "New Zealand dollars", "HKD": "Hong Kong dollars", "SGD": "Singapore dollars",
+}
+
+
+# ── Location ──────────────────────────────────────────────────────────────────
+_loc_cache: dict = {}
+_loc_lock = threading.Lock()
+
+
+def _geocode(name: str) -> dict | None:
+    r = requests.get("https://geocoding-api.open-meteo.com/v1/search",
+                     params={"name": name, "count": 1}, timeout=_TIMEOUT)
+    hits = r.json().get("results") or []
+    if not hits:
+        return None
+    h = hits[0]
+    return {"name": h["name"], "lat": h["latitude"], "lon": h["longitude"]}
+
+
+def _home_location() -> dict | None:
+    """HOME_CITY if set, else IP geolocation. Cached for the session."""
+    with _loc_lock:
+        if _loc_cache:
+            return dict(_loc_cache)
+        loc = None
+        try:
+            if HOME_CITY:
+                loc = _geocode(HOME_CITY)
+            else:
+                d = requests.get("https://ipinfo.io/json", timeout=_TIMEOUT).json()
+                lat, lon = d["loc"].split(",")
+                loc = {"name": d.get("city") or "your area",
+                       "lat": float(lat), "lon": float(lon)}
+        except Exception as e:
+            log.warning(f"Location lookup failed: {e}")
+        if loc:
+            _loc_cache.update(loc)
+        return loc
+
+
+# ── Weather ───────────────────────────────────────────────────────────────────
+_WMO = {
+    0: "clear", 1: "mostly clear", 2: "partly cloudy", 3: "overcast",
+    45: "foggy", 48: "freezing fog",
+    51: "light drizzle", 53: "drizzle", 55: "heavy drizzle",
+    56: "freezing drizzle", 57: "freezing drizzle",
+    61: "light rain", 63: "rain", 65: "heavy rain",
+    66: "freezing rain", 67: "heavy freezing rain",
+    71: "light snow", 73: "snow", 75: "heavy snow", 77: "snow grains",
+    80: "rain showers", 81: "rain showers", 82: "violent rain showers",
+    85: "snow showers", 86: "heavy snow showers",
+    95: "thunderstorms", 96: "thunderstorms with hail", 99: "thunderstorms with hail",
+}
+
+
+def _fetch_weather(loc: dict) -> dict:
+    params = {
+        "latitude": loc["lat"], "longitude": loc["lon"], "timezone": "auto",
+        "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
+        "daily": ("weather_code,temperature_2m_max,temperature_2m_min,"
+                  "precipitation_probability_max"),
+        "forecast_days": 7,
+    }
+    if TEMP_UNIT == "fahrenheit":
+        params.update(temperature_unit="fahrenheit", wind_speed_unit="mph")
+    r = requests.get("https://api.open-meteo.com/v1/forecast", params=params,
+                     timeout=_TIMEOUT)
+    r.raise_for_status()
+    return r.json()
+
+
+def _weather_sentence(data: dict, place: str, when: str) -> str:
+    cur, day = data["current"], data["daily"]
+
+    def _rain(i):
+        p = (day.get("precipitation_probability_max") or [None] * 7)[i]
+        return f", {p} percent chance of precipitation" if p is not None and p >= 20 else ""
+
+    if when == "tomorrow":
+        return (f"Tomorrow in {place}: {_WMO.get(day['weather_code'][1], 'mixed')}, "
+                f"high of {_deg(day['temperature_2m_max'][1])}, "
+                f"low of {_deg(day['temperature_2m_min'][1])}{_rain(1)}.")
+    if when == "week":
+        highs, lows = day["temperature_2m_max"], day["temperature_2m_min"]
+        probs = day.get("precipitation_probability_max") or [0] * len(highs)
+        wettest = max(range(len(probs)), key=lambda i: probs[i] or 0)
+        wet_day = datetime.date.fromisoformat(day["time"][wettest]).strftime("%A")
+        msg = (f"This week in {place}: highs from {_deg(min(highs))} to {_deg(max(highs))}, "
+               f"lows down to {_deg(min(lows))}.")
+        if (probs[wettest] or 0) >= 40:
+            msg += f" {wet_day} looks wettest at {probs[wettest]} percent."
+        return msg
+
+    temp, feels = cur["temperature_2m"], cur["apparent_temperature"]
+    unit = "degree" if round(temp) in (1, -1) else "degrees"
+    msg = f"{_deg(temp)} {unit} and {_WMO.get(cur['weather_code'], 'mixed')} in {place}"
+    if abs(feels - temp) >= 3:
+        msg += f", feels like {_deg(feels)}"
+    msg += (f". High of {_deg(day['temperature_2m_max'][0])}, "
+            f"low of {_deg(day['temperature_2m_min'][0])}{_rain(0)}.")
+    return msg
+
+
+def get_weather_sentence(location: str | None = None, when: str = "now") -> str | None:
+    loc = _geocode(location) if location else _home_location()
+    if not loc:
+        return None
+    return _weather_sentence(_fetch_weather(loc), loc["name"], when)
+
+
+def handle_weather(location: str | None = None, when: str = "now") -> None:
+    try:
+        msg = get_weather_sentence(location, when)
+        if msg is None:
+            speak(f"I couldn't find {location}." if location else "I couldn't work out where you are.")
+            return
+        speak(msg)
+        log.info(f"Weather: {msg}")
+    except Exception as e:
+        log.error(f"Weather error: {e}")
+        speak("Weather service is down. Opening the forecast instead.")
+        handle_weather_web()
+
+
+def handle_weather_web() -> None:
+    from handlers.apps import open_in_brave
+    open_in_brave("https://wttr.in/?lang=en")
+    log.info("Opened weather page.")
+
+
+# ── Currency ──────────────────────────────────────────────────────────────────
+def handle_currency(amount: float, src: str, dst: str) -> None:
+    try:
+        if src == dst:
+            speak("Same currency.")
+            return
+        r = requests.get("https://api.frankfurter.dev/v1/latest",
+                         params={"amount": amount, "from": src, "to": dst}, timeout=_TIMEOUT)
+        r.raise_for_status()
+        result = r.json()["rates"][dst]
+        amt = f"{amount:g}"
+        speak(f"{amt} {_CURRENCY_SPOKEN.get(src, src)} is "
+              f"{_money(result)} {_CURRENCY_SPOKEN.get(dst, dst)}.")
+        log.info(f"Currency: {amount} {src} → {result} {dst}")
+    except Exception as e:
+        log.error(f"Currency error: {e}")
+        speak("Exchange rates are unavailable right now.")
+
+
+# ── Crypto ────────────────────────────────────────────────────────────────────
+def handle_crypto(coin_id: str, spoken: str) -> None:
+    try:
+        vs = HOME_CURRENCY.lower()
+        r = requests.get("https://api.coingecko.com/api/v3/simple/price",
+                         params={"ids": coin_id, "vs_currencies": vs,
+                                 "include_24hr_change": "true"},
+                         timeout=_TIMEOUT, headers=INFO_UA)
+        r.raise_for_status()
+        d = r.json()[coin_id]
+        price, change = d[vs], d.get(f"{vs}_24h_change")
+        msg = f"{spoken.title()} is at {_money(price)} {_CURRENCY_SPOKEN.get(HOME_CURRENCY, HOME_CURRENCY)}"
+        if change is not None:
+            msg += f", {'up' if change >= 0 else 'down'} {abs(change):.1f} percent in 24 hours"
+        speak(msg + ".")
+        log.info(f"Crypto: {coin_id} {price} {vs} ({change})")
+    except Exception as e:
+        log.error(f"Crypto error: {e}")
+        speak("Crypto prices are unavailable right now.")
+
+
+# ── Stocks ────────────────────────────────────────────────────────────────────
+def _lookup_symbol(query: str) -> tuple | None:
+    r = requests.get("https://query2.finance.yahoo.com/v1/finance/search",
+                     params={"q": query, "quotesCount": 1, "newsCount": 0},
+                     timeout=_TIMEOUT, headers=INFO_UA)
+    quotes = r.json().get("quotes") or []
+    if not quotes:
+        return None
+    q = quotes[0]
+    return q["symbol"], q.get("shortname") or q.get("longname") or q["symbol"]
+
+
+def handle_stock(query: str, symbol: str | None = None) -> None:
+    try:
+        name = None
+        if not symbol:
+            found = _lookup_symbol(query)
+            if not found:
+                speak(f"I couldn't find a stock called {query}.")
+                return
+            symbol, name = found
+        r = requests.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+                         params={"range": "1d", "interval": "1d"},
+                         timeout=_TIMEOUT, headers=INFO_UA)
+        r.raise_for_status()
+        meta = r.json()["chart"]["result"][0]["meta"]
+        price = meta["regularMarketPrice"]
+        prev = meta.get("chartPreviousClose") or meta.get("previousClose")
+        name = meta.get("shortName") or name or symbol
+        cur = meta.get("currency", "")
+        unit = "points" if symbol.startswith("^") else _CURRENCY_SPOKEN.get(cur, cur)
+        change = _pct_change(price, prev)
+        speak(f"{name} is at {_money(price)} {unit}" + (f", {change}." if change else "."))
+        log.info(f"Stock: {symbol} {price} {cur} prev {prev}")
+    except Exception as e:
+        log.error(f"Stock error: {e}")
+        speak("Stock prices are unavailable right now.")
+
+
+# ── Formula 1 (Jolpica / Ergast) ──────────────────────────────────────────────
+_F1 = "https://api.jolpi.ca/ergast/f1"
+
+
+def _f1_get(path: str) -> dict:
+    # Jolpica 403s browser-like UAs that aren't real browsers — send a plain one.
+    r = requests.get(f"{_F1}/{path}", timeout=_TIMEOUT, headers={"User-Agent": "JARVIS/2.0"})
+    r.raise_for_status()
+    return r.json()["MRData"]
+
+
+def _race_start_local(race: dict) -> datetime.datetime:
+    t = (race.get("time") or "12:00:00Z").replace("Z", "+00:00")
+    return datetime.datetime.fromisoformat(f"{race['date']}T{t}").astimezone()
+
+
+def get_f1_next_sentence(within_days: int | None = None) -> str | None:
+    table = _f1_get("current/next.json")["RaceTable"]
+    races = table.get("Races") or []
+    if not races:
+        return None if within_days else f"The {table.get('season')} calendar isn't out yet."
+    race = races[0]
+    start = _race_start_local(race)
+    days = (start.date() - datetime.date.today()).days
+    if within_days is not None and days > within_days:
+        return None
+    when = ("today" if days == 0 else "tomorrow" if days == 1
+            else start.strftime("%A %B ") + str(start.day))
+    hour = start.strftime("%I:%M %p").lstrip("0")
+    return f"The {race['raceName']} is {when}, lights out at {hour}."
+
+
+def handle_f1_next() -> None:
+    try:
+        speak(get_f1_next_sentence())
+    except Exception as e:
+        log.error(f"F1 next-race error: {e}")
+        speak("F1 data is unavailable right now.")
+
+
+def handle_f1_results() -> None:
+    try:
+        race = _f1_get("current/last/results.json?limit=3")["RaceTable"]["Races"][0]
+        res = race["Results"]
+        names = [x["Driver"]["familyName"] for x in res]
+        msg = f"{names[0]} won the {race['season']} {race['raceName']}"
+        if len(names) >= 3:
+            msg += f", ahead of {names[1]} and {names[2]}"
+        speak(msg + ".")
+        log.info(f"F1 results: {race['raceName']} {names}")
+    except Exception as e:
+        log.error(f"F1 results error: {e}")
+        speak("F1 results are unavailable right now.")
+
+
+def handle_f1_standings(kind: str = "drivers") -> None:
+    ep = "driverstandings" if kind == "drivers" else "constructorstandings"
+    try:
+        lists = _f1_get(f"current/{ep}.json?limit=3")["StandingsTable"]["StandingsLists"]
+        if not lists:  # new season, no races yet — use last year's final table
+            year = datetime.date.today().year - 1
+            lists = _f1_get(f"{year}/{ep}.json?limit=3")["StandingsTable"]["StandingsLists"]
+        sl = lists[0]
+        key = "DriverStandings" if kind == "drivers" else "ConstructorStandings"
+        rows = sl[key]
+        who = [(r["Driver"]["familyName"] if kind == "drivers" else r["Constructor"]["name"],
+                r["points"]) for r in rows]
+        msg = f"{who[0][0]} leads the {sl['season']} {'drivers' if kind == 'drivers' else 'constructors'} championship on {who[0][1]} points"
+        if len(who) >= 3:
+            msg += f", {who[1][0]} second on {who[1][1]}, {who[2][0]} third on {who[2][1]}"
+        speak(msg + ".")
+        log.info(f"F1 standings ({kind}): {who}")
+    except Exception as e:
+        log.error(f"F1 standings error: {e}")
+        speak("F1 standings are unavailable right now.")
+
+
+# ── Translate ─────────────────────────────────────────────────────────────────
+def handle_translate(phrase: str, language: str) -> None:
+    code = TRANSLATE_LANGS.get(language)
+    if not code:
+        speak(f"I can't translate to {language} yet.")
+        return
+    try:
+        r = requests.get("https://api.mymemory.translated.net/get",
+                         params={"q": phrase, "langpair": f"en|{code}"}, timeout=_TIMEOUT)
+        r.raise_for_status()
+        out = html.unescape(r.json()["responseData"]["translatedText"]).strip()
+        if not out:
+            raise ValueError("empty translation")
+        try:
+            import pyperclip
+            pyperclip.copy(out)
+        except Exception:
+            pass
+        speak(f"In {language.title()}: {out}")
+        log.info(f"Translate [{code}]: {phrase!r} → {out!r} (copied to clipboard)")
+    except Exception as e:
+        log.error(f"Translate error: {e}")
+        speak("Translation is unavailable right now.")
+
+
+# ── Morning briefing ──────────────────────────────────────────────────────────
+def _note_count() -> int:
+    try:
+        with open(NOTES_FILE, encoding="utf-8") as f:
+            return sum(1 for line in f if line.strip())
+    except OSError:
+        return 0
+
+
+def handle_briefing() -> None:
+    from handlers.misc import _fetch_headlines
+
+    now = datetime.datetime.now()
+    greet = ("Good morning" if now.hour < 12 else
+             "Good afternoon" if now.hour < 18 else "Good evening")
+    speak(f"{greet}. It's {now.strftime('%A, %B')} {now.day}, "
+          f"{now.strftime('%I:%M %p').lstrip('0')}.")
+
+    def _safe(fn, *a):
+        try:
+            return fn(*a)
+        except Exception as e:
+            log.warning(f"Briefing part failed ({fn.__name__}): {e}")
+            return None
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        weather = pool.submit(_safe, get_weather_sentence, None, "now")
+        f1      = pool.submit(_safe, get_f1_next_sentence, 7)
+        news    = pool.submit(_safe, _fetch_headlines, 1)
+        weather, f1, news = weather.result(), f1.result(), news.result()
+
+    if weather:
+        speak(weather)
+    if f1:
+        speak(f1)
+    notes = _note_count()
+    if notes:
+        speak(f"You have {notes} note{'s' if notes != 1 else ''} saved.")
+    if news:
+        speak("Top headlines: " + ". ".join(t for t, _ in news[:3]) + ".")
+    speak(random.choice(["That's the rundown.", "That's everything.", "All caught up."]))
+    log.info("Briefing delivered.")

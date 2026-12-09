@@ -16,7 +16,7 @@ from config import (
     VK_WIN, VK_DOWN, VK_UP, VK_F4, VK_ALT, VK_F11,
     KEYEVENTF_KEYDOWN, KEYEVENTF_KEYUP,
 )
-from logging_config import _NO_WINDOW
+from logging_config import _NO_WINDOW, end_session
 from tts import speak, _stop_tts
 import state
 
@@ -83,6 +83,7 @@ def handle_shutdown() -> None:
 def handle_restart_jarvis() -> None:
     speak("Restarting JARVIS. Back in a moment.")
     log.info("Self-restart initiated.")
+    end_session()                      # deliberate — not a crash
     subprocess.Popen(
         [sys.executable, os.path.join(BASE_DIR, "jarvis.py")],
         creationflags=_NO_WINDOW,
@@ -148,12 +149,6 @@ def handle_screenshot(custom_name: str | None, folder_arg: tuple | None) -> None
         log.error(f"Screenshot error: {e}")
 
 
-def handle_weather() -> None:
-    from handlers.apps import open_in_brave
-    open_in_brave("https://wttr.in/?lang=en")
-    log.info("Opened weather.")
-
-
 def handle_system_status() -> None:
     try:
         import psutil
@@ -179,15 +174,40 @@ def handle_battery() -> None:
         speak("psutil not installed.")
 
 
-def handle_brightness(direction: str) -> None:
-    val = "10" if direction == "up" else "-10"
-    speak(f"Brightness {direction}.")
+def _brightness_nircmd(direction: str, level: int | None) -> None:
+    val = str(level) if direction == "set" else ("10" if direction == "up" else "-10")
+    cmd = "setbrightness" if direction == "set" else "changebrightness"
+    subprocess.run(["nircmd.exe", cmd, val], creationflags=_NO_WINDOW, check=False)
+
+
+def handle_brightness(direction: str, level: int | None = None) -> None:
+    """All monitors. Laptop panels via WMI, external monitors via DDC/CI
+    (screen-brightness-control). Falls back to nircmd if the package is missing."""
+    step = 10
     try:
-        subprocess.run(["nircmd.exe", "changebrightness", val], creationflags=_NO_WINDOW)
-        log.info(f"Brightness {direction}.")
-    except FileNotFoundError:
-        speak("nircmd not installed.")
-        log.error("nircmd.exe not found — brightness control unavailable.")
+        import screen_brightness_control as sbc
+        if direction == "set":
+            target = max(0, min(100, level))
+            sbc.set_brightness(target)
+            speak(f"Brightness {target} percent.")
+        else:
+            current = sbc.get_brightness()
+            for i, cur in enumerate(current):
+                new = cur + step if direction == "up" else cur - step
+                sbc.set_brightness(max(0, min(100, new)), display=i)
+            avg = round(sum(sbc.get_brightness()) / max(len(current), 1))
+            speak(f"Brightness {direction}, {avg} percent.")
+        log.info(f"Brightness {direction} {level if level is not None else ''}".strip())
+    except ImportError:
+        try:
+            _brightness_nircmd(direction, level)
+            speak(f"Brightness {direction}.")
+        except FileNotFoundError:
+            speak("Brightness control isn't installed.")
+            log.error("Neither screen-brightness-control nor nircmd available.")
+    except Exception as e:
+        speak("Couldn't change brightness.")
+        log.error(f"Brightness error: {e}")
 
 
 def handle_theme(mode: str) -> None:
@@ -213,6 +233,55 @@ def handle_theme(mode: str) -> None:
     except Exception as e:
         speak("Theme change failed.")
         log.error(f"Theme error: {e}")
+
+
+# Windows Night Light state lives in an undocumented CloudStore blob. Layout:
+#   [0:10] header  [10:15] varint unix timestamp  [15:18] 2A 2B 0E  [18] payload size
+#   [19:23] 43 42 01 00  then "10 00" only when ON, then the rest (D0 0A 02 ...).
+# Windows applies a write only if the timestamp is newer than the last one.
+_NIGHT_LIGHT_KEY = (
+    r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current"
+    r"\default$windows.data.bluelightreduction.bluelightreductionstate"
+    r"\windows.data.bluelightreduction.bluelightreductionstate"
+)
+
+
+def _varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def handle_night_light(mode: str) -> None:
+    """Night Light applies to every connected monitor. Strength (how little blue
+    is left) is the slider in Settings → Display → Night light; 100% is warmest."""
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _NIGHT_LIGHT_KEY,
+                             0, winreg.KEY_READ | winreg.KEY_WRITE)
+        with key:
+            data, kind = winreg.QueryValueEx(key, "Data")
+            if data[:4] != b"CB\x01\x00" or data[8:10] != b"\x2a\x06" or len(data) < 25:
+                raise ValueError(f"unrecognised Night Light blob: {data.hex(' ')}")
+            is_on = data[23:25] == b"\x10\x00"
+            enable = (not is_on) if mode == "toggle" else (mode == "on")
+            if enable != is_on:
+                rest = data[25:] if is_on else data[23:]
+                new = (data[:10] + _varint(int(time.time())) + data[15:18]
+                       + bytes([data[18] + (2 if enable else -2)]) + data[19:23]
+                       + (b"\x10\x00" if enable else b"") + rest)
+                winreg.SetValueEx(key, "Data", 0, kind, new)
+        speak("Night light on." if enable else "Night light off.")
+        log.info(f"Night light {'on' if enable else 'off'}.")
+    except Exception as e:
+        speak("Couldn't change night light.")
+        log.error(f"Night light error: {e}")
 
 
 def handle_party_mode(enabled: bool) -> None:
@@ -266,7 +335,12 @@ def handle_window(action: str) -> None:
 def handle_ip_address(mode: str) -> None:
     if mode == "local":
         try:
-            local_ip = socket.gethostbyname(socket.gethostname())
+            # UDP "connect" sends nothing — it just asks the OS which adapter
+            # would route to the internet. gethostbyname(hostname) often
+            # returns a virtual adapter (VMware, VPN, WSL) instead.
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                local_ip = s.getsockname()[0]
             speak(f"{local_ip}.")
             log.info(f"Local IP: {local_ip}")
         except Exception as e:
@@ -285,9 +359,9 @@ def handle_ip_address(mode: str) -> None:
 
 def handle_internet_check() -> None:
     try:
-        socket.create_connection(("8.8.8.8", 53), timeout=3)
+        socket.create_connection(("8.8.8.8", 53), timeout=3).close()
         start = time.time()
-        requests.get("https://www.google.com", timeout=5)
+        requests.head("https://www.google.com", timeout=5)
         ms = int((time.time() - start) * 1000)
         speak(f"Online, {ms}ms.")
         log.info(f"Internet check: online, {ms}ms.")

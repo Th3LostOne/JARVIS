@@ -9,11 +9,12 @@ import subprocess
 import pystray
 from PIL import Image, ImageDraw
 
-from logging_config import log as _root_log, _LOG_FILE, _NO_WINDOW
+from logging_config import log as _root_log, _LOG_FILE, _NO_WINDOW, end_session
 from config import FOLDER_MAP, NOTES_FILE, BASE_DIR
 from tts import speak
 from handlers import process_command
 from handlers.ai_handler import _ensure_ollama
+import hud_bridge
 
 log = logging.getLogger("JARVIS")
 
@@ -29,6 +30,7 @@ def make_icon() -> Image.Image:
 def build_tray(on_ready=None) -> pystray.Icon:
     def on_quit(icon, _):
         log.info("\U0001f44b Shutting down.")
+        end_session()
         icon.stop()
         os._exit(0)
 
@@ -36,6 +38,7 @@ def build_tray(on_ready=None) -> pystray.Icon:
         def _do():
             speak("Restarting JARVIS. Back in a moment, sir.")
             log.info("Self-restart initiated from tray.")
+            end_session()
             icon.stop()
             subprocess.Popen(
                 [sys.executable, os.path.join(BASE_DIR, "jarvis.py")],
@@ -108,62 +111,23 @@ def build_tray(on_ready=None) -> pystray.Icon:
         threading.Thread(target=_do, daemon=True).start()
 
     def on_help(icon, _):
-        import ctypes
-        help_text = (
-            "JARVIS Voice Commands:\n\n"
-            "APPS:      'open [app]', 'close/quit [app]'\n"
-            "SITES:     'open youtube', 'go to github', 'load [url]'\n"
-            "SEARCH:    'search for [query]', 'google [query]'\n"
-            "MEDIA:     'play', 'pause', 'next song', 'previous song', 'stop music'\n"
-            "            'what's playing', 'now playing', 'current song'\n"
-            "            'shazam this', 'what song is this' (system audio ID)\n"
-            "            'what's the OST', 'anime OST' (vocal removal + Shazam)\n"
-            "SPOTIFY:   'add to [playlist]', 'save to [playlist]' (after ID)\n"
-            "            'set up Spotify' (one-time authorisation)\n"
-            "AUDIO:     'switch audio', 'switch to headphones/speakers'\n"
-            "VOLUME:    'volume up/down', 'mute', 'set volume to 50'\n"
-            "TIME:      'what time is it', 'what's the date'\n"
-            "            'what time is it in Tokyo'\n"
-            "SYSTEM:    'system status', 'battery', 'lock screen'\n"
-            "            'brightness up/down'\n"
-            "            'shutdown', 'restart', 'sleep', 'restart JARVIS'\n"
-            "            'empty recycle bin'\n"
-            "SCREENSHOT: 'screenshot', 'screenshot named report in downloads'\n"
-            "            'screenshot in a new folder called diagrams'\n"
-            "NETWORK:   'what's my ip', 'public ip', 'check my internet'\n"
-            "WINDOW:    'minimize window', 'maximize window', 'close window'\n"
-            "THEME:     'dark mode', 'light mode', 'toggle theme'\n"
-            "SETTINGS:  'open settings'\n"
-            "            'sound / display / bluetooth / wifi / network settings'\n"
-            "FOLDERS:   'open downloads/desktop/documents/pictures/music/videos'\n"
-            "NOTES:     'note that [text]', 'read my notes', 'clear my notes'\n"
-            "WEATHER:   'what's the weather'\n"
-            "MATH:      'what is 5 + 3 * 2'\n"
-            "CONVERT:   'convert 5 miles to kilometers'\n"
-            "            'convert 100 fahrenheit to celsius'\n"
-            "DEFINE:    'define [word]', 'what does [word] mean'\n"
-            "LOOKUP:    'who is [person]', 'tell me about [topic]'\n"
-            "TIMERS:    'set a timer for 5 minutes', 'cancel timer'\n"
-            "            'list timers', 'my timers'\n"
-            "REMINDER:  'remind me in 10 minutes to check the oven'\n"
-            "STOPWATCH: 'start stopwatch', 'stop stopwatch'\n"
-            "            'check stopwatch', 'reset stopwatch'\n"
-            "CLIPBOARD: 'what's in my clipboard'\n"
-            "MODES:     'work mode', 'gaming mode', 'anime mode'\n"
-            "            'research mode', 'exam mode', 'movie mode'\n"
-            "NEWS:      'world news', 'news update', 'current events'\n"
-            "            'f1 news', 'formula 1 update'\n"
-            "FUN:       'tell me a joke', 'flip a coin', 'roll a dice'\n"
-            "            'random number between 1 and 100'\n"
-            "            'say that again', 'repeat that'\n"
-            "AI:        anything else \u2192 Ollama (llama3)"
-        )
+        # Opens the Command Center (hud_app.py) — the full, searchable command list.
         def _do():
-            try:
-                ctypes.windll.user32.MessageBoxW(0, help_text, "JARVIS \u2014 Voice Commands", 0x40)
-            except Exception:
-                log.info(help_text)
+            if not hud_bridge.open_hud():
+                import ctypes
+                ctypes.windll.user32.MessageBoxW(
+                    0, "Couldn't open the Command Center — see jarvis.log.\n"
+                       "Full list: docs/JARVIS_COMMANDS.txt", "JARVIS", 0x30)
         threading.Thread(target=_do, daemon=True).start()
+
+    def on_diagnostics(icon, _):
+        threading.Thread(target=process_command, args=("run diagnostics",),
+                         daemon=True).start()
+
+    def on_crash_reports(icon, _):
+        from logging_config import CRASH_DIR
+        os.makedirs(CRASH_DIR, exist_ok=True)
+        os.startfile(CRASH_DIR)
 
     def _setup(icon):
         icon.visible = True
@@ -184,8 +148,10 @@ def build_tray(on_ready=None) -> pystray.Icon:
         pystray.MenuItem("Open Notes",            on_open_notes),
         pystray.MenuItem("View Log",              on_open_log),
         pystray.MenuItem("Restart Ollama",        on_restart_ollama),
+        pystray.MenuItem("Run Diagnostics",       on_diagnostics),
+        pystray.MenuItem("Open Crash Reports",    on_crash_reports),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem("Voice Commands (Help)", on_help),
+        pystray.MenuItem("Command Center",        on_help, default=True),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Restart JARVIS",        on_restart_jarvis),
         pystray.MenuItem("Quit JARVIS",           on_quit),

@@ -356,7 +356,7 @@ def _spotify_add_track(title: str, artist: str, spotify_uri: str,
         return False, "credentials_missing"
     trigger = playlist_trigger.lower().strip()
     if trigger not in SPOTIFY_PLAYLISTS:
-        available = ", ".join(SPOTIFY_PLAYLISTS.keys()) if SPOTIFY_PLAYLISTS else "none configured"
+        available = _playlist_names() if SPOTIFY_PLAYLISTS else "none configured"
         return False, f"unknown_trigger:{available}"
     playlist_id = SPOTIFY_PLAYLISTS[trigger]
     sp = _get_spotify_client()
@@ -533,29 +533,61 @@ def handle_media(action: str) -> None:
         speak("Media command failed.")
 
 
+_VOL_STEP = 0.10
+
+
+def _endpoint_volume():
+    """Default playback device's IAudioEndpointVolume (pycaw / Windows Core Audio).
+    COM must be initialised per thread — handlers run on worker threads."""
+    import comtypes
+    from pycaw.pycaw import AudioUtilities
+    comtypes.CoInitialize()
+    return AudioUtilities.GetSpeakers().EndpointVolume
+
+
+def _volume_nircmd(d: str, level: int | None) -> None:
+    if d == "set":
+        args = ["setsysvolume", str(int(level / 100 * 65535))]
+    else:
+        args = {"up": ["changesysvolume", "6553"], "down": ["changesysvolume", "-6553"],
+                "mute": ["mutesysvolume", "2"]}[d]
+    subprocess.run(["nircmd.exe", *args], creationflags=_NO_WINDOW, check=False)
+
+
 def handle_volume(d: str, level: int | None) -> None:
     try:
+        ev = _endpoint_volume()
+    except Exception as e:
+        log.warning(f"pycaw unavailable ({e}) — falling back to nircmd.")
+        ev = None
+    try:
+        if ev is None:
+            _volume_nircmd(d, level)
+            speak(f"Volume at {level}%." if d == "set" else _q(_QUIPS_VOLUME.get(d, _QUIPS_DONE)))
+            return
         if d == "set" and level is not None:
+            level = max(0, min(100, level))
+            ev.SetMute(0, None)
+            ev.SetMasterVolumeLevelScalar(level / 100, None)
             speak(f"Volume at {level}%.")
-            nircmd_val = int(level / 100 * 65535)
-            subprocess.run(["nircmd.exe", "setsysvolume", str(nircmd_val)],
-                           creationflags=_NO_WINDOW)
-            log.info(f"Volume set to {level}%.")
+        elif d == "mute":
+            muted = not ev.GetMute()
+            ev.SetMute(int(muted), None)
+            speak("Muted." if muted else "Unmuted.")
         else:
-            speak(_q(_QUIPS_VOLUME.get(d, _QUIPS_DONE)))
+            cur = ev.GetMasterVolumeLevelScalar()
+            new = min(1.0, cur + _VOL_STEP) if d == "up" else max(0.0, cur - _VOL_STEP)
             if d == "up":
-                subprocess.run(["nircmd.exe", "changesysvolume", "25000"],
-                               creationflags=_NO_WINDOW)
-            elif d == "down":
-                subprocess.run(["nircmd.exe", "changesysvolume", "-25000"],
-                               creationflags=_NO_WINDOW)
-            elif d == "mute":
-                subprocess.run(["nircmd.exe", "mutesysvolume", "2"],
-                               creationflags=_NO_WINDOW)
-            log.info(f"Volume {d}. Done.")
+                ev.SetMute(0, None)
+            ev.SetMasterVolumeLevelScalar(new, None)
+            speak(_q(_QUIPS_VOLUME.get(d, _QUIPS_DONE)))
+        log.info(f"Volume {d} → {round(ev.GetMasterVolumeLevelScalar() * 100)}%.")
     except FileNotFoundError:
-        speak("nircmd not installed.")
-        log.error("nircmd.exe not found — install from https://www.nirsoft.net/utils/nircmd.html")
+        speak("Volume control isn't installed.")
+        log.error("pycaw failed and nircmd.exe not found.")
+    except Exception as e:
+        speak("Volume change failed.")
+        log.error(f"Volume error: {e}")
 
 
 def handle_now_playing() -> None:
@@ -712,7 +744,32 @@ def handle_spotify_auth() -> None:
         speak("Auth failed.")
 
 
+_DIGIT_WORDS = {"1": "one", "2": "two", "3": "three", "4": "four", "5": "five",
+                "6": "six", "7": "seven", "8": "eight", "9": "nine", "10": "ten"}
+
+
+def _normalize_playlist_name(name: str | None) -> str | None:
+    """"playlist one" / "the 2 playlist" / "playlist 3" → "one"/"two"/"three".
+    Bare "playlist" → None so JARVIS asks which one."""
+    if not name:
+        return None
+    words = [w for w in name.lower().split() if w not in ("the", "my", "playlist")]
+    words = [_DIGIT_WORDS.get(w, w) for w in words]
+    return " ".join(words) or None
+
+
+def _playlist_names() -> str:
+    """One spoken name per playlist — aliases of the same ID are skipped."""
+    seen, names = set(), []
+    for name, pid in SPOTIFY_PLAYLISTS.items():
+        if pid not in seen:
+            seen.add(pid)
+            names.append(name)
+    return ", ".join(names)
+
+
 def handle_add_to_playlist(playlist_trigger: str | None) -> None:
+    playlist_trigger = _normalize_playlist_name(playlist_trigger)
     if not SPOTIFY_CLIENT_ID or not SPOTIFY_CLIENT_SECRET:
         speak("Spotify not configured.")
         return
@@ -725,8 +782,7 @@ def handle_add_to_playlist(playlist_trigger: str | None) -> None:
         speak("No recent song identified.")
         return
     if not playlist_trigger:
-        triggers = ", ".join(SPOTIFY_PLAYLISTS.keys())
-        speak(f"Which playlist? {triggers}.")
+        speak(f"Which playlist? {_playlist_names()}.")
         return
     title  = song.get("title", "")
     artist = song.get("artist", "")

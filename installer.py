@@ -44,6 +44,14 @@ PACKAGES = [
     ("edge-tts",          "edge-tts           —  neural voice"),
     ("pygame",            "pygame             —  audio playback"),
     ("psutil",            "psutil             —  system stats"),
+    ("numpy<2.0",         "NumPy <2           —  PyTorch 2.2 needs 1.x"),
+    ("pycaw",             "pycaw              —  native volume control"),
+    ("screen-brightness-control", "screen-brightness-control  —  monitor brightness"),
+    ("pyperclip",         "pyperclip          —  clipboard + translations"),
+    ("spotipy",           "spotipy            —  Spotify playlists"),
+    ("shazamio",          "shazamio           —  song recognition"),
+    ("pyaudiowpatch",     "PyAudioWPatch      —  system-audio capture"),
+    ("pypresence",        "pypresence         —  Discord voice join"),
 ]
 
 

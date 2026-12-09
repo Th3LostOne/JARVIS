@@ -318,11 +318,15 @@ def handle_random(kind: str, *args) -> None:
 
 def handle_clipboard_read() -> None:
     try:
-        import tkinter as tk
-        root = tk.Tk()
-        root.withdraw()
-        content = root.clipboard_get()
-        root.destroy()
+        try:
+            import pyperclip  # thread-safe; tkinter off the main thread is not
+            content = pyperclip.paste()
+        except ImportError:
+            import tkinter as tk
+            root = tk.Tk()
+            root.withdraw()
+            content = root.clipboard_get()
+            root.destroy()
         if content:
             short = content[:100] + ("..." if len(content) > 100 else "")
             speak(f"{short}.")

@@ -152,10 +152,26 @@ def handle_open_site(name: str, url: str) -> None:
     log.info(f"Opened {name}.")
 
 
-def handle_web_search(query: str) -> None:
+_SEARCH_URLS = {
+    None:        "https://www.google.com/search?q={}",
+    "youtube":   "https://www.youtube.com/results?search_query={}",
+    "github":    "https://github.com/search?q={}",
+    "reddit":    "https://www.reddit.com/search/?q={}",
+    "amazon":    "https://www.amazon.ca/s?k={}",
+    "wikipedia": "https://en.wikipedia.org/w/index.php?search={}",
+    "spotify":   "https://open.spotify.com/search/{}",
+    "maps":      "https://www.google.com/maps/search/{}",
+    "images":    "https://www.google.com/search?tbm=isch&q={}",
+    "twitch":    "https://www.twitch.tv/search?term={}",
+    "steam":     "https://store.steampowered.com/search/?term={}",
+}
+
+
+def handle_web_search(query: str, site: str | None = None) -> None:
     speak(_q(_QUIPS_SEARCH))
-    open_in_brave(f"https://www.google.com/search?q={urllib.parse.quote_plus(query)}")
-    log.info(f"Searching for {query}.")
+    template = _SEARCH_URLS.get(site, _SEARCH_URLS[None])
+    open_in_brave(template.format(urllib.parse.quote_plus(query)))
+    log.info(f"Searching {site or 'google'} for {query}.")
 
 
 def handle_open_folder(folder_name: str) -> None:

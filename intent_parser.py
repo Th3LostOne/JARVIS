@@ -4,6 +4,7 @@ import difflib
 
 from config import (
     APP_NAMES, APP_MAP, SITE_MAP, FOLDER_MAP, SEQUENCES, DISCORD_VOICE_CHANNELS,
+    TRANSLATE_LANGS, CURRENCY_NAMES, CRYPTO_IDS, MARKET_INDEXES,
 )
 
 # ── Action-verb synonym groups ────────────────────────────────────────────────
@@ -42,6 +43,32 @@ def _verb_then_app(t: str, verbs, app: str) -> bool:
     return re.search(
         rf"\b(?:{alt})\s+(?:(?:up|the|my|me)\s+)*{re.escape(app)}\b", t
     ) is not None
+
+
+_CURRENCY_CODES = frozenset(CURRENCY_NAMES.values())
+
+
+def _resolve_currency(name: str) -> str | None:
+    name = re.sub(r"^(?:the|my|a|an)\s+", "", name.strip(" .")).strip()
+    if name in CURRENCY_NAMES:
+        return CURRENCY_NAMES[name]
+    return name.upper() if name.upper() in _CURRENCY_CODES else None
+
+
+_AMOUNT = r"(\d[\d,]*(?:\.\d+)?)"
+_SEARCH_SITES = ("youtube", "github", "reddit", "amazon", "wikipedia", "spotify",
+                 "maps", "images", "twitch", "steam")
+_SITE_ALT = "|".join(_SEARCH_SITES)
+_SITE_SEARCH_RES = (  # (regex, query group, site group)
+    (re.compile(rf"(?:search|look\s+up|find)\s+(?:on\s+)?({_SITE_ALT})\s+for\s+(.+)"), 2, 1),
+    (re.compile(rf"({_SITE_ALT})\s+search\s+(?:for\s+)?(.+)"), 2, 1),
+    (re.compile(rf"(?:search\s+for|search|look\s+up|find)\s+(.+?)\s+on\s+({_SITE_ALT})"), 1, 2),
+)
+_STOCK_FILLER_RE = re.compile(
+    r"\b(?:what(?:'s|\s+is)|how(?:'s|\s+is|\s+are)|how\s+much\s+(?:is|are)|check|tell\s+me"
+    r"|give\s+me|the|current|price|prices|of|for|stocks?|shares?|share|doing|trading|at"
+    r"|today|right\s+now|now|please|on|ticker)\b"
+)
 
 
 # Power actions must be the whole utterance — "shut down discord" closes Discord,
@@ -103,7 +130,8 @@ _FUZZY_CANONICAL_COMMANDS = (
     "minimize window", "maximize window", "close window",
     "empty recycle bin", "what's my public ip", "what's my ip",
     "check my internet", "battery", "brightness up", "brightness down",
-    "dark mode", "light mode", "toggle theme", "open settings",
+    "dark mode", "light theme", "toggle theme", "open settings",
+    "night light on", "night light off",
     "party mode on", "party mode off",
     "flip a coin", "roll a dice", "random number",
     "f1 news", "world news", "news update",
@@ -111,6 +139,9 @@ _FUZZY_CANONICAL_COMMANDS = (
     "set up spotify", "list timers",
     "start stopwatch", "stop stopwatch", "reset stopwatch", "check stopwatch",
     "tell me a joke", "repeat that",
+    "good morning", "daily briefing", "next race", "f1 standings",
+    "who won the last race", "unmute", "show commands", "close commands",
+    "run diagnostics", "repair jarvis",
 )
 
 
@@ -124,6 +155,48 @@ def parse_intent(text: str) -> tuple:
     # ── Abort a pending shutdown/restart/sleep (or just stop talking) ────────
     if _ABORT_RE.fullmatch(t):
         return ("abort", None)
+
+    # ── Translate — first, since the phrase itself can contain command words ─
+    _tr = (re.fullmatch(r"(?:how\s+(?:do|would|can)\s+(?:you|i)\s+say|how\s+to\s+say"
+                        r"|what(?:'s|\s+is))\s+(.+?)\s+in\s+([a-z]+)", t)
+           or re.fullmatch(r"translate\s+(.+?)\s+(?:to|into|in)\s+([a-z]+)", t))
+    if _tr and _tr.group(2) in TRANSLATE_LANGS and _tr.group(2) != "english":
+        return ("translate", _tr.group(1).strip(" '\""), _tr.group(2))
+
+    # ── Briefing ─────────────────────────────────────────────────────────────
+    if (re.fullmatch(r"(?:good\s+)?(?:morning|afternoon|evening)(?:\s+(?:sir|buddy|mate))?", t)
+            or (_has_any(t, ("morning briefing", "daily briefing", "brief me",
+                             "give me a briefing", "give me the rundown", "daily rundown",
+                             "what did i miss", "catch me up", "start my day"))
+                and "news" not in t)):
+        return ("briefing", None)
+
+    # ── Command Center (HUD) — only ever opened on request, never by wake word ─
+    _HUD_NOUNS = r"(?:commands?|command\s+(?:center|centre|list)|hud|cheat\s*sheet|command\s+menu)"
+    if re.fullmatch(rf"(?:close|hide|dismiss|exit)\s+(?:the\s+|my\s+)?{_HUD_NOUNS}", t):
+        return ("hud", "close")
+    if (re.fullmatch(rf"(?:open|show|show\s+me|pull\s+up|bring\s+up|display|list)\s+"
+                     rf"(?:the\s+|my\s+|all\s+(?:the\s+)?|your\s+)?(?:voice\s+)?{_HUD_NOUNS}", t)
+            or re.fullmatch(r"(?:help|help\s+me|what\s+(?:can|do)\s+i\s+say|what\s+can\s+you\s+do"
+                            r"|what\s+are\s+(?:the|your)\s+commands|i\s+forgot\s+the\s+commands)", t)):
+        return ("hud", "open")
+
+    # ── Diagnostics / self-repair ────────────────────────────────────────────
+    if (_has_any(t, ("repair jarvis", "repair yourself", "fix yourself", "self repair",
+                     "self-repair", "fix jarvis", "auto repair", "repair mode",
+                     "diagnostics and fix", "diagnostic and fix", "diagnose and fix",
+                     "debug and fix", "fix any problems", "fix the problems"))):
+        return ("diagnostics", True)
+    if (_has_any(t, ("run diagnostics", "run diagnostic", "run a diagnostic",
+                     "system diagnostics", "system diagnostic", "full diagnostics",
+                     "full system debug", "system debug", "debug mode", "debug jarvis",
+                     "debug yourself", "diagnose yourself", "self test", "self-test",
+                     "run a self test", "system check", "run a system check",
+                     "health check", "full system check", "run a health check"))
+            or re.fullmatch(r"(?:run\s+)?(?:diagnostics?|diagnose|debug)", t)
+            or re.fullmatch(r"(?:something(?:'s|\s+is)\s+(?:wrong|broken|off)"
+                            r"|what's\s+wrong\s+with\s+you|are\s+you\s+(?:ok|okay|broken))", t)):
+        return ("diagnostics", False)
 
     _MODE_SYNONYMS = ["mode", "time", "session", "setup", "settings", "screen"]
 
@@ -159,6 +232,12 @@ def parse_intent(text: str) -> tuple:
         for app_name in APP_NAMES:
             if _verb_then_app(t, _OPEN_VERBS, app_name):
                 return ("open_app", app_name, APP_MAP.get(app_name))
+
+    # ── Site-specific search ("search youtube for lofi", "find elden ring on steam")
+    for _rx, _qg, _sg in _SITE_SEARCH_RES:
+        _ssm = _rx.fullmatch(t)
+        if _ssm:
+            return ("web_search", _ssm.group(_qg).strip(), _ssm.group(_sg))
 
     # ── Sites ─────────────────────────────────────────────────────────────────
     for site_name, url in sorted(SITE_MAP.items(), key=lambda x: -len(x[0])):
@@ -209,7 +288,7 @@ def parse_intent(text: str) -> tuple:
 
     # ── Volume ────────────────────────────────────────────────────────────────
     _vol_match = re.search(
-        r"(?:set\s+)?volume\s+(?:to|at)\s+(\d{1,3})\s*(?:percent|%)?", t
+        r"(?:set\s+)?volume\s+(?:to\s+|at\s+)?(\d{1,3})\s*(?:percent|%)?", t
     )
     if _vol_match:
         return ("volume", "set", int(_vol_match.group(1)))
@@ -226,8 +305,60 @@ def parse_intent(text: str) -> tuple:
             or "volume down" in t):
         return ("volume", "down", None)
 
-    if re.search(r"\bmute\b", t):
+    if re.search(r"\b(?:un)?mute\b", t):
         return ("volume", "mute", None)
+
+    # ── F1 data (before time/date: "what day is the next race") ──────────────
+    if _has_any(t, ("next race", "next f1 race", "next grand prix", "next gp",
+                    "f1 schedule", "f1 calendar", "when is the grand prix",
+                    "when's the grand prix", "when's the race", "when is the race")):
+        return ("f1_next", None)
+    if _has_any(t, ("f1 standings", "driver standings", "drivers standings",
+                    "drivers championship", "driver's championship",
+                    "constructor standings", "constructors standings",
+                    "constructors championship", "championship standings",
+                    "leading the championship", "leads the championship",
+                    "championship leader", "f1 championship")):
+        return ("f1_standings",
+                "constructors" if _has_any(t, ("constructor", "constructors", "team", "teams"))
+                else "drivers")
+    if _has_any(t, ("who won the last race", "who won the race", "who won the grand prix",
+                    "who won the gp", "last race results", "last race result",
+                    "race results", "f1 results", "f1 result")):
+        return ("f1_results", None)
+
+    # ── Markets: crypto, indexes, stocks, currency ───────────────────────────
+    _coin = next((n for n in sorted(CRYPTO_IDS, key=len, reverse=True) if _has_any(t, (n,))), None)
+    if _coin and (t == _coin or _has_any(t, ("price", "worth", "how much", "value",
+                                             "trading", "doing", "cost", "at"))):
+        return ("crypto", CRYPTO_IDS[_coin], _coin)
+
+    _stockish = (_has_any(t, ("stock", "stocks", "shares", "share price", "ticker"))
+                 and not _has_any(t, ("in stock", "out of stock", "stock up", "restock")))
+    _index = next((n for n in sorted(MARKET_INDEXES, key=len, reverse=True)
+                   if _has_any(t, (n,))), None)
+    if _index and (_stockish or _has_any(t, ("doing", "today", "price", "how's", "how is",
+                                             "check", "at", "up", "down"))):
+        return ("stock", _index, MARKET_INDEXES[_index])
+    if _stockish:
+        _sq = " ".join(_STOCK_FILLER_RE.sub(" ", t).split())
+        if _sq:
+            return ("stock", _sq, None)
+
+    _cur_t = re.sub(rf"\$\s?{_AMOUNT}", r"\1 dollars", t)
+    _cur_t = re.sub(rf"€\s?{_AMOUNT}", r"\1 euros", _cur_t)
+    _cur_t = re.sub(rf"£\s?{_AMOUNT}", r"\1 pounds", _cur_t)
+    _cm = re.search(rf"{_AMOUNT}\s+([a-z][a-z. ]*?)\s+(?:to|into|in)\s+([a-z][a-z. ]*?)$", _cur_t)
+    if _cm:
+        _src, _dst = _resolve_currency(_cm.group(2)), _resolve_currency(_cm.group(3))
+        if _src and _dst:
+            return ("currency", float(_cm.group(1).replace(",", "")), _src, _dst)
+    _xr = re.search(r"exchange\s+rate\s+(?:for\s+|of\s+|from\s+)?([a-z][a-z. ]*?)"
+                    r"\s+(?:to|into|in|and|versus|vs)\s+([a-z][a-z. ]*?)$", t)
+    if _xr:
+        _src, _dst = _resolve_currency(_xr.group(1)), _resolve_currency(_xr.group(2))
+        if _src and _dst:
+            return ("currency", 1.0, _src, _dst)
 
     # ── Time / Date ───────────────────────────────────────────────────────────
     _time_in_m = re.search(r"(?:what(?:'s|\s+is)\s+(?:the\s+)?time|what\s+time\s+is\s+it)\s+in\s+(.+)", t)
@@ -280,7 +411,19 @@ def parse_intent(text: str) -> tuple:
                               "how cold is it", "how hot is it",
                               "what's it like outside", "what's the weather",
                               "do i need an umbrella"]):
-        return ("weather", None)
+        if _has_any(t, ("open weather", "open the weather", "weather website",
+                        "weather radar", "weather page", "weather map")):
+            return ("weather_web", None)
+        _when = ("tomorrow" if "tomorrow" in t else
+                 "week" if _has_any(t, ("this week", "week", "weekend", "next few days"))
+                 else "now")
+        _wl = re.search(r"\b(?:in|for|at)\s+([a-z][a-z .'-]*?)"
+                        r"(?:\s+(?:today|tomorrow|tonight|this week|this weekend|right now|now))?$", t)
+        _loc = _wl.group(1).strip() if _wl else None
+        if _loc and (_loc.split()[0] in ("the", "a", "my", "this", "next")
+                     or _loc in ("today", "tomorrow", "tonight", "now", "right now")):
+            _loc = None
+        return ("weather", _loc, _when)
 
     # ── App close ─────────────────────────────────────────────────────────────
     for app_name in APP_NAMES:
@@ -417,13 +560,33 @@ def parse_intent(text: str) -> tuple:
                               "how much battery", "battery life"]):
         return ("battery", None)
 
-    if "brightness up"   in t or "increase brightness" in t: return ("brightness", "up")
+    _br = re.search(r"brightness\s+(?:to\s+|at\s+)?(\d{1,3})\s*(?:percent|%)?", t)
+    if _br:
+        return ("brightness", "set", int(_br.group(1)))
+    if ("brightness up" in t or "increase brightness" in t or "raise brightness" in t
+            or _has_any(t, ("brighten the screen", "brighter screen", "screen brighter"))):
+        return ("brightness", "up")
+    if _has_any(t, ("dim the screen", "dim screen", "dimmer", "screen darker")):
+        return ("brightness", "down")
     if "brightness down" in t or "decrease brightness" in t or "lower brightness" in t:
         return ("brightness", "down")
 
+    # ── Night light (blue-light filter, all monitors) — before theme so
+    # "night mode" can't drift into dark mode handling.
+    _night = _has_any(t, ("night light", "nightlight", "night mode", "night time mode",
+                          "nighttime mode", "night shift", "blue light filter",
+                          "blue light"))
+    if _night and not _has_any(t, ("settings",)):
+        if _has_any(t, ("off", "disable", "deactivate", "stop")):
+            return ("night_light", "off")
+        if _has_any(t, ("toggle",)):
+            return ("night_light", "toggle")
+        return ("night_light", "on")
+
     if any(w in t for w in ["dark mode", "enable dark mode", "turn on dark mode"]):
         return ("theme", "dark")
-    if any(w in t for w in ["light mode", "enable light mode", "turn on light mode"]):
+    # Bare "light mode" is too close to "night mode" over STT — require an explicit form.
+    if _has_any(t, ("light theme", "switch to light mode", "switch to light")):
         return ("theme", "light")
     if any(w in t for w in ["toggle dark mode", "toggle theme", "switch theme", "toggle mode"]):
         return ("theme", "toggle")
@@ -439,6 +602,7 @@ def parse_intent(text: str) -> tuple:
     # ── Settings ─────────────────────────────────────────────────────────────
     _settings_map = {
         "sound settings":     "ms-settings:sound",
+        "night light settings": "ms-settings:nightlight",
         "display settings":   "ms-settings:display",
         "bluetooth settings": "ms-settings:bluetooth",
         "wifi settings":      "ms-settings:network-wifi",
@@ -610,7 +774,7 @@ def parse_intent(text: str) -> tuple:
 
         # Weather-domain words with contextual action intent
         if re.search(r'\b(rain|sunny|cloudy|cold outside|hot outside|outside temperature)\b', t):
-            return ("weather", None)
+            return ("weather", None, "now")
 
         # Media: someone asking JARVIS to do something with the music
         if re.search(r'\b(music|song|track|playlist)\b', t) and re.search(

@@ -17,6 +17,7 @@ from config import (
     BASE_DIR, CONVO_TIMEOUT,
 )
 import state
+import hud_bridge
 
 # ── Edge TTS + pygame ─────────────────────────────────────────────────────────
 _USE_EDGE_TTS     = False
@@ -190,6 +191,7 @@ def _tts_worker() -> None:
             break
         try:
             state.jarvis_speaking = True
+            hud_bridge.publish(speaking=True, reply=text)
             if _USE_EDGE_TTS and time.time() >= _edge_down_until:
                 _speak_edge(text)
             else:
@@ -198,6 +200,7 @@ def _tts_worker() -> None:
             log.error(f"TTS worker error: {ex}")
         finally:
             state.jarvis_speaking   = False
+            hud_bridge.publish(speaking=False)
             state.jarvis_spoke_time = time.time()
             with state.convo_lock:
                 if state.convo_active:
@@ -205,7 +208,7 @@ def _tts_worker() -> None:
         _tts_queue.task_done()
 
 
-threading.Thread(target=_tts_worker, daemon=True).start()
+threading.Thread(target=_tts_worker, daemon=True, name="tts-worker").start()
 
 
 def speak(text: str) -> None:

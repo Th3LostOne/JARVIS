@@ -41,9 +41,129 @@ logging.basicConfig(
 )
 log = logging.getLogger("JARVIS")
 
+_BASE = os.path.dirname(os.path.abspath(__file__))
+CRASH_DIR = os.path.join(_BASE, "crash_reports")
+_MAX_CRASH_REPORTS = 30
+
+
+# ── Recent problems (for "run diagnostics") ──────────────────────────────────
+class _RecentProblems(logging.Handler):
+    """Keeps the last WARNING+ records in memory so diagnostics can report them
+    without reading jarvis.log (which is cleared hourly anyway)."""
+    def __init__(self, capacity: int = 60):
+        super().__init__(level=logging.WARNING)
+        import collections
+        self.records = collections.deque(maxlen=capacity)
+
+    def emit(self, record):
+        try:
+            self.records.append((record.created, record.levelname, record.getMessage()))
+        except Exception:
+            pass
+
+
+_recent = _RecentProblems()
+logging.getLogger().addHandler(_recent)
+
+
+def recent_problems() -> list:
+    """[(unix_time, level, message)] — oldest first."""
+    return list(_recent.records)
+
+
+# ── Crash reports ─────────────────────────────────────────────────────────────
+def write_crash_report(title: str, exc_info) -> str | None:
+    """Write a timestamped traceback file to crash_reports/. Returns its path."""
+    try:
+        import platform
+        import traceback
+        import threading as _th
+        os.makedirs(CRASH_DIR, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        path = os.path.join(CRASH_DIR, f"crash_{stamp}.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"JARVIS crash report — {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+            f.write(f"{title}\n")
+            f.write(f"Thread: {_th.current_thread().name}\n")
+            f.write(f"Python {platform.python_version()} on {platform.platform()}\n\n")
+            f.write("".join(traceback.format_exception(*exc_info)))
+            f.write("\nRecent warnings/errors before the crash:\n")
+            for ts, lvl, msg in recent_problems()[-15:]:
+                f.write(f"  {time.strftime('%H:%M:%S', time.localtime(ts))} [{lvl}] {msg}\n")
+        reports = sorted(f for f in os.listdir(CRASH_DIR) if f.startswith("crash_"))
+        for old in reports[:-_MAX_CRASH_REPORTS]:
+            try:
+                os.remove(os.path.join(CRASH_DIR, old))
+            except OSError:
+                pass
+        return path
+    except Exception:
+        return None
+
+
+class _CrashReportHandler(logging.Handler):
+    """Any CRITICAL record carrying a traceback becomes a crash report — covers
+    unhandled exceptions, the listener watchdog and the tray's fatal path."""
+    def __init__(self):
+        super().__init__(level=logging.CRITICAL)
+
+    def emit(self, record):
+        if record.exc_info and record.exc_info[0] is not None:
+            write_crash_report(record.getMessage(), record.exc_info)
+
+
+logging.getLogger().addHandler(_CrashReportHandler())
+
 
 def _exc_hook(exc_type, exc_value, exc_tb):
     log.critical("Unhandled exception", exc_info=(exc_type, exc_value, exc_tb))
 
 
+def _thread_exc_hook(args):
+    # sys.excepthook never sees worker-thread crashes; under pythonw they'd be lost.
+    if args.exc_type is SystemExit:
+        return
+    name = args.thread.name if args.thread else "?"
+    log.critical(f"Unhandled exception in thread {name!r}",
+                 exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+
+
 sys.excepthook = _exc_hook
+import threading as _threading  # noqa: E402
+_threading.excepthook = _thread_exc_hook
+
+
+# ── Session marker — detects a crash / kill since the last clean exit ────────
+SESSION_FILE = os.path.join(_BASE, ".session_active")
+last_session = "first"     # "clean" | "unclean" | "reboot" | "first" — set by begin_session()
+
+
+def begin_session() -> str:
+    """Call once at startup. A leftover marker means the previous run never
+    reached end_session(): it crashed or was killed — unless the PC rebooted
+    since, in which case that's just a shutdown."""
+    global last_session
+    try:
+        if os.path.exists(SESSION_FILE):
+            marker_time = os.path.getmtime(SESSION_FILE)
+            try:
+                import psutil
+                rebooted = psutil.boot_time() > marker_time
+            except Exception:
+                rebooted = False
+            last_session = "reboot" if rebooted else "unclean"
+        else:
+            last_session = "clean" if os.path.exists(os.path.join(_BASE, "jarvis.log")) else "first"
+        with open(SESSION_FILE, "w", encoding="utf-8") as f:
+            f.write(f"{os.getpid()} {time.time():.0f}")
+    except OSError:
+        pass
+    return last_session
+
+
+def end_session() -> None:
+    """Call right before a deliberate exit (Quit, restart JARVIS)."""
+    try:
+        os.remove(SESSION_FILE)
+    except OSError:
+        pass

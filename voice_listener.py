@@ -11,8 +11,21 @@ from config import WAKE_WORD, ECHO_GUARD, CONVO_TIMEOUT, _INTERRUPT_PHRASES, _AB
 from tts import speak, _stop_tts, _tts_queue, _init_pygame_mixer, _precache_quips
 from handlers import process_command
 import state
+import hud_bridge
 
 log = logging.getLogger("JARVIS")
+
+_listening = None
+
+
+def _set_listening(on: bool) -> None:
+    """Tell the Command Center whether JARVIS is waiting for a command (it pulses).
+    Not the passive wake-word wait — only after "Jarvis", in the follow-up
+    window, or while waiting for a correction."""
+    global _listening
+    if on != _listening:
+        _listening = on
+        hud_bridge.publish(listening=on)
 
 
 def _said_any(text: str, phrases) -> bool:
@@ -77,6 +90,7 @@ def listen_loop() -> None:
                 if not in_convo and state.convo_active:
                     state.convo_end()
 
+                _set_listening(bool(in_convo and not still_speaking))
                 listen_timeout = remaining if in_convo else None
                 audio = recognizer.listen(source, timeout=listen_timeout, phrase_time_limit=12)
                 text  = recognizer.recognize_google(audio).lower()
@@ -101,7 +115,9 @@ def listen_loop() -> None:
                         speak("What did you mean?")
                         _tts_queue.join()
                         try:
+                            _set_listening(True)
                             audio_fix  = recognizer.listen(source, timeout=8, phrase_time_limit=12)
+                            _set_listening(False)
                             correction = recognizer.recognize_google(audio_fix).lower()
                             log.info(f"⚡ Correction: {correction}")
                             threading.Thread(
@@ -128,7 +144,9 @@ def listen_loop() -> None:
                         if not command:
                             speak(random.choice(["Yeah?", "Go ahead.", "What's up?"]))
                             try:
+                                _set_listening(True)
                                 audio2  = recognizer.listen(source, timeout=8, phrase_time_limit=12)
+                                _set_listening(False)
                                 command = recognizer.recognize_google(audio2).lower()
                             except (sr.WaitTimeoutError, sr.UnknownValueError):
                                 speak("No worries.")
@@ -167,7 +185,9 @@ def listen_loop() -> None:
                     if not command:
                         speak(random.choice(["Yes?", "Standing by."]))
                         try:
+                            _set_listening(True)
                             audio2  = recognizer.listen(source, timeout=8, phrase_time_limit=12)
+                            _set_listening(False)
                             command = recognizer.recognize_google(audio2).lower()
                         except (sr.WaitTimeoutError, sr.UnknownValueError):
                             speak(random.choice(["My apologies.", "No worries."]))
@@ -178,6 +198,7 @@ def listen_loop() -> None:
                     ).start()
 
             except sr.WaitTimeoutError:
+                _set_listening(False)
                 if state.convo_active:
                     if not state.jarvis_speaking:
                         state.convo_end()

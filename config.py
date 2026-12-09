@@ -19,9 +19,9 @@ except ImportError:
     _local_secrets = None
 
 
-def _secret(name: str) -> str:
+def _secret(name: str, optional: bool = False) -> str:
     value = os.getenv(name) or getattr(_local_secrets, name, "")
-    if not value:
+    if not value and not optional:
         log.warning(f"  ✗ {name} not set — add it to local_secrets.py")
     return value
 
@@ -83,10 +83,13 @@ SPOTIFY_CLIENT_ID     = _secret("SPOTIFY_CLIENT_ID")
 SPOTIFY_CLIENT_SECRET = _secret("SPOTIFY_CLIENT_SECRET")
 SPOTIFY_REDIRECT_URI  = "http://127.0.0.1:8888/callback"
 SPOTIFY_PLAYLISTS     = {
-    "one": "17P7AMrDqqjbu2UnWcwO1k",
-    "two": "4DJE1vPBKygJsUFaFthViX",
-    "three": "40NTnlrxLi56cs4NkAAyZl",
-}
+    "hype": "17P7AMrDqqjbu2UnWcwO1k",
+    "racing": "4DJE1vPBKygJsUFaFthViX",
+    "japan": "40NTnlrxLi56cs4NkAAyZl",
+    "anime": "40NTnlrxLi56cs4NkAAyZl",
+    "ost":   "40NTnlrxLi56cs4NkAAyZl",
+    "japanese": "40NTnlrxLi56cs4NkAAyZl",
+}  # several names may point at one playlist; the first is used when JARVIS lists them
 SPOTIFY_TOKEN_CACHE   = os.path.join(BASE_DIR, ".spotify_token_cache")
 
 # ── Discord ───────────────────────────────────────────────────────────────────
@@ -96,6 +99,75 @@ DISCORD_REDIRECT_URI   = "http://localhost:8888/callback"
 DISCORD_GUILD_ID       = "763225156167663646"
 DISCORD_VOICE_CHANNELS = {"gaming": "763225156167663652"}
 DISCORD_TOKEN_CACHE    = os.path.join(BASE_DIR, ".discord_token_cache")
+
+# ── Optional API keys (free tiers) ───────────────────────────────────────────
+# Each feature works without its key. Wolfram answers factual questions
+# ("how far is the moon", "population of japan") before falling back to Ollama.
+WOLFRAM_APP_ID = _secret("WOLFRAM_APP_ID", optional=True)
+
+# ── Live-info APIs (all free, no key) ─────────────────────────────────────────
+# Weather: Open-Meteo · Currency: Frankfurter (ECB rates) · Crypto: CoinGecko
+# Stocks: Yahoo Finance (unofficial) · F1: Jolpica (Ergast successor)
+# Translate: MyMemory · Location: ipinfo.io
+HOME_CITY     = ""      # "" = detect from IP each session. Set e.g. "London" if a VPN skews it.
+HOME_CURRENCY = "CAD"   # what bare "dollars" means, and the currency prices are quoted in
+TEMP_UNIT     = "celsius"  # or "fahrenheit"
+INFO_UA       = {"User-Agent": "Mozilla/5.0 (JARVIS voice assistant)"}
+
+# Spoken currency names → ISO codes (Frankfurter supports the ECB set only).
+CURRENCY_NAMES = {
+    "dollar": HOME_CURRENCY, "dollars": HOME_CURRENCY, "bucks": HOME_CURRENCY,
+    "canadian dollars": "CAD", "canadian dollar": "CAD", "canadian": "CAD",
+    "loonies": "CAD", "cad": "CAD",
+    "us dollars": "USD", "us dollar": "USD", "american dollars": "USD",
+    "american dollar": "USD", "american": "USD", "usd": "USD", "u.s. dollars": "USD",
+    "euro": "EUR", "euros": "EUR", "eur": "EUR",
+    "pound": "GBP", "pounds": "GBP", "british pounds": "GBP", "british pound": "GBP",
+    "sterling": "GBP", "quid": "GBP", "gbp": "GBP",
+    "yen": "JPY", "japanese yen": "JPY", "jpy": "JPY",
+    "yuan": "CNY", "renminbi": "CNY", "chinese yuan": "CNY", "cny": "CNY",
+    "rupee": "INR", "rupees": "INR", "indian rupees": "INR", "inr": "INR",
+    "australian dollars": "AUD", "australian dollar": "AUD", "aud": "AUD",
+    "swiss francs": "CHF", "swiss franc": "CHF", "francs": "CHF", "chf": "CHF",
+    "pesos": "MXN", "peso": "MXN", "mexican pesos": "MXN", "mxn": "MXN",
+    "won": "KRW", "korean won": "KRW", "krw": "KRW",
+    "real": "BRL", "reais": "BRL", "brazilian real": "BRL", "brl": "BRL",
+    "kronor": "SEK", "swedish krona": "SEK", "sek": "SEK",
+    "lira": "TRY", "turkish lira": "TRY",
+    "zloty": "PLN", "pln": "PLN",
+    "rand": "ZAR", "zar": "ZAR",
+    "new zealand dollars": "NZD", "nzd": "NZD",
+    "hong kong dollars": "HKD", "hkd": "HKD",
+    "singapore dollars": "SGD", "sgd": "SGD",
+}
+
+# Spoken crypto names → CoinGecko ids.
+CRYPTO_IDS = {
+    "bitcoin": "bitcoin", "btc": "bitcoin",
+    "ethereum": "ethereum", "ether": "ethereum", "eth": "ethereum",
+    "solana": "solana", "sol": "solana",
+    "dogecoin": "dogecoin", "doge": "dogecoin",
+    "litecoin": "litecoin", "ripple": "ripple", "xrp": "ripple",
+    "cardano": "cardano", "monero": "monero", "tether": "tether",
+    "bnb": "binancecoin", "binance coin": "binancecoin",
+}
+
+# Spoken market names → Yahoo index symbols.
+MARKET_INDEXES = {
+    "stock market": "^GSPC", "the market": "^GSPC", "s&p": "^GSPC", "s&p 500": "^GSPC",
+    "s and p": "^GSPC", "s and p 500": "^GSPC",
+    "dow": "^DJI", "dow jones": "^DJI", "nasdaq": "^IXIC", "tsx": "^GSPTSE",
+}
+
+# Spoken language → MyMemory language code.
+TRANSLATE_LANGS = {
+    "spanish": "es", "french": "fr", "german": "de", "italian": "it",
+    "portuguese": "pt", "japanese": "ja", "chinese": "zh-CN", "mandarin": "zh-CN",
+    "korean": "ko", "arabic": "ar", "russian": "ru", "hindi": "hi", "dutch": "nl",
+    "turkish": "tr", "polish": "pl", "greek": "el", "swedish": "sv", "urdu": "ur",
+    "punjabi": "pa", "tagalog": "tl", "vietnamese": "vi", "ukrainian": "uk",
+    "persian": "fa", "farsi": "fa", "hebrew": "he", "irish": "ga", "english": "en",
+}
 
 # ── Timer IPC paths ───────────────────────────────────────────────────────────
 _TIMER_APP   = os.path.join(BASE_DIR, "timer_app.py")

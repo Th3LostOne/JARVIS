@@ -1,0 +1,1316 @@
+#!/usr/bin/env python3
+"""
+hud_app.py — JARVIS Command Center.
+
+Iron-Man-style HUD. Centre: a rotating 3D neural-network globe (neurons on a
+sphere, synapses between them, signals travelling the links) inside a HUD
+bezel — it spins faster, fires more and lights its voice ring while JARVIS
+speaks. Left: module navigation + telemetry. Right: searchable command list.
+Launched only on request — "Jarvis, show commands" or the tray menu — never
+by the wake word alone.
+
+Standalone tkinter process (like timer_app.py). Talks to JARVIS through files
+in this folder; names must match hud_bridge.py:
+  .hud_pid          this process's PID (single instance)
+  .hud_signal       one-shot command from JARVIS: "focus" | "close"
+  .hud_status.json  live status: speaking, heard, reply, intent, ts
+
+Opens full screen on the HP monitor (TARGET_MONITOR_IDS below); F11 toggles windowed.
+Keys: Ctrl+F or / search · Esc clear search → module filter → close
+      ↑ ↓ PgUp PgDn Home End scroll · click a command to copy it.
+"""
+import ctypes
+import json
+import math
+import os
+import random
+import re
+import sys
+import time
+import tkinter as tk
+from collections import deque
+import tkinter.font as tkfont
+from functools import lru_cache
+
+_DIR = os.path.dirname(os.path.abspath(__file__))
+if _DIR not in sys.path:
+    sys.path.insert(0, _DIR)
+import command_catalog as catalog  # noqa: E402  (pure data, no side effects)
+
+PID_FILE    = os.path.join(_DIR, ".hud_pid")
+SIGNAL_FILE = os.path.join(_DIR, ".hud_signal")
+STATUS_FILE = os.path.join(_DIR, ".hud_status.json")
+ICON_FILE   = os.path.join(_DIR, "assets", "jarvis.ico")
+TITLE       = "JARVIS — Command Center"
+
+# Open full screen on this monitor. Matched against the EDID manufacturer code in
+# the monitor's device ID (Windows names every screen "Generic PnP Monitor").
+# HP uses both "HPN" and "HWP". If none is connected → full screen on the primary.
+FULLSCREEN         = True
+TARGET_MONITOR_IDS = ("HPN", "HWP")       # HP E233
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  THEME — holographic cyan on deep navy, amber for highlights
+# ─────────────────────────────────────────────────────────────────────────────
+BG         = "#02070e"
+PANEL      = "#03101b"
+GRID       = "#061624"
+LINE       = "#0d3a52"
+LINE_HI    = "#13607f"
+CYAN       = "#00d8ff"
+CYAN_HI    = "#8ff3ff"
+CYAN_DIM   = "#0a5a78"
+CYAN_DEEP  = "#073247"
+AMBER      = "#ffb02e"
+RED        = "#ff4757"
+GREEN      = "#3dffb0"
+TEXT       = "#cfefff"
+TEXT_DIM   = "#5c8aa3"
+TEXT_FAINT = "#2f5468"
+HOVER      = "#06263a"
+WHITE      = "#effdff"
+
+FRAME_MS = 33          # ~30 fps
+STATUS_POLL_MS = 120
+SIGNAL_POLL_MS = 200
+STALE_SPEAKING_S = 45  # ignore a "speaking" flag this old (JARVIS crashed mid-sentence)
+STALE_LISTENING_S = 40 # follow-up window is 20 s; anything older is a stuck flag
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  HELPERS
+# ─────────────────────────────────────────────────────────────────────────────
+def _hex(c: str) -> tuple:
+    return int(c[1:3], 16), int(c[3:5], 16), int(c[5:7], 16)
+
+
+def mix(c1: str, c2: str, t: float) -> str:
+    t = 0.0 if t < 0 else 1.0 if t > 1 else t
+    a, b = _hex(c1), _hex(c2)
+    return "#%02x%02x%02x" % tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+@lru_cache(maxsize=4096)
+def _mixq_cached(c1: str, c2: str, step: int) -> str:
+    return mix(c1, c2, step / 32)
+
+
+def mixq(c1: str, c2: str, t: float) -> str:
+    """Quantised mix — per-frame colours hit the cache and repeat exactly, so
+    unchanged items can skip itemconfigure entirely."""
+    t = 0.0 if t < 0 else 1.0 if t > 1 else t
+    return _mixq_cached(c1, c2, round(t * 32))
+
+
+def lerp(a: float, b: float, t: float) -> float:
+    return a + (b - a) * t
+
+
+def ease_out(t: float) -> float:
+    t = min(max(t, 0.0), 1.0)
+    return 1 - (1 - t) ** 3
+
+
+def chamfer(x0, y0, x1, y1, c):
+    """Panel outline with the top-left and bottom-right corners cut."""
+    return [x0 + c, y0, x1, y0, x1, y1 - c, x1 - c, y1, x0, y1, x0, y0 + c]
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(h)
+        return code.value == 259  # STILL_ACTIVE
+    except Exception:
+        return False
+
+
+def _other_instance_running() -> bool:
+    try:
+        with open(PID_FILE) as f:
+            pid = int(f.read().strip())
+        return pid != os.getpid() and _pid_alive(pid)
+    except (OSError, ValueError):
+        return False
+
+
+def _write_atomic(path: str, text: str) -> None:
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def _remove_own_pid_file() -> None:
+    """Delete .hud_pid if it's ours. Read and close first — Windows can't
+    delete a file that is still open."""
+    try:
+        with open(PID_FILE) as f:
+            pid = int(f.read().strip())
+        if pid == os.getpid():
+            os.remove(PID_FILE)
+    except (OSError, ValueError):
+        pass
+
+
+# ── Monitors / native window styling ──────────────────────────────────────────
+def _monitors() -> list:
+    """[(device_id, (left, top, right, bottom), is_primary)] in physical pixels."""
+    from ctypes import wintypes as W
+    u = ctypes.windll.user32
+
+    class _DD(ctypes.Structure):
+        _fields_ = [("cb", W.DWORD), ("DeviceName", W.WCHAR * 32),
+                    ("DeviceString", W.WCHAR * 128), ("StateFlags", W.DWORD),
+                    ("DeviceID", W.WCHAR * 128), ("DeviceKey", W.WCHAR * 128)]
+
+    class _MI(ctypes.Structure):
+        _fields_ = [("cbSize", W.DWORD), ("rcMonitor", W.RECT), ("rcWork", W.RECT),
+                    ("dwFlags", W.DWORD), ("szDevice", W.WCHAR * 32)]
+
+    out = []
+    proto = ctypes.WINFUNCTYPE(ctypes.c_int, W.HMONITOR, W.HDC, ctypes.POINTER(W.RECT), W.LPARAM)
+
+    def _cb(hmon, _hdc, _rc, _lp):
+        mi = _MI()
+        mi.cbSize = ctypes.sizeof(_MI)
+        if u.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            dd = _DD()
+            dd.cb = ctypes.sizeof(_DD)
+            u.EnumDisplayDevicesW(mi.szDevice, 0, ctypes.byref(dd), 1)  # 1 = interface name
+            r = mi.rcMonitor
+            out.append((dd.DeviceID, (r.left, r.top, r.right, r.bottom), bool(mi.dwFlags & 1)))
+        return 1
+
+    cb = proto(_cb)              # keep a reference for the duration of the call
+    u.EnumDisplayMonitors(None, None, cb, 0)
+    return out
+
+
+def target_monitor_rect() -> tuple | None:
+    """Rect of the preferred monitor, else the primary, else None."""
+    try:
+        mons = _monitors()
+    except Exception:
+        return None
+    for dev_id, rect, _ in mons:
+        if any(f"#{code}" in dev_id.upper() for code in TARGET_MONITOR_IDS):
+            return rect
+    return next((rect for _, rect, primary in mons if primary), None)
+
+
+# Borderless full screen is done natively: Tk 8.6's `-fullscreen` always fills
+# the PRIMARY monitor no matter where the window is.
+_GWL_STYLE = -16
+_WS_FRAME = 0x00C00000 | 0x00040000           # WS_CAPTION | WS_THICKFRAME
+_SWP_FRAMECHANGED, _SWP_SHOWWINDOW, _SWP_NOZORDER = 0x0020, 0x0040, 0x0004
+_SWP_NOMOVE, _SWP_NOSIZE = 0x0002, 0x0001
+
+
+def _user32():
+    from ctypes import wintypes as W
+    u = ctypes.windll.user32
+    u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+    u.GetWindowLongPtrW.argtypes = [W.HWND, ctypes.c_int]
+    u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+    u.SetWindowLongPtrW.argtypes = [W.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    u.SetWindowPos.argtypes = [W.HWND, W.HWND, ctypes.c_int, ctypes.c_int,
+                               ctypes.c_int, ctypes.c_int, W.UINT]
+    u.GetParent.restype = W.HWND
+    return u
+
+
+def _enable_dpi_awareness() -> None:
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)      # per-monitor
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def _style_titlebar(root: tk.Tk) -> None:
+    """Dark Windows 11 title bar tinted to match the HUD (ignored on older Windows)."""
+    try:
+        root.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        dwm = ctypes.windll.dwmapi
+
+        def _set(attr, value):
+            v = ctypes.c_int(value)
+            dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+
+        def _colorref(c):
+            r, g, b = _hex(c)
+            return r | (g << 8) | (b << 16)
+
+        _set(20, 1)                    # DWMWA_USE_IMMERSIVE_DARK_MODE
+        _set(35, _colorref(BG))        # DWMWA_CAPTION_COLOR
+        _set(34, _colorref(CYAN_DIM))  # DWMWA_BORDER_COLOR
+        _set(36, _colorref(CYAN))      # DWMWA_TEXT_COLOR
+    except Exception:
+        pass
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  NEURAL GLOBE
+# ─────────────────────────────────────────────────────────────────────────────
+class NeuralGlobe:
+    """3D rotating sphere of neurons + synapses, framed by a HUD bezel.
+
+    Items are created once; animate() projects the 3D points each frame and only
+    touches canvas items whose coordinates/colours actually change.
+    """
+
+    N_NODES   = 120
+    K_NEAREST = 3
+    N_LONG    = 10      # long-range synapses (chords through the sphere)
+    N_PULSES  = 24      # signal dots travelling along synapses
+    N_ORBITS  = 3
+    ORBIT_PTS = 64
+    N_HALO    = 9
+    N_BARS    = 64
+    N_TICKS   = 72
+    TILT      = math.radians(18)
+    PERSPECTIVE = 3.4
+
+    def __init__(self, cv: tk.Canvas, cx: float, cy: float, R: float, px):
+        self.cv, self.cx, self.cy, self.R, self.px = cv, cx, cy, R, px
+        rng = random.Random(7)           # same "brain" every launch
+        self.rot = 0.0
+        self.spin = 0.0
+        self.phase = 0.0
+        self.lphase = 0.0         # listening breath
+
+        # Fibonacci sphere with a little jitter so it reads as organic, not a lattice.
+        golden = math.pi * (3 - math.sqrt(5))
+        self.nodes = []
+        for i in range(self.N_NODES):
+            y = 1 - 2 * (i + 0.5) / self.N_NODES
+            r = math.sqrt(1 - y * y)
+            th = golden * i + rng.uniform(-0.18, 0.18)
+            p = (math.cos(th) * r, y + rng.uniform(-0.03, 0.03), math.sin(th) * r)
+            n = math.sqrt(sum(c * c for c in p))
+            self.nodes.append(tuple(c / n for c in p))
+
+        edges = set()
+        for i, a in enumerate(self.nodes):
+            near = sorted(range(self.N_NODES),
+                          key=lambda j: sum((a[k] - self.nodes[j][k]) ** 2 for k in range(3)))
+            for j in near[1:self.K_NEAREST + 1]:
+                edges.add((min(i, j), max(i, j)))
+        self.n_short = len(edges)
+        long_edges = []
+        while len(long_edges) < self.N_LONG:
+            i, j = rng.sample(range(self.N_NODES), 2)
+            d = sum((self.nodes[i][k] - self.nodes[j][k]) ** 2 for k in range(3))
+            if d > 1.6 and (min(i, j), max(i, j)) not in edges:
+                long_edges.append((min(i, j), max(i, j)))
+        self.edges = sorted(edges) + long_edges
+        self.adj = {i: [] for i in range(self.N_NODES)}
+        for ei, (a, b) in enumerate(self.edges):
+            self.adj[a].append(ei)
+            self.adj[b].append(ei)
+
+        # Great-circle orbits — unit normals at different inclinations.
+        self.orbits = []
+        for k in range(self.N_ORBITS):
+            inc = math.radians(25 + 35 * k)
+            az = math.radians(60 * k)
+            nrm = (math.sin(inc) * math.cos(az), math.cos(inc), math.sin(inc) * math.sin(az))
+            u = self._perp(nrm)
+            v = self._cross(nrm, u)
+            self.orbits.append([(math.cos(a) * u[0] + math.sin(a) * v[0],
+                                 math.cos(a) * u[1] + math.sin(a) * v[1],
+                                 math.cos(a) * u[2] + math.sin(a) * v[2])
+                                for a in (2 * math.pi * s / self.ORBIT_PTS
+                                          for s in range(self.ORBIT_PTS + 1))])
+
+        self.fire = [0.0] * self.N_NODES
+        self.pulses = []                       # [edge_idx, progress, speed, forward]
+        self.rng = rng
+        self._cache: dict = {}                 # item → last (coords/colour) to skip no-op updates
+        self._build_items()
+
+    @staticmethod
+    def _cross(a, b):
+        return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+    def _perp(self, n):
+        ref = (0, 0, 1) if abs(n[2]) < 0.9 else (1, 0, 0)
+        c = self._cross(n, ref)
+        m = math.sqrt(sum(x * x for x in c))
+        return tuple(x / m for x in c)
+
+    # ── canvas items ──────────────────────────────────────────────────────────
+    def _build_items(self):
+        c, px, tag = self.cv, self.px, ("globe",)
+        self.ripples = [c.create_oval(0, 0, 0, 0, outline=GREEN, width=max(1, px(2)),
+                                      state="hidden", tags=tag) for _ in range(3)]
+        self.halo = [c.create_oval(0, 0, 0, 0, fill=BG, outline="", tags=tag)
+                     for _ in range(self.N_HALO)]
+        self.orbit_items = [c.create_line(0, 0, 0, 0, fill=CYAN_DEEP, width=1, smooth=True,
+                                          tags=tag) for _ in range(self.N_ORBITS)]
+        self.edge_items = [c.create_line(0, 0, 0, 0, fill=CYAN_DEEP, width=1, tags=tag)
+                           for _ in self.edges]
+        self.node_items = [c.create_oval(0, 0, 0, 0, fill=CYAN, outline="", tags=tag)
+                           for _ in self.nodes]
+        self.pulse_items = [c.create_oval(0, 0, 0, 0, fill=WHITE, outline="", state="hidden",
+                                          tags=tag) for _ in range(self.N_PULSES)]
+        self.rim = c.create_oval(0, 0, 0, 0, outline=CYAN_DIM, width=1, tags=tag)
+        self.bars = [c.create_line(0, 0, 0, 0, fill=CYAN, width=max(1, px(2)),
+                                   capstyle="round", tags=tag) for _ in range(self.N_BARS)]
+        self.arcs = [c.create_arc(0, 0, 0, 0, style="arc", outline=CYAN, width=px(3), tags=tag)
+                     for _ in range(3)]
+        self.arcs_thin = [c.create_arc(0, 0, 0, 0, style="arc", outline=CYAN_DIM, width=1,
+                                       tags=tag) for _ in range(4)]
+        self.dash = c.create_oval(0, 0, 0, 0, outline=CYAN_DIM, width=1, dash=(3, 5), tags=tag)
+        self.ticks = [c.create_line(0, 0, 0, 0, fill=CYAN_DIM, width=1, tags=tag)
+                      for _ in range(self.N_TICKS)]
+        self.outer = c.create_oval(0, 0, 0, 0, outline=LINE, width=1, tags=tag)
+        self.tris = [c.create_polygon(0, 0, 0, 0, 0, 0, fill=CYAN, outline="", tags=tag)
+                     for _ in range(4)]
+
+    def _coords(self, item, *xy):
+        key = tuple(round(v, 1) for v in xy)
+        if self._cache.get(("xy", item)) != key:
+            self.cv.coords(item, *xy)
+            self._cache[("xy", item)] = key
+
+    def _cfg(self, item, **kw):
+        key = tuple(sorted(kw.items()))
+        if self._cache.get(("cfg", item)) != key:
+            self.cv.itemconfigure(item, **kw)
+            self._cache[("cfg", item)] = key
+
+    def _bbox(self, r):
+        return self.cx - r, self.cy - r, self.cx + r, self.cy + r
+
+    def _pt(self, r, deg):
+        a = math.radians(deg)
+        return self.cx + r * math.cos(a), self.cy - r * math.sin(a)
+
+    def _project(self, p, R):
+        """Rotate about Y, tilt about X, perspective-project. → (sx, sy, depth 0..1)."""
+        x, y, z = p
+        ca, sa = math.cos(self.rot), math.sin(self.rot)
+        x, z = x * ca + z * sa, -x * sa + z * ca
+        ct, st = math.cos(self.TILT), math.sin(self.TILT)
+        y, z = y * ct - z * st, y * st + z * ct
+        s = self.PERSPECTIVE / (self.PERSPECTIVE - z)
+        return self.cx + x * R * s, self.cy - y * R * s, (z + 1) / 2
+
+    # ── per frame ─────────────────────────────────────────────────────────────
+    def animate(self, t: float, dt: float, energy: float, boot: float,
+                listen: float = 0.0) -> None:
+        """energy 0..1 = speaking; listen 0..1 = waiting for a command (pulses)."""
+        px = self.px
+        vis = ease_out(boot)
+        R = self.R * (0.6 + 0.4 * vis)
+        period = lerp(2.8, 0.6, energy)
+        self.phase += dt * 2 * math.pi / period
+        pulse = 0.5 + 0.5 * math.sin(self.phase)
+        self.lphase += dt * 2 * math.pi / 1.15
+        breath = 0.5 + 0.5 * math.sin(self.lphase)        # listening heartbeat
+        lb = listen * breath
+        self.rot += dt * lerp(0.22, 0.95, energy)
+        self.spin += dt * lerp(1.0, 2.6, energy)
+        Rg = R * (1 + lerp(0.008, 0.035, energy) * (pulse - 0.5) * 2
+                  + 0.055 * listen * (breath - 0.5) * 2)            # breathing
+
+        # sonar ripples while listening
+        for k, item in enumerate(self.ripples):
+            if listen < 0.02:
+                self._cfg(item, state="hidden")
+                continue
+            prog = ((self.lphase / (2 * math.pi)) * 0.75 + k / 3) % 1.0
+            rr = R * lerp(1.06, 1.55, ease_out(prog))
+            self._coords(item, *self._bbox(rr))
+            self._cfg(item, state="normal",
+                      outline=mixq(BG, GREEN, listen * (1 - prog) ** 1.3 * 0.8 * vis))
+
+        # halo — faint energy glow behind the sphere
+        glow = (lerp(0.10, 0.30, energy) * lerp(0.8, 1.0, pulse) + 0.28 * lb) * vis
+        glow_col = mixq(CYAN, GREEN, listen * 0.55)
+        for i, item in enumerate(self.halo):
+            f = i / (self.N_HALO - 1)
+            self._coords(item, *self._bbox(Rg * lerp(1.18, 0.15, f)))
+            self._cfg(item, fill=mixq(BG, glow_col, glow * (0.25 + 0.75 * f ** 1.4)))
+
+        # neurons fire spontaneously — far more while speaking
+        rate = lerp(1.2, 14.0, energy)
+        for _ in range(int(rate * dt) + (1 if self.rng.random() < (rate * dt) % 1 else 0)):
+            n = self.rng.randrange(self.N_NODES)
+            self.fire[n] = 1.0
+            if len(self.pulses) < self.N_PULSES and self.adj[n]:
+                ei = self.rng.choice(self.adj[n])
+                self.pulses.append([ei, 0.0, self.rng.uniform(0.9, 1.8),
+                                    self.edges[ei][0] == n])
+        decay = dt * 2.2
+        self.fire = [max(0.0, f - decay) for f in self.fire]
+
+        proj = [self._project(p, Rg) for p in self.nodes]
+
+        for k, item in enumerate(self.orbit_items):
+            pts = []
+            depth = 0.0
+            for p in self.orbits[k]:
+                sx, sy, d = self._project(p, Rg * 1.06)
+                pts += (sx, sy)
+                depth += d
+            self._coords(item, *pts)
+            self._cfg(item, fill=mixq(BG, CYAN_DIM, (0.55 + 0.25 * energy) * vis))
+
+        for ei, (a, b) in enumerate(self.edges):
+            pa, pb = proj[a], proj[b]
+            depth = (pa[2] + pb[2]) / 2
+            hot = max(self.fire[a], self.fire[b])
+            long_link = ei >= self.n_short
+            base = (0.12 + 0.68 * depth ** 1.5) * (0.7 if long_link else 1.0)
+            col = mixq(BG, mixq(CYAN_DIM, CYAN_HI, hot * 0.8 + energy * 0.15), base * vis)
+            self._coords(self.edge_items[ei], pa[0], pa[1], pb[0], pb[1])
+            self._cfg(self.edge_items[ei], fill=col)
+
+        for i, item in enumerate(self.node_items):
+            sx, sy, d = proj[i]
+            f = max(self.fire[i], lb * 0.45 * d)
+            r = px(1.2 + 2.6 * d) * (1 + 0.9 * f)
+            self._coords(item, sx - r, sy - r, sx + r, sy + r)
+            col = mixq(mixq(BG, CYAN_DIM, 0.6), mixq(CYAN, WHITE, f), (0.15 + 0.85 * d) * vis)
+            self._cfg(item, fill=col)
+
+        # signals travelling along synapses
+        alive = []
+        for p in self.pulses:
+            p[1] += dt * p[2] * lerp(1.0, 1.8, energy)
+            if p[1] < 1.0:
+                alive.append(p)
+            else:
+                a, b = self.edges[p[0]]
+                self.fire[b if p[3] else a] = 1.0     # arrival fires the target neuron
+        self.pulses = alive
+        for k, item in enumerate(self.pulse_items):
+            if k < len(self.pulses):
+                ei, prog, _, fwd = self.pulses[k]
+                a, b = self.edges[ei]
+                if not fwd:
+                    a, b = b, a
+                pa, pb = proj[a], proj[b]
+                x, y = lerp(pa[0], pb[0], prog), lerp(pa[1], pb[1], prog)
+                d = lerp(pa[2], pb[2], prog)
+                r = px(1.6 + 1.4 * d)
+                self._coords(item, x - r, y - r, x + r, y + r)
+                self._cfg(item, state="normal",
+                          fill=mixq(BG, mixq(CYAN_HI, WHITE, d), (0.3 + 0.7 * d) * vis))
+            else:
+                self._cfg(item, state="hidden")
+
+        self._coords(self.rim, *self._bbox(Rg * 1.06))
+        self._cfg(self.rim, outline=mixq(BG, mixq(CYAN_DIM, GREEN, lb), vis))
+
+        # voice ring — radial equaliser just outside the globe
+        base = R * 1.13
+        for i, item in enumerate(self.bars):
+            ang = i * 360 / self.N_BARS + self.spin * 6
+            n = 0.5 + 0.5 * math.sin(t * 7.3 + i * 1.71) * math.sin(t * 3.1 + i * 0.63)
+            length = R * (0.012 + 0.11 * energy * n + 0.008 * pulse)
+            x0, y0 = self._pt(base, ang)
+            x1, y1 = self._pt(base + length, ang)
+            self.cv.coords(item, x0, y0, x1, y1)
+            self._cfg(item, fill=mixq(CYAN_DEEP, CYAN_HI, (0.3 + 0.7 * n * energy) * vis))
+
+        # HUD bezel
+        for i, item in enumerate(self.arcs):
+            self.cv.coords(item, *self._bbox(R * 1.30))
+            self.cv.itemconfigure(item, start=i * 120 + self.spin * 20, extent=lerp(10, 70, vis),
+                                  outline=mixq(BG, mixq(CYAN, CYAN_HI, energy * pulse), vis))
+        for i, item in enumerate(self.arcs_thin):
+            self.cv.coords(item, *self._bbox(R * 1.35))
+            self.cv.itemconfigure(item, start=i * 90 - self.spin * 12 + 20, extent=48,
+                                  outline=mixq(BG, CYAN_DIM, vis))
+        self._coords(self.dash, *self._bbox(R * 1.24))
+
+        sweep = (self.spin * 60) % 360
+        for i, item in enumerate(self.ticks):
+            ang = i * 360 / self.N_TICKS
+            major = i % 6 == 0
+            x0, y0 = self._pt(R * (1.40 if major else 1.42), ang)
+            x1, y1 = self._pt(R * 1.46, ang)
+            self._coords(item, x0, y0, x1, y1)
+            trail = max(0.0, 1 - ((sweep - ang) % 360) / 70)
+            self._cfg(item, width=2 if major else 1,
+                      fill=mixq(BG, mixq(CYAN if major else CYAN_DIM, CYAN_HI, trail), vis))
+        self._coords(self.outer, *self._bbox(R * 1.50))
+
+        s = px(6)
+        for k, item in enumerate(self.tris):
+            ang = k * 90 + 90
+            tx, ty = self._pt(R * 1.57, ang)
+            ix, iy = self._pt(R * 1.50, ang)
+            nx, ny = -(iy - ty), (ix - tx)
+            norm = math.hypot(nx, ny) or 1
+            nx, ny = nx / norm * s, ny / norm * s
+            self._coords(item, ix, iy, tx + nx, ty + ny, tx - nx, ty - ny)
+            self._cfg(item, fill=mixq(BG, CYAN, vis))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  APP
+# ─────────────────────────────────────────────────────────────────────────────
+class CommandCenter:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.S = max(1.0, root.winfo_fpixels("1i") / 96.0)
+        self._fonts()
+
+        self.commands = list(catalog.iter_commands())
+        self.categories = [(name, accent, glyph) for name, accent, glyph, _ in catalog.CATEGORIES]
+        self.active_cat: str | None = None
+        self.query = ""
+
+        self.status = {"speaking": False, "heard": "", "reply": "", "intent": "", "ts": 0}
+        self._status_mtime = 0.0
+        self.energy = 0.0
+        self.listen = 0.0
+        self.ping = 0.0                  # brief flare when a new command is heard
+        self.t0 = time.perf_counter()
+        self._last = self.t0
+        self.boot_start = self.t0
+        self.globe: NeuralGlobe | None = None
+        self.rows: list = []             # (y0, y1, bg_item, phrase, accent)
+        self.hover_row = -1
+        self._layout_job = None
+        self._toast_job = None
+        self._size = (0, 0)
+        self._drag_off = None
+        self.frame_ms = 0.0              # last globe render time (diagnostics)
+        self.history = deque(maxlen=14)  # (clock, heard, intent) — while the HUD is open
+
+        try:
+            import psutil
+            self.psutil = psutil
+            psutil.cpu_percent(interval=None)
+        except ImportError:
+            self.psutil = None
+
+        root.title(TITLE)
+        root.configure(bg=BG)
+        try:
+            if os.path.exists(ICON_FILE):
+                root.iconbitmap(ICON_FILE)
+        except tk.TclError:
+            pass
+
+        self.cv = tk.Canvas(root, bg=BG, highlightthickness=0, bd=0)
+        self.cv.pack(fill="both", expand=True)
+
+        self.search = tk.Entry(root, bg=BG, fg=TEXT, insertbackground=CYAN,
+                               relief="flat", bd=0, highlightthickness=0,
+                               font=self.f_mono, selectbackground=CYAN_DIM,
+                               selectforeground=WHITE)
+        self.search.bind("<KeyRelease>", self._on_search)
+        # Embedded widgets always draw above canvas items, so the placeholder has
+        # to be a widget stacked over the Entry, not canvas text.
+        self.ph_label = tk.Label(root, text="Search commands…  weather, spotify, timer",
+                                 bg=BG, fg=TEXT_FAINT, font=self.f_mono, bd=0, padx=0, pady=0,
+                                 cursor="xterm")
+        self.ph_label.bind("<Button-1>", lambda e: self._focus_search())
+
+        self.list = tk.Canvas(root, bg=PANEL, highlightthickness=0, bd=0,
+                              yscrollincrement=self.px(4))
+        self.sbar = tk.Canvas(root, bg=PANEL, highlightthickness=0, bd=0, width=self.px(6))
+
+        root.minsize(self.px(900), self.px(600))
+        self.fullscreen = False
+        self.place_window(fullscreen=FULLSCREEN)
+
+        self._bind_keys()
+        self.cv.bind("<Configure>", self._on_configure)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+
+        self._poll_status()
+        self._poll_signal()
+        self._tick_stats()
+        self._frame()
+
+    # ── window placement ─────────────────────────────────────────────────────
+    def place_window(self, fullscreen: bool) -> None:
+        """Full screen on the target monitor, or a centred window on it."""
+        r = self.root
+        rect = target_monitor_rect()
+        if rect is None:
+            rect = (0, 0, r.winfo_screenwidth(), r.winfo_screenheight())
+        x0, y0, x1, y1 = rect
+        mw, mh = x1 - x0, y1 - y0
+        w, h = min(self.px(1280), mw - 80), min(self.px(780), mh - 120)
+        windowed_geo = f"{w}x{h}+{x0 + (mw - w) // 2}+{y0 + max(20, (mh - h) // 2 - 30)}"
+        try:
+            u = _user32()
+            if not r.winfo_ismapped():
+                r.geometry(windowed_geo)
+                r.update()                     # the native window must exist first
+            hwnd = u.GetParent(r.winfo_id())
+            style = u.GetWindowLongPtrW(hwnd, _GWL_STYLE)
+            if fullscreen:
+                u.SetWindowLongPtrW(hwnd, _GWL_STYLE, style & ~_WS_FRAME)
+                u.SetWindowPos(hwnd, None, x0, y0, mw, mh,
+                               _SWP_FRAMECHANGED | _SWP_SHOWWINDOW | _SWP_NOZORDER)
+            else:
+                u.SetWindowLongPtrW(hwnd, _GWL_STYLE, style | _WS_FRAME)
+                u.SetWindowPos(hwnd, None, 0, 0, 0, 0, _SWP_FRAMECHANGED | _SWP_NOMOVE
+                               | _SWP_NOSIZE | _SWP_NOZORDER)
+                r.geometry(windowed_geo)
+                _style_titlebar(r)             # re-tint the restored title bar
+        except Exception:
+            r.geometry(windowed_geo)           # non-Windows / API failure: plain window
+            fullscreen = False
+        self.fullscreen = fullscreen
+
+    def toggle_fullscreen(self, e=None):
+        self.place_window(not self.fullscreen)
+        return "break"
+
+    # ── sizing / fonts ────────────────────────────────────────────────────────
+    def px(self, v: float) -> int:
+        return int(round(v * self.S))
+
+    def _fonts(self):
+        fams = set(tkfont.families(self.root))
+        hud = "Bahnschrift" if "Bahnschrift" in fams else "Segoe UI"
+        cond = "Bahnschrift SemiCondensed" if "Bahnschrift SemiCondensed" in fams else hud
+        mono = next((f for f in ("Cascadia Mono", "Consolas") if f in fams), "Courier New")
+        self.f_title  = tkfont.Font(family=hud, size=26, weight="bold")
+        self.f_sub    = tkfont.Font(family=cond, size=8)
+        self.f_head   = tkfont.Font(family=hud, size=15, weight="bold")
+        self.f_label  = tkfont.Font(family=cond, size=9, weight="bold")
+        self.f_body   = tkfont.Font(family=cond, size=11)
+        self.f_state  = tkfont.Font(family=hud, size=12, weight="bold")
+        self.f_cat    = tkfont.Font(family=hud, size=11, weight="bold")
+        self.f_nav    = tkfont.Font(family=hud, size=11, weight="bold")
+        self.f_mono   = tkfont.Font(family=mono, size=12)
+        self.f_phrase = tkfont.Font(family=mono, size=11)
+        self.f_desc   = tkfont.Font(family=cond, size=10)
+        self.f_gauge  = tkfont.Font(family=hud, size=12, weight="bold")
+        self.f_clock  = tkfont.Font(family=hud, size=22, weight="bold")
+
+    # ── layout ────────────────────────────────────────────────────────────────
+    def _on_configure(self, e):
+        if (e.width, e.height) == self._size:
+            return
+        self._size = (e.width, e.height)
+        if self._layout_job:
+            self.root.after_cancel(self._layout_job)
+        self._layout_job = self.root.after(60, self.layout)
+
+    def _brackets(self, x0, y0, x1, y1, color=CYAN, L=None):
+        L = L or self.px(16)
+        w = max(1, self.px(2))
+        cv = self.cv
+        for (x, y, dx, dy) in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
+            cv.create_line(x, y, x + dx * L, y, fill=color, width=w)
+            cv.create_line(x, y, x, y + dy * L, fill=color, width=w)
+
+    def _hex_grid(self, W, H):
+        r = self.px(24)
+        h = r * math.sqrt(3)
+        cols, rows = int(W / (r * 1.5)) + 2, int(H / h) + 2
+        for ci in range(cols):
+            for ri in range(rows):
+                cx = ci * r * 1.5
+                cy = ri * h + (h / 2 if ci % 2 else 0)
+                pts = []
+                for k in range(6):
+                    a = math.radians(60 * k)
+                    pts += [cx + r * 0.92 * math.cos(a), cy + r * 0.92 * math.sin(a)]
+                self.cv.create_polygon(pts, outline=GRID, fill="", width=1)
+
+    def _panel(self, x0, y0, x1, y1):
+        self.cv.create_polygon(chamfer(x0, y0, x1, y1, self.px(18)), fill=PANEL, outline=LINE)
+        self._brackets(x0 - self.px(4), y0 - self.px(4), x1 + self.px(4), y1 + self.px(4))
+
+    def layout(self):
+        self._layout_job = None
+        cv, px = self.cv, self.px
+        W, H = cv.winfo_width(), cv.winfo_height()
+        if W < 50 or H < 50:
+            return
+        cv.delete("all")
+        self._hex_grid(W, H)
+
+        m, foot = px(16), px(30)
+        side = int(min(max(W * 0.29, px(270)), px(600)))
+        top, bot = m, H - foot - m
+        L0, L1 = m, m + side                      # left panel
+        R0, R1 = W - m - side, W - m              # right panel
+
+        # ── Centre: title, globe, status ─────────────────────────────────────
+        cx = W / 2
+        self.center_box = (L1 + m, top, R0 - m, bot)
+        cv.create_text(cx, top + px(30), text="J.A.R.V.I.S", fill=CYAN_HI, font=self.f_title)
+        cv.create_text(cx, top + px(58), text="JUST  A  RATHER  VERY  INTELLIGENT  SYSTEM",
+                       fill=TEXT_DIM, font=self.f_sub)
+        status_h = px(118)
+        g_top, g_bot = top + px(78), bot - status_h
+        cw = (R0 - m) - (L1 + m)
+        R = max(px(60), min(cw / 2, (g_bot - g_top) / 2) / 1.60)
+        gcy = (g_top + g_bot) / 2
+        self.globe = NeuralGlobe(cv, cx, gcy, R, px)
+
+        sy = bot - status_h + px(8)
+        half = min(cw / 2 - px(10), px(380))
+        cv.create_line(cx - half, sy, cx + half, sy, fill=LINE)
+        cv.create_line(cx - px(40), sy, cx + px(40), sy, fill=CYAN, width=max(1, px(2)))
+        self.st_state = cv.create_text(cx, sy + px(20), text="", font=self.f_state)
+        cv.create_text(cx - half, sy + px(44), text="HEARD", fill=CYAN_DIM,
+                       font=self.f_label, anchor="nw")
+        self.st_heard = cv.create_text(cx - half + px(58), sy + px(44), text="", fill=TEXT,
+                                       font=self.f_body, anchor="nw", width=2 * half - px(58))
+        cv.create_text(cx - half, sy + px(72), text="REPLY", fill=CYAN_DIM,
+                       font=self.f_label, anchor="nw")
+        self.st_reply = cv.create_text(cx - half + px(58), sy + px(72), text="", fill=TEXT,
+                                       font=self.f_body, anchor="nw", width=2 * half - px(58))
+
+        # ── Left: modules + telemetry ────────────────────────────────────────
+        self._panel(L0, top, L1, bot)
+        ix0, ix1 = L0 + px(22), L1 - px(22)
+        cv.create_text(ix0, top + px(26), text="MODULES", fill=CYAN_HI,
+                       font=self.f_head, anchor="w")
+        cv.create_text(ix0, top + px(48), text="FILTER THE DATABASE BY SYSTEM",
+                       fill=TEXT_DIM, font=self.f_sub, anchor="w")
+        tele_h = px(150)
+        n_nav = len(self.categories) + 1
+        nav_top = top + px(68)
+        nav_bot = bot - tele_h - px(10)
+        row_h = min(px(38), (nav_bot - nav_top) / n_nav)
+        self.nav_geom = (ix0, nav_top, ix1, row_h)
+        self._draw_nav()
+        log_top = nav_top + row_h * n_nav + px(14)
+        self.log_box = (ix0, log_top, ix1, nav_bot)
+        self._draw_log()
+
+        ty = bot - tele_h
+        cv.create_line(ix0, ty, ix1, ty, fill=LINE)
+        cv.create_text(ix0, ty + px(16), text="TELEMETRY", fill=CYAN_DIM,
+                       font=self.f_label, anchor="w")
+        gy = ty + px(84)
+        gw = (ix1 - ix0) / 3
+        self.g_cpu = self._gauge(ix0 + gw * 0.5, gy, "CPU")
+        self.g_ram = self._gauge(ix0 + gw * 1.5, gy, "RAM")
+        self.clock = cv.create_text(ix0 + gw * 2.5, gy - px(8), text="", fill=CYAN_HI,
+                                    font=self.f_clock)
+        self.date = cv.create_text(ix0 + gw * 2.5, gy + px(20), text="", fill=TEXT_DIM,
+                                   font=self.f_label)
+
+        # ── Right: command database ──────────────────────────────────────────
+        self._panel(R0, top, R1, bot)
+        jx0, jx1 = R0 + px(22), R1 - px(22)
+        cv.create_text(jx0, top + px(26), text="COMMAND DATABASE", fill=CYAN_HI,
+                       font=self.f_head, anchor="w")
+        cv.create_text(jx0, top + px(48), text="SAY  “JARVIS”  THEN ANY COMMAND BELOW",
+                       fill=TEXT_DIM, font=self.f_sub, anchor="w")
+        self.count_txt = cv.create_text(jx1, top + px(26), text="", fill=AMBER,
+                                        font=self.f_label, anchor="e")
+        sy0, sy1 = top + px(66), top + px(104)
+        cv.create_polygon(chamfer(jx0, sy0, jx1, sy1, px(10)), fill=BG, outline=LINE_HI)
+        cv.create_text(jx0 + px(16), (sy0 + sy1) / 2, text="⌕", fill=CYAN,
+                       font=self.f_head, anchor="w")
+        cv.create_window(jx0 + px(42), (sy0 + sy1) / 2, window=self.search, anchor="w",
+                         width=jx1 - jx0 - px(110), height=sy1 - sy0 - px(10))
+        self.ph_pos = (jx0 + px(44), (sy0 + sy1) / 2)
+        cv.create_text(jx1 - px(14), (sy0 + sy1) / 2, text="CTRL+F", fill=TEXT_FAINT,
+                       font=self.f_label, anchor="e")
+        self._update_placeholder()
+
+        ly0 = sy1 + px(14)
+        lw, lh = jx1 - jx0 - px(14), max(bot - px(16) - ly0, px(80))
+        self.list.configure(width=lw, height=lh)
+        cv.create_window(jx0, ly0, window=self.list, anchor="nw", width=lw, height=lh)
+        cv.create_window(jx1, ly0, window=self.sbar, anchor="ne", width=px(6), height=lh)
+        self.list_w = lw
+
+        # ── Footer ───────────────────────────────────────────────────────────
+        fy = H - foot / 2 - px(2)
+        cv.create_text(m + px(4), fy, anchor="w", fill=TEXT_FAINT, font=self.f_label,
+                       text="CLICK A COMMAND TO COPY   ·   CTRL+F SEARCH   ·   F11 WINDOWED / FULL"
+                            "   ·   ESC CLOSE   ·   “JARVIS, CLOSE COMMANDS”")
+        cv.create_text(W - m - px(4), fy, anchor="e", fill=CYAN_DIM, font=self.f_label,
+                       text="LINKS  ·  MARK II")
+
+        self.render_list()
+        self._apply_status()
+        self._tick_stats(reschedule=False)
+
+    def _gauge(self, x, y, label):
+        r, w = self.px(28), self.px(5)
+        bb = (x - r, y - r, x + r, y + r)
+        self.cv.create_arc(bb, start=-45, extent=270, style="arc", outline=CYAN_DEEP, width=w)
+        val = self.cv.create_arc(bb, start=225, extent=0, style="arc", outline=CYAN, width=w)
+        txt = self.cv.create_text(x, y - self.px(2), text="--", fill=TEXT, font=self.f_gauge)
+        self.cv.create_text(x, y + r - self.px(2), text=label, fill=TEXT_DIM, font=self.f_label)
+        return val, txt
+
+    def _set_gauge(self, g, pct):
+        val, txt = g
+        col = CYAN if pct < 70 else AMBER if pct < 90 else RED
+        self.cv.itemconfigure(val, extent=-270 * pct / 100, outline=col)
+        self.cv.itemconfigure(txt, text=f"{pct:.0f}%")
+
+    # ── module navigation ─────────────────────────────────────────────────────
+    def _draw_nav(self):
+        cv, px = self.cv, self.px
+        cv.delete("nav")
+        x0, y, x1, row_h = self.nav_geom
+        counts = {}
+        for c, *_ in self.commands:
+            counts[c] = counts.get(c, 0) + 1
+        items = [("ALL MODULES", None, CYAN, "◈", len(self.commands))] + \
+                [(n.upper(), n, a, g, counts.get(n, 0)) for n, a, g in self.categories]
+        for label, key, accent, glyph, count in items:
+            on = self.active_cat == key
+            tag = ("nav", f"nav:{key}")
+            h = row_h - px(5)
+            cv.create_polygon(chamfer(x0, y, x1, y + h, px(7)), tags=tag,
+                              fill=mix(PANEL, accent, 0.20) if on else PANEL,
+                              outline=accent if on else mix(PANEL, accent, 0.25))
+            cv.create_line(x0 + px(2), y + px(6), x0 + px(2), y + h - px(6), tags=tag,
+                           fill=accent, width=px(3) if on else px(1))
+            cv.create_text(x0 + px(16), y + h / 2, text=glyph, fill=accent,
+                           font=self.f_nav, anchor="w", tags=tag)
+            cv.create_text(x0 + px(40), y + h / 2, text=label, anchor="w", tags=tag,
+                           fill=WHITE if on else mix(TEXT_DIM, accent, 0.35), font=self.f_nav)
+            cv.create_text(x1 - px(12), y + h / 2, text=f"{count:02d}", anchor="e", tags=tag,
+                           fill=accent if on else mix(PANEL, accent, 0.6), font=self.f_label)
+            cv.tag_bind(f"nav:{key}", "<Button-1>", lambda e, k=key: self._set_category(k))
+            cv.tag_bind(f"nav:{key}", "<Enter>", lambda e: cv.configure(cursor="hand2"))
+            cv.tag_bind(f"nav:{key}", "<Leave>", lambda e: cv.configure(cursor=""))
+            y += row_h
+
+    def _draw_log(self):
+        cv, px = self.cv, self.px
+        cv.delete("log")
+        x0, y0, x1, y1 = self.log_box
+        if y1 - y0 < px(60):
+            return                                  # window too short — skip the log
+        cv.create_line(x0, y0, x1, y0, fill=LINE, tags="log")
+        cv.create_text(x0, y0 + px(16), text="ACTIVITY LOG", fill=CYAN_DIM,
+                       font=self.f_label, anchor="w", tags="log")
+        cv.create_text(x1, y0 + px(16), text="LIVE" if self.history else "IDLE",
+                       fill=AMBER if self.history else TEXT_FAINT, font=self.f_label,
+                       anchor="e", tags="log")
+        y = y0 + px(36)
+        line_h = px(24)
+        if not self.history:
+            cv.create_text(x0, y, text="Awaiting commands…  say “Jarvis” to begin.",
+                           fill=TEXT_FAINT, font=self.f_desc, anchor="nw", tags="log")
+            return
+        max_chars = max(10, int((x1 - x0 - px(90)) / max(1, self.f_desc.measure("m"))))
+        for i, (clock, heard, intent) in enumerate(reversed(self.history)):
+            if y + line_h > y1:
+                break
+            fade = 1 - i * 0.09
+            text = heard if len(heard) <= max_chars else heard[:max_chars - 1] + "…"
+            cv.create_text(x0, y, text=clock, fill=mix(PANEL, CYAN_DIM, fade),
+                           font=self.f_label, anchor="nw", tags="log")
+            cv.create_text(x0 + px(62), y, text=f"›  {text}", anchor="nw", tags="log",
+                           fill=mix(PANEL, CYAN_HI if i == 0 else TEXT, fade), font=self.f_desc)
+            if intent:
+                cv.create_text(x1, y, text=intent.upper(), anchor="ne", tags="log",
+                               fill=mix(PANEL, AMBER if intent != "ai" else TEXT_DIM, fade * 0.8),
+                               font=self.f_label)
+            y += line_h
+
+    def _set_category(self, key):
+        self.active_cat = None if (self.active_cat == key or key is None) else key
+        self._draw_nav()
+        self.render_list()
+        self.list.yview_moveto(0)
+        self._draw_scrollbar()
+
+    # ── command list ──────────────────────────────────────────────────────────
+    def _matches(self, cat, phrase, desc) -> bool:
+        if self.active_cat and cat != self.active_cat:
+            return False
+        if not self.query:
+            return True
+        hay = f"{phrase} {desc} {cat}".lower()
+        return all(tok in hay for tok in self.query.lower().split())
+
+    def render_list(self):
+        L, px = self.list, self.px
+        L.delete("all")
+        self.rows, self.hover_row = [], -1
+        W = self.list_w
+        two_col = W >= px(600)
+        phrase_w = int(W * 0.46) if two_col else W - px(24)
+        y, shown = px(6), 0
+
+        for name, accent, glyph in self.categories:
+            rows = [(p, d) for c, _, _, p, d, _ in self.commands
+                    if c == name and self._matches(c, p, d)]
+            if not rows:
+                continue
+            y += px(8)
+            L.create_text(px(2), y, text=glyph, fill=accent, font=self.f_cat, anchor="nw")
+            L.create_text(px(24), y, text=name.upper(), fill=accent, font=self.f_cat, anchor="nw")
+            tx = px(24) + self.f_cat.measure(name.upper()) + px(12)
+            ly = y + self.f_cat.metrics("linespace") / 2
+            L.create_line(tx, ly, W - px(44), ly, fill=mix(PANEL, accent, 0.35))
+            L.create_text(W - px(4), y, text=f"{len(rows):02d}", fill=mix(PANEL, accent, 0.7),
+                          font=self.f_label, anchor="ne")
+            y += self.f_cat.metrics("linespace") + px(8)
+
+            for phrase, desc in rows:
+                y0 = y
+                bg = L.create_polygon(0, 0, 0, 0, fill="", outline="")
+                L.create_line(px(8), y0 + px(6), px(8), y0 + px(22), fill=accent, width=px(2))
+                end_x = self._draw_phrase(px(20), y0 + px(5), phrase)
+                if two_col and end_x <= px(20) + phrase_w - px(8):
+                    did = L.create_text(px(20) + phrase_w, y0 + px(6), text=desc, fill=TEXT_DIM,
+                                        font=self.f_desc, anchor="nw",
+                                        width=W - phrase_w - px(36))
+                else:
+                    did = L.create_text(px(20), y0 + px(28), text=desc, fill=TEXT_DIM,
+                                        font=self.f_desc, anchor="nw", width=W - px(36))
+                bb = L.bbox(did)
+                y1 = max(bb[3] if bb else y0, y0 + px(22)) + px(7)
+                L.coords(bg, *chamfer(px(2), y0, W - px(2), y1, px(6)))
+                L.tag_lower(bg)
+                self.rows.append((y0, y1, bg, phrase, accent))
+                y = y1 + px(3)
+                shown += 1
+
+        if not shown:
+            L.create_text(W / 2, px(60), text="NO MATCHING COMMANDS", fill=AMBER, font=self.f_cat)
+            L.create_text(W / 2, px(86), text="Try another word, or press Esc to clear.",
+                          fill=TEXT_DIM, font=self.f_desc)
+            y = px(120)
+        L.configure(scrollregion=(0, 0, W, y + px(10)))
+        self.cv.itemconfigure(self.count_txt, text=f"{shown:02d} / {len(self.commands)} ENTRIES")
+        self._draw_scrollbar()
+
+    def _draw_phrase(self, x, y, phrase) -> int:
+        """Quoted phrase with [slots] highlighted amber. Returns end x."""
+        L = self.list
+        for part in re.split(r"(\[[^\]]+\])", f"“{phrase}”"):
+            if not part:
+                continue
+            L.create_text(x, y, text=part, fill=AMBER if part.startswith("[") else CYAN_HI,
+                          font=self.f_phrase, anchor="nw")
+            x += self.f_phrase.measure(part)
+        return x
+
+    def _row_at(self, y_widget) -> int:
+        y = self.list.canvasy(y_widget)
+        for i, (y0, y1, *_rest) in enumerate(self.rows):
+            if y0 <= y <= y1:
+                return i
+        return -1
+
+    def _on_list_motion(self, e):
+        i = self._row_at(e.y)
+        if i == self.hover_row:
+            return
+        self._clear_hover()
+        if i >= 0:
+            _, _, bg, _, accent = self.rows[i]
+            self.list.itemconfigure(bg, fill=HOVER, outline=mix(PANEL, accent, 0.6))
+            self.list.configure(cursor="hand2")
+        self.hover_row = i
+
+    def _clear_hover(self):
+        if 0 <= self.hover_row < len(self.rows):
+            self.list.itemconfigure(self.rows[self.hover_row][2], fill="", outline="")
+        self.hover_row = -1
+        self.list.configure(cursor="")
+
+    def _on_list_click(self, e):
+        i = self._row_at(e.y)
+        if i < 0:
+            return
+        _, _, bg, phrase, accent = self.rows[i]
+        self._copy(phrase)
+        self.list.itemconfigure(bg, fill=mix(PANEL, accent, 0.35))
+        self.root.after(220, lambda: self.list.itemconfigure(
+            bg, fill=HOVER if self.hover_row == i else "",
+            outline=mix(PANEL, accent, 0.6) if self.hover_row == i else ""))
+        self.show_toast(f"COPIED  ▸  “{phrase}”")
+        self.ping = max(self.ping, 0.5)
+
+    def _copy(self, text):
+        try:
+            import pyperclip           # survives this window closing; tk's clipboard doesn't
+            pyperclip.copy(text)
+        except Exception:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+
+    # ── scrolling ─────────────────────────────────────────────────────────────
+    def _scroll(self, units):
+        self.list.yview_scroll(units, "units")
+        self._draw_scrollbar()
+
+    def _draw_scrollbar(self):
+        sb = self.sbar
+        sb.delete("all")
+        top, bot = self.list.yview()
+        if bot - top >= 0.999:
+            return
+        h = sb.winfo_height() or int(self.list.cget("height"))
+        w = int(sb.cget("width"))
+        sb.create_rectangle(w // 2 - 1, 0, w // 2, h, fill=CYAN_DEEP, outline="")
+        y0, y1 = top * h, max(bot * h, top * h + self.px(24))
+        sb.create_rectangle(0, y0, w, y1, fill=CYAN_DIM, outline=CYAN)
+
+    def _sb_press(self, e):
+        top, bot = self.list.yview()
+        h = self.sbar.winfo_height() or 1
+        frac = e.y / h
+        self._drag_off = frac - top if top <= frac <= bot else (bot - top) / 2
+        self._sb_drag(e)
+
+    def _sb_drag(self, e):
+        if self._drag_off is None:
+            return
+        h = self.sbar.winfo_height() or 1
+        self.list.yview_moveto(max(0.0, e.y / h - self._drag_off))
+        self._draw_scrollbar()
+
+    # ── search ────────────────────────────────────────────────────────────────
+    def _on_search(self, e=None):
+        q = self.search.get().strip()
+        self._update_placeholder()
+        if q != self.query:
+            self.query = q
+            self.render_list()
+            self.list.yview_moveto(0)
+            self._draw_scrollbar()
+
+    def _update_placeholder(self):
+        if not hasattr(self, "ph_pos"):
+            return
+        if self.search.get():
+            self.ph_label.place_forget()
+        else:
+            x, y = self.ph_pos
+            self.ph_label.place(x=x, y=y, anchor="w")
+            self.ph_label.lift()
+
+    # ── keys ──────────────────────────────────────────────────────────────────
+    def _bind_keys(self):
+        r = self.root
+        r.bind("<Control-f>", lambda e: self._focus_search())
+        r.bind("<F11>", self.toggle_fullscreen)
+        r.bind("<Escape>", self._on_escape)
+        r.bind("<Key>", self._on_any_key)
+        L = self.list
+        L.bind("<Motion>", self._on_list_motion)
+        L.bind("<Leave>", lambda e: self._clear_hover())
+        L.bind("<Button-1>", self._on_list_click)
+        wheel = lambda e: self._scroll(-15 * int(e.delta / 120))   # noqa: E731
+        for w in (L, self.sbar, self.cv):
+            w.bind("<MouseWheel>", wheel)
+        self.sbar.bind("<Button-1>", self._sb_press)
+        self.sbar.bind("<B1-Motion>", self._sb_drag)
+        self.sbar.bind("<ButtonRelease-1>", lambda e: setattr(self, "_drag_off", None))
+        self.sbar.bind("<Configure>", lambda e: self._draw_scrollbar())
+
+    def _focus_search(self):
+        self.search.focus_set()
+        self.search.select_range(0, "end")
+        return "break"
+
+    def _on_escape(self, e=None):
+        if self.search.get():
+            self.search.delete(0, "end")
+            self._on_search()
+        elif self.active_cat:
+            self._set_category(None)
+        else:
+            self.close()
+
+    def _on_any_key(self, e):
+        if self.root.focus_get() is self.search:
+            return
+        k = e.keysym
+        nav = {"Up": -10, "Down": 10, "Prior": -80, "Next": 80}
+        if k in nav:
+            self._scroll(nav[k])
+        elif k == "Home":
+            self.list.yview_moveto(0)
+            self._draw_scrollbar()
+        elif k == "End":
+            self.list.yview_moveto(1)
+            self._draw_scrollbar()
+        elif k == "slash":
+            self._focus_search()
+        elif e.char and e.char.isprintable() and not (e.state & 0x4):
+            # Start typing anywhere → goes to search.
+            self.search.focus_set()
+            self.search.insert("end", e.char)
+            self._on_search()
+
+    # ── toast ─────────────────────────────────────────────────────────────────
+    def show_toast(self, text):
+        cv, px = self.cv, self.px
+        cv.delete("toast")
+        x0, y0, x1, y1 = self.center_box
+        tw = self.f_label.measure(text) + px(40)
+        cx, cy = (x0 + x1) / 2, y0 + px(96)
+        cv.create_polygon(chamfer(cx - tw / 2, cy - px(15), cx + tw / 2, cy + px(15), px(8)),
+                          fill=mix(BG, CYAN, 0.18), outline=CYAN, tags="toast")
+        cv.create_text(cx, cy, text=text, fill=WHITE, font=self.f_label, tags="toast")
+        if self._toast_job:
+            self.root.after_cancel(self._toast_job)
+        self._toast_job = self.root.after(1600, lambda: cv.delete("toast"))
+
+    # ── JARVIS link ───────────────────────────────────────────────────────────
+    def _poll_status(self):
+        try:
+            mt = os.path.getmtime(STATUS_FILE)
+            if mt != self._status_mtime:
+                self._status_mtime = mt
+                with open(STATUS_FILE, encoding="utf-8") as f:
+                    new = json.load(f)
+                heard = (new.get("heard") or "").strip()
+                if heard and heard != self.status.get("heard"):
+                    self.ping = 1.0
+                    stamp = time.strftime("%H:%M:%S", time.localtime(float(new.get("ts") or time.time())))
+                    self.history.append((stamp, heard, new.get("intent") or ""))
+                    if hasattr(self, "log_box"):
+                        self._draw_log()
+                self.status.update(new)
+                self._apply_status()
+        except (OSError, ValueError):
+            pass
+        self.root.after(STATUS_POLL_MS, self._poll_status)
+
+    def _speaking(self) -> bool:
+        s = self.status
+        return bool(s.get("speaking")) and time.time() - float(s.get("ts") or 0) < STALE_SPEAKING_S
+
+    def _listening(self) -> bool:
+        s = self.status
+        return (bool(s.get("listening")) and not self._speaking()
+                and time.time() - float(s.get("ts") or 0) < STALE_LISTENING_S)
+
+    def _apply_status(self):
+        if not hasattr(self, "st_state"):
+            return
+        s, cv = self.status, self.cv
+        speaking = self._speaking()
+        if speaking:
+            cv.itemconfigure(self.st_state, text="●  SPEAKING", fill=AMBER)
+        elif self._listening():
+            cv.itemconfigure(self.st_state, text="●  LISTENING", fill=GREEN)
+        else:
+            cv.itemconfigure(self.st_state, text="●  STANDING BY", fill=CYAN)
+        heard = (s.get("heard") or "").strip()
+        cv.itemconfigure(self.st_heard, text=f"“{heard}”" if heard else "—")
+        reply = (s.get("reply") or "").strip()
+        if len(reply) > 140:
+            reply = reply[:137].rstrip() + "…"
+        cv.itemconfigure(self.st_reply, text=reply or "—")
+
+    def _poll_signal(self):
+        try:
+            if os.path.exists(SIGNAL_FILE):
+                with open(SIGNAL_FILE, encoding="utf-8") as f:
+                    cmd = f.read().strip()
+                os.remove(SIGNAL_FILE)
+                if cmd == "close":
+                    self.close()
+                    return
+                if cmd == "focus":
+                    self.bring_to_front()
+        except OSError:
+            pass
+        self.root.after(SIGNAL_POLL_MS, self._poll_signal)
+
+    def bring_to_front(self, flare: bool = True):
+        r = self.root
+        r.deiconify()
+        if FULLSCREEN and flare:
+            self.place_window(fullscreen=True)
+        r.lift()
+        r.attributes("-topmost", True)
+        r.after(400, lambda: r.attributes("-topmost", False))
+        r.focus_force()
+        if flare:                                      # re-summoned while open
+            self.boot_start = time.perf_counter() - 0.5
+            self.ping = 1.0
+
+    # ── periodic ──────────────────────────────────────────────────────────────
+    def _tick_stats(self, reschedule=True):
+        if hasattr(self, "clock"):
+            now = time.localtime()
+            self.cv.itemconfigure(self.clock, text=time.strftime("%H:%M:%S", now))
+            self.cv.itemconfigure(self.date, text=time.strftime("%a %d %b", now).upper())
+            if self.psutil:
+                self._set_gauge(self.g_cpu, self.psutil.cpu_percent(interval=None))
+                self._set_gauge(self.g_ram, self.psutil.virtual_memory().percent)
+            self._apply_status()       # lets a stale "speaking" flag fall back to standby
+        if reschedule:
+            self.root.after(1000, self._tick_stats)
+
+    def _frame(self):
+        now = time.perf_counter()
+        dt, self._last = min(now - self._last, 0.1), now
+        if self.root.state() == "iconic":
+            self.root.after(250, self._frame)
+            return
+        target = 1.0 if self._speaking() else 0.0
+        rate = 4.0 if target > self.energy else 1.6          # snap up, ease down
+        self.energy += (target - self.energy) * min(1.0, dt * rate)
+        self.ping = max(0.0, self.ping - dt * 1.4)
+        energy = min(1.0, self.energy + self.ping * 0.6)
+        ltarget = 1.0 if self._listening() else 0.0
+        self.listen += (ltarget - self.listen) * min(1.0, dt * (5.0 if ltarget else 2.5))
+        if self.globe:
+            try:
+                t0 = time.perf_counter()
+                self.globe.animate(now - self.t0, dt, energy, (now - self.boot_start) / 1.2,
+                                   self.listen)
+                self.frame_ms = (time.perf_counter() - t0) * 1000
+            except tk.TclError:
+                pass   # mid-relayout
+        spent = int((time.perf_counter() - now) * 1000)
+        self.root.after(max(5, FRAME_MS - spent), self._frame)
+
+    def close(self):
+        _remove_own_pid_file()
+        self.root.destroy()
+
+
+def main():
+    if _other_instance_running():
+        _write_atomic(SIGNAL_FILE, "focus")      # bring the open one forward instead
+        return
+    _enable_dpi_awareness()
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Jarvis.CommandCenter")
+    except Exception:
+        pass
+    _write_atomic(PID_FILE, str(os.getpid()))
+    try:
+        if os.path.exists(SIGNAL_FILE):
+            os.remove(SIGNAL_FILE)                # stale signal from a previous run
+    except OSError:
+        pass
+
+    root = tk.Tk()
+    _style_titlebar(root)
+    app = CommandCenter(root)
+    root.after(50, lambda: app.bring_to_front(flare=False))
+    try:
+        root.mainloop()
+    finally:
+        _remove_own_pid_file()
+
+
+if __name__ == "__main__":
+    main()

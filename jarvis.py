@@ -32,7 +32,7 @@ except ImportError as e:
     sys.exit(1)
 
 # ── Module imports (logging + config run at import time) ──────────────────────
-from logging_config import log
+from logging_config import log, begin_session
 from tts import speak
 from handlers.ai_handler import _check_ollama_startup
 from tray import build_tray
@@ -44,6 +44,16 @@ if __name__ == "__main__":
     log.info("═" * 50)
     log.info("JARVIS — LINKS Mark II starting up")
     log.info("═" * 50)
+    _prev = begin_session()
+    if _prev == "unclean":
+        log.warning("Previous session ended unexpectedly (crash or killed) — "
+                    "say 'run diagnostics' for a full report.")
+
+        def _announce_recovery():
+            time.sleep(12)          # after "Online."
+            speak("Heads up. I didn't shut down cleanly last time. "
+                  "Say run diagnostics if anything seems off.")
+        threading.Thread(target=_announce_recovery, daemon=True, name="recovery-notice").start()
     threading.Thread(target=_check_ollama_startup, daemon=True, name="ollama-check").start()
     presence.start()
 

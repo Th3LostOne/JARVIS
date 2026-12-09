@@ -15,6 +15,9 @@ Run with: `py -3.10 jarvis.py`
 - **Media:** `pygame`, `pyaudiowpatch` (WASAPI loopback), `demucs` (vocal removal), Shazamio
 - **Spotify:** `spotipy` (OAuth2 PKCE)
 - **Discord:** `pypresence` (Rich Presence / voice channel join)
+- **System control:** `pycaw` (volume), `screen-brightness-control` (DDC/CI brightness), `pyperclip`; `nircmd` is only a fallback
+- **Free web APIs (no key):** Open-Meteo, Frankfurter, CoinGecko, Yahoo Finance (unofficial), Jolpica F1, MyMemory, ipinfo.io
+- **Optional keyed API:** Wolfram|Alpha (`WOLFRAM_APP_ID`) — factual questions before Ollama
 - **Deps note:** `numpy<2.0` required — PyTorch 2.2.2 crashes on numpy 2.x
 
 ---
@@ -36,6 +39,8 @@ Jarvis/
 ├── state.py               # Shared mutable globals (convo, speaking flags, shutdown_flag)
 ├── tts.py                 # speak(), _stop_tts(), TTS worker thread, quip lists, cache
 ├── intent_parser.py       # parse_intent(text) → (intent, *args) — pure function
+├── hud_bridge.py          # JARVIS ↔ Command Center IPC: open/close HUD, publish live status
+├── command_catalog.py     # Voice-command list shown in the HUD (data + selftest vs parser)
 ├── presence.py             # Auto party mode: polls Windows mic-usage registry to detect
 │                            # live Discord calls, toggles state.party_mode on edge changes
 │
@@ -44,16 +49,23 @@ Jarvis/
 │   ├── __init__.py        # process_command() dispatcher — sole public API of package
 │   ├── ai_handler.py      # ask_ai(), _ensure_ollama(), Ollama HTTP client
 │   ├── apps.py            # open/close apps, sequences, web search, folders
-│   ├── media.py           # Spotify, volume, Shazam, Demucs OST, Discord voice
-│   ├── system.py          # shutdown/restart/sleep, screenshot, weather, brightness, etc.
+│   ├── media.py           # Spotify, volume (pycaw), Shazam, Demucs OST, Discord voice
+│   ├── system.py          # shutdown/restart/sleep, screenshot, brightness, theme, etc.
+│   ├── hud.py             # "show commands" / "close commands" → hud_bridge
+│   ├── diagnostics.py     # "run diagnostics" / "repair jarvis": ~40 checks, report, safe fixes
+│   ├── info.py            # live info via free APIs: weather, currency, crypto, stocks,
+│   │                      #   F1 data, translate, morning briefing
 │   ├── timers.py          # timer, stopwatch, reminder (IPC to timer_app.py via JSON)
 │   ├── notes.py           # note/read/clear notes (plain text file)
 │   └── misc.py            # math, unit convert, define, Wikipedia, news, jokes, random
 │
 # ── Companion App ────────────────────────────────────────────────────────────
 ├── timer_app.py           # Standalone tkinter timer UI (~903 lines); IPC via JSON queues
+├── hud_app.py             # Command Center: full-screen HUD (neural globe + command list);
+│                          #   standalone tkinter, opened by "show commands" / tray left-click
 │
 # ── Setup & Docs ─────────────────────────────────────────────────────────────
+├── diagnose.py            # Standalone diagnostics when JARVIS won't start (DIAGNOSE_JARVIS.bat)
 ├── installer.py           # One-click pip installer script
 ├── START_JARVIS.bat        # Launcher: runs py -3.10 jarvis.py via pythonw
 ├── setup.bat              # First-time setup helper
@@ -67,6 +79,9 @@ Jarvis/
 ├── .spotify_token_cache   # Spotify OAuth token (JSON)
 ├── .discord_token_cache   # Discord OAuth token (JSON)
 ├── jarvis.log             # Rolling log (cleared hourly by HourlyClearHandler)
+├── crash_reports/         # crash_*.txt — every CRITICAL-with-traceback (incl. thread crashes)
+├── diagnostics/           # diag_*.txt reports (last 20)
+├── .session_active        # present while running; left behind = last exit was a crash
 └── discord_utils.log      # Discord-specific log
 ```
 
@@ -89,7 +104,9 @@ Read these first when starting a new task:
 logging_config  ← (nothing)
 config          ← logging_config
 state           ← config, logging_config
-tts             ← config, state, logging_config
+hud_bridge      ← config, logging_config
+tts             ← config, state, logging_config, hud_bridge
+command_catalog ← (nothing; selftest() lazily imports intent_parser)
 intent_parser   ← config
 presence        ← state, logging_config
 handlers/*      ← config, state, tts, logging_config  (never import each other)
@@ -110,8 +127,13 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **App paths** are resolved at `config.py` import time via `APP_MAP`. To add a new app: add to `APP_NAMES`, add candidate paths to `APP_EXTRA_CANDIDATES`.
 - **IPC with timer_app.py** uses JSON queue files under `BASE_DIR` — paths defined in `config.py` as `_TIMER_CMD_FILE` / `_TIMER_RESP_FILE`.
 - **TTS caching**: `tts.py` caches edge-tts output by MD5 of the text string in `.tts_cache/`. Quips are pre-cached at startup.
-- **Secrets** go in `local_secrets.py` (gitignored), read via `config._secret()`. Never hardcode keys in `config.py` — it's committed.
+- **Secrets** go in `local_secrets.py` (gitignored), read via `config._secret()`. Never hardcode keys in `config.py` — it's committed. Keys for optional features use `_secret(name, optional=True)` so a missing key doesn't log a warning.
+- **Jolpica (F1) returns 403** for fake browser User-Agents — send a plain one (`JARVIS/2.0`), not `INFO_UA`.
 - **Intent matching is whole-word**: use `_has_any()` / `_verb_then_app()` in `intent_parser.py`, never bare `"x" in t` for short words (substring matching made "shut down discord" power off the PC). Power intents (`shutdown`/`restart`/`sleep`) must `fullmatch`.
+- **Command Center catalog**: when adding/renaming a voice command, update `command_catalog.py` too and run `py -3.10 -c "import command_catalog as c; raise SystemExit(c.selftest())"` — it checks every listed phrase routes to its declared intent.
+- **HUD full screen** is native (strip WS_CAPTION, SetWindowPos to the monitor rect). Tk 8.6's `-fullscreen` always fills the *primary* monitor. Target monitor = EDID code in `hud_app.TARGET_MONITOR_IDS` (HP = `HPN`/`HWP`).
+- **Crash handling** lives in `logging_config.py`: `threading.excepthook` + `sys.excepthook` log CRITICAL with traceback → `_CrashReportHandler` writes `crash_reports/`. `recent_problems()` is an in-memory WARNING+ buffer (diagnostics reads that, never `jarvis.log`). Deliberate exits must call `end_session()` first, or the next start reports a crash.
+- **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`).
 - **No `eval()`**: `handlers/misc.py` uses a hand-rolled AST evaluator for math; includes DoS guard on exponent size.
 
 ---

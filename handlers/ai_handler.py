@@ -1,22 +1,66 @@
 """Ollama AI backend."""
+import datetime
 import json
 import logging
 import os
+import re
 import subprocess
 import time
 
 import requests
 
 from logging_config import _NO_WINDOW
-from config import OLLAMA_URL, OLLAMA_CHAT_URL, OLLAMA_MODEL, OLLAMA_HOST, OLLAMA_KEEP_ALIVE
+from config import (
+    OLLAMA_URL, OLLAMA_CHAT_URL, OLLAMA_MODEL, OLLAMA_HOST, OLLAMA_KEEP_ALIVE,
+    WOLFRAM_APP_ID, TEMP_UNIT,
+)
 from tts import speak, _ai_cancelled
 
 log = logging.getLogger("JARVIS")
 
-_SYSTEM_PROMPT = (
-    "You are a helpful voice assistant. Reply in 1-2 sentences maximum. "
+_SYSTEM_PROMPT_BASE = (
+    "You are JARVIS, a helpful voice assistant. Reply in 1-2 sentences maximum. "
     "No markdown, no bullet points, no lists. Voice interface — be brief and direct."
 )
+
+
+def _system_prompt() -> str:
+    # The model has no clock — without this it guesses the date from its training cutoff.
+    now = datetime.datetime.now()
+    return (f"{_SYSTEM_PROMPT_BASE} Current date and time: "
+            f"{now.strftime('%A, %B')} {now.day}, {now.year}, {now.strftime('%I:%M %p')}.")
+
+
+# ── Wolfram|Alpha (optional, free key) ────────────────────────────────────────
+# Only for self-contained factual questions; anything with a pronoun may lean on
+# conversation context that Wolfram can't see, so Ollama keeps those.
+_FACTUAL_RE = re.compile(
+    r"^(?:what(?:'s|\s+is|\s+are|\s+was)|when|where|which|who\s+(?:is|was|invented|wrote|discovered)"
+    r"|how\s+(?:many|much|far|old|tall|long|big|fast|hot|cold|high|deep|heavy|large))\b"
+)
+_CONTEXT_WORDS_RE = re.compile(r"\b(?:he|she|it|they|him|her|them|that|this|those|these|you|your|i|my|me)\b")
+
+
+def ask_wolfram(question: str) -> str | None:
+    if not WOLFRAM_APP_ID:
+        return None
+    q = question.strip().lower()
+    if not _FACTUAL_RE.match(q) or _CONTEXT_WORDS_RE.search(q):
+        return None
+    try:
+        r = requests.get(
+            "https://api.wolframalpha.com/v1/spoken",
+            params={"appid": WOLFRAM_APP_ID, "i": question,
+                    "units": "imperial" if TEMP_UNIT == "fahrenheit" else "metric"},
+            timeout=6,
+        )
+        if r.status_code == 200 and r.text.strip():
+            log.info("Answered via Wolfram|Alpha.")
+            return r.text.strip()
+        log.info(f"Wolfram had no answer (HTTP {r.status_code}) — using Ollama.")
+    except Exception as e:
+        log.warning(f"Wolfram error: {e}")
+    return None
 
 
 def _ollama_is_running() -> bool:
@@ -95,7 +139,7 @@ def _ask_ollama(prompt: str, history: list | None = None) -> str | None:
     _ensure_ollama_model()
     try:
         if history:
-            messages = [{"role": "system", "content": _SYSTEM_PROMPT}]
+            messages = [{"role": "system", "content": _system_prompt()}]
             messages.extend(history)
             messages.append({"role": "user", "content": prompt})
             data = {"model": OLLAMA_MODEL, "messages": messages, "stream": True,
@@ -124,7 +168,7 @@ def _ask_ollama(prompt: str, history: list | None = None) -> str | None:
                 log.warning("Ollama chat returned an empty response.")
         else:
             data = {"model": OLLAMA_MODEL, "prompt": prompt, "stream": True,
-                    "system": _SYSTEM_PROMPT, "keep_alive": OLLAMA_KEEP_ALIVE}
+                    "system": _system_prompt(), "keep_alive": OLLAMA_KEEP_ALIVE}
             with requests.post(OLLAMA_URL, json=data, timeout=180, stream=True) as r:
                 if r.status_code != 200:
                     log.error(f"Ollama HTTP {r.status_code}: {r.text[:200]}")

@@ -1,0 +1,165 @@
+"""Voice-command catalog shown in the Command Center (hud_app.py).
+
+Pure data — no project imports, so the standalone HUD process can load it.
+Each entry is (phrase, description, expected_intent):
+  • [brackets] mark a slot you fill in, e.g. "open [app]".
+  • expected_intent is what intent_parser.parse_intent() must return for the
+    phrase (with slots filled from SLOT_EXAMPLES). None = handled by the voice
+    listener itself, not the parser. tests: .claude/skills/run-jarvis or
+    `py -3.10 -c "import command_catalog as c; c.selftest()"`.
+"""
+
+# Accent per category: (accent colour, short glyph shown on the chip)
+CATEGORIES = [
+    ("Essentials", "#00d4ff", "◆", [
+        ("jarvis",                        "Wake me — then say a command", None),
+        ("jarvis, [command]",             "Wake word + command in one breath", None),
+        ("show commands",                 "Open this Command Center", "hud"),
+        ("close commands",                "Close this Command Center", "hud"),
+        ("good morning",                  "Briefing: date, weather, F1, notes, headlines", "briefing"),
+        ("what time is it",               "Current time", "time"),
+        ("what's the date",               "Today's date", "date"),
+        ("repeat that",                   "Say the last reply again", "repeat_last"),
+        ("stop",                          "Stop talking / cancel", "abort"),
+        ("thank you",                     "End the follow-up conversation", None),
+        ("[any question]",                "Anything else goes to the AI (Ollama)", "ai"),
+    ]),
+    ("Apps & Modes", "#7c5cff", "▣", [
+        ("open [app]",                    "Launch an app — spotify, discord, steam, iracing…", "open_app"),
+        ("close [app]",                   "Close an app", "close_app"),
+        ("work mode",                     "Discord + Brave + Spotify", "sequence"),
+        ("gaming mode",                   "Discord + Spotify + Steam", "sequence"),
+        ("research mode",                 "Wikipedia + Scholar + Google", "sequence"),
+        ("movie mode",                    "Open the movie sites", "sequence"),
+        ("anime mode",                    "Anime site + Discord", "sequence"),
+        ("open downloads",                "Open a folder — desktop, documents, pictures…", "open_folder"),
+        ("open terminal in jarvis",       "Terminal / git bash in a folder", "open_terminal"),
+    ]),
+    ("Web & Search", "#3d9bff", "⌕", [
+        ("search for [query]",            "Google search", "web_search"),
+        ("search youtube for [query]",    "Also github, reddit, amazon, twitch, steam, maps…", "web_search"),
+        ("find [query] on steam",         "Search a site directly", "web_search"),
+        ("open youtube",                  "Open a saved site", "open_site"),
+        ("go to github.com",              "Open any web address", "open_site"),
+        ("who is [person]",               "Wikipedia summary", "wikipedia"),
+        ("define [word]",                 "Dictionary definition", "define"),
+    ]),
+    ("Music & Audio", "#1ed760", "♫", [
+        ("play music",                    "Play / pause Spotify", "media"),
+        ("next song",                     "Skip track", "media"),
+        ("previous song",                 "Previous track", "media"),
+        ("what's playing",                "Name the current song", "now_playing"),
+        ("volume up",                     "Louder (10% steps) — also 'volume down'", "volume"),
+        ("volume 30",                     "Set exact volume", "volume"),
+        ("mute",                          "Mute / unmute toggle", "volume"),
+        ("what song is this",             "Shazam whatever is playing", "identify_music"),
+        ("what's the ost",                "Strip voices, identify background music", "anime_ost"),
+        ("add this to my [playlist] playlist", "Save the identified song — hype, racing, japan", "add_to_playlist"),
+        ("switch audio",                  "Cycle output device (SoundSwitch)", "audio_switch"),
+        ("join [channel] on discord",     "Join a Discord voice channel", "discord_join"),
+    ]),
+    ("Live Info", "#ffb020", "☀", [
+        ("what's the weather",            "Now, feels-like, high/low, rain chance", "weather"),
+        ("weather tomorrow",              "Tomorrow's forecast — or 'this week'", "weather"),
+        ("weather in [city]",             "Any city in the world", "weather"),
+        ("convert 50 us dollars to euros", "Live exchange rates", "currency"),
+        ("price of bitcoin",              "Crypto price + 24h change", "crypto"),
+        ("how's [company] stock doing",   "Stock price + today's move", "stock"),
+        ("how's the stock market doing",  "S&P 500 — also dow, nasdaq, tsx", "stock"),
+        ("translate [phrase] to spanish", "Translate + copy to clipboard", "translate"),
+        ("world news",                    "Headlines summarised", "world_news"),
+        ("what time is it in [city]",     "World clock", "time_in"),
+    ]),
+    ("Formula 1", "#ff2d4a", "⚑", [
+        ("when's the next race",          "Next Grand Prix + local start time", "f1_next"),
+        ("who won the last race",         "Winner and podium", "f1_results"),
+        ("f1 standings",                  "Drivers' championship top 3", "f1_standings"),
+        ("constructor standings",         "Constructors' championship top 3", "f1_standings"),
+        ("f1 news",                       "Latest paddock headlines", "f1_news"),
+    ]),
+    ("Timers & Notes", "#00e0b0", "◷", [
+        ("set a timer for 10 minutes",    "Countdown in the timer app", "timer"),
+        ("remind me in 20 minutes to [task]", "Reminder with a message", "reminder"),
+        ("list timers",                   "What's running", "list_timers"),
+        ("cancel timer",                  "Stop the timer", "cancel_timer"),
+        ("start stopwatch",               "Also stop / check / reset stopwatch", "stopwatch"),
+        ("open timer",                    "Show the timer window", "open_timer_app"),
+        ("take a note [text]",            "Save a note", "note"),
+        ("read my notes",                 "Read notes back", "read_notes"),
+        ("clear my notes",                "Delete all notes", "clear_notes"),
+    ]),
+    ("Tools & Fun", "#c77dff", "✦", [
+        ("what is 12 times 7",            "Calculator", "calculate"),
+        ("convert 10 miles to km",        "Units — length, mass, volume, speed, temp", "unit_convert"),
+        ("what's in my clipboard",        "Read the clipboard aloud", "clipboard_read"),
+        ("tell me a joke",                "Joke", "joke"),
+        ("flip a coin",                   "Heads or tails — also 'roll a dice'", "random"),
+        ("random number between 1 and 50", "Random number", "random"),
+    ]),
+    ("System", "#8fa3bf", "⚙", [
+        ("system status",                 "CPU and RAM usage", "system_status"),
+        ("screenshot",                    "Save to Desktop — 'screenshot named [name]'", "screenshot"),
+        ("set brightness to 40",          "All monitors — also 'brightness up/down'", "brightness"),
+        ("dark mode",                     "Windows dark theme — 'light theme' to undo", "theme"),
+        ("night mode",                    "Night light on — 'turn off night mode'", "night_light"),
+        ("minimize window",               "Also maximize / close window", "window"),
+        ("close this tab",                "Also 'close other tabs', 'pop this tab'", "tab_close_current"),
+        ("open sound settings",           "Also display, bluetooth, wifi, power…", "open_settings"),
+        ("what's my ip",                  "Local IP — 'public ip' for external", "ip_address"),
+        ("check my internet",             "Connection + latency", "internet_check"),
+        ("party mode on",                 "Only respond to the wake word", "party_mode"),
+        ("lock screen",                   "Lock the PC", "lock"),
+        ("empty recycle bin",             "Asks to confirm first", "recycle_bin"),
+        ("restart jarvis",                "Reload JARVIS", "restart_jarvis"),
+    ]),
+    ("Diagnostics", "#3dffb0", "✚", [
+        ("run diagnostics",               "Full system debug — ~40 checks, spoken summary + report", "diagnostics"),
+        ("repair jarvis",                 "Diagnose and auto-fix safe problems", "diagnostics"),
+        ("something's wrong",             "Same as run diagnostics", "diagnostics"),
+        ("health check",                  "Same as run diagnostics", "diagnostics"),
+        ("DIAGNOSE_JARVIS.bat",           "Double-click if JARVIS won't start at all", None),
+    ]),
+    ("Power", "#ff5a5a", "⏻", [
+        ("shutdown",                      "10-second countdown — say 'abort' to cancel", "shutdown"),
+        ("restart",                       "Reboot with countdown", "restart"),
+        ("sleep",                         "Sleep with 5-second countdown", "sleep"),
+        ("abort",                         "Cancel a pending power action", "abort"),
+    ]),
+]
+
+# Values used to fill [slots] when self-testing the catalog against the parser.
+SLOT_EXAMPLES = {
+    "[app]": "spotify", "[query]": "lofi beats", "[person]": "lewis hamilton",
+    "[word]": "serendipity", "[playlist]": "hype", "[channel]": "gaming",
+    "[city]": "tokyo", "[company]": "nvidia", "[phrase]": "good morning",
+    "[task]": "stretch", "[text]": "buy milk", "[any question]": "why is the sky blue",
+    "[command]": "open spotify",
+}
+
+
+def iter_commands():
+    """Yield (category, accent, glyph, phrase, description, intent)."""
+    for cat, accent, glyph, rows in CATEGORIES:
+        for phrase, desc, intent in rows:
+            yield cat, accent, glyph, phrase, desc, intent
+
+
+def fill_slots(phrase: str) -> str:
+    for slot, val in SLOT_EXAMPLES.items():
+        phrase = phrase.replace(slot, val)
+    return phrase
+
+
+def selftest() -> int:
+    """Check every catalog phrase routes to its expected intent. Returns failures."""
+    from intent_parser import parse_intent
+    bad = 0
+    for cat, _, _, phrase, _, want in iter_commands():
+        if want is None:
+            continue
+        got = parse_intent(fill_slots(phrase))[0]
+        if got != want:
+            bad += 1
+            print(f"FAIL [{cat}] {phrase!r}: expected {want}, got {got}")
+    print(f"catalog selftest: {sum(1 for c in iter_commands() if c[5])} checked, {bad} failed")
+    return bad

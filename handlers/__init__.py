@@ -19,10 +19,10 @@ from handlers.media import (
 )
 from handlers.system import (
     handle_shutdown, handle_restart_jarvis, handle_restart, handle_sleep, handle_lock,
-    handle_screenshot, handle_weather, handle_system_status, handle_battery,
+    handle_screenshot, handle_system_status, handle_battery,
     handle_brightness, handle_theme, handle_open_settings, handle_recycle_bin,
     handle_window, handle_ip_address, handle_internet_check, handle_audio_switch,
-    handle_party_mode, handle_abort,
+    handle_party_mode, handle_abort, handle_night_light,
 )
 from handlers.timers import (
     handle_timer, handle_cancel_timer, handle_reminder,
@@ -34,7 +34,15 @@ from handlers.misc import (
     handle_time_in, handle_unit_convert, handle_define, handle_wikipedia,
     handle_random, handle_clipboard_read, handle_calculate,
 )
-from handlers.ai_handler import ask_ai
+from handlers.info import (
+    handle_weather, handle_weather_web, handle_currency, handle_crypto, handle_stock,
+    handle_f1_next, handle_f1_results, handle_f1_standings, handle_translate,
+    handle_briefing,
+)
+from handlers.ai_handler import ask_ai, ask_wolfram
+from handlers.hud import handle_hud
+from handlers.diagnostics import handle_diagnostics
+import hud_bridge
 
 log = logging.getLogger("JARVIS")
 
@@ -44,6 +52,7 @@ def process_command(text: str) -> None:
     log.info(f"\U0001f4e5 {text}")
     intent, *args = parse_intent(text)
     log.info(f"\U0001f3af {intent} | {args}")
+    hud_bridge.publish(heard=text, intent=intent)
     try:
         _dispatch(text, intent, args)
     except Exception as e:
@@ -60,7 +69,7 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "sequence":        handle_sequence(args[0])
     elif intent == "multi_sequence":  handle_multi_sequence(args[0])
     elif intent == "open_site":       handle_open_site(args[0], args[1])
-    elif intent == "web_search":      handle_web_search(args[0])
+    elif intent == "web_search":      handle_web_search(args[0], args[1] if len(args) > 1 else None)
     elif intent == "open_folder":     handle_open_folder(args[0])
     elif intent == "open_terminal":   handle_open_terminal(args[0], args[1])
 
@@ -81,11 +90,13 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "lock":            handle_lock()
     elif intent == "screenshot":      handle_screenshot(args[0] if args else None,
                                                          args[1] if len(args) > 1 else None)
-    elif intent == "weather":         handle_weather()
+    elif intent == "weather":         handle_weather(args[0], args[1])
+    elif intent == "weather_web":     handle_weather_web()
     elif intent == "system_status":   handle_system_status()
     elif intent == "battery":         handle_battery()
-    elif intent == "brightness":      handle_brightness(args[0])
+    elif intent == "brightness":      handle_brightness(args[0], args[1] if len(args) > 1 else None)
     elif intent == "theme":           handle_theme(args[0])
+    elif intent == "night_light":     handle_night_light(args[0])
     elif intent == "party_mode":      handle_party_mode(args[0])
     elif intent == "open_settings":   handle_open_settings(args[0], args[1])
     elif intent == "recycle_bin":     handle_recycle_bin()
@@ -125,6 +136,17 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "clipboard_read":  handle_clipboard_read()
     elif intent == "calculate":       handle_calculate(args[0])
 
+    elif intent == "currency":        handle_currency(args[0], args[1], args[2])
+    elif intent == "crypto":          handle_crypto(args[0], args[1])
+    elif intent == "stock":           handle_stock(args[0], args[1])
+    elif intent == "f1_next":         handle_f1_next()
+    elif intent == "f1_results":      handle_f1_results()
+    elif intent == "f1_standings":    handle_f1_standings(args[0])
+    elif intent == "translate":       handle_translate(args[0], args[1])
+    elif intent == "briefing":        handle_briefing()
+    elif intent == "hud":             handle_hud(args[0])
+    elif intent == "diagnostics":     handle_diagnostics(args[0])
+
     elif intent == "ai":
         state.ai_processing = True
         try:
@@ -136,7 +158,7 @@ def _dispatch(text: str, intent: str, args: list) -> None:
                 log.info("AI query cancelled — interrupted before Ollama was contacted.")
                 return
             history = state.convo_get_history() or None
-            reply   = ask_ai(args[0], history=history)
+            reply   = ask_wolfram(args[0]) or ask_ai(args[0], history=history)
             if not _ai_cancelled.is_set() and reply:
                 speak(reply)
         finally:

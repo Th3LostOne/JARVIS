@@ -12,6 +12,17 @@ logs/
 .timer_state.json
 .timer_pid
 
+# Diagnostics & crash reports (runtime)
+diagnostics/
+crash_reports/
+.session_active
+
+# Command Center IPC (runtime)
+.hud_pid
+.hud_signal
+.hud_status.json
+*.tmp
+
 # TTS audio cache
 .tts_cache/
 
@@ -32,3 +43,6 @@ env/
 # OS
 Thumbs.db
 desktop.ini
+
+# Claude Code local settings (machine-specific permissions)
+.claude/settings.local.json

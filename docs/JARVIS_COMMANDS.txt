@@ -7,6 +7,48 @@
   No response after wake word → dismissed automatically
 
 ════════════════════════════════════════════════════════════════════
+  DIAGNOSTICS  —  crash or something acting weird?
+════════════════════════════════════════════════════════════════════
+
+  "run diagnostics"             Full system debug (~40 checks, ~20 s):
+  "full system debug"           packages, mic, speakers (muted?), voice
+  "something's wrong"           engine, Ollama + a live AI test, internet,
+  "health check"                every web API, Spotify/Discord, apps,
+                                JARVIS threads & stuck states, disk/RAM,
+                                crash history, and a test of every
+                                voice command. Speaks a summary and
+                                opens the full report.
+  "repair jarvis"               Same, then auto-fixes what's safe:
+  "fix yourself"                unmute, start Ollama, re-init audio,
+                                reset the voice engine, clear stuck states
+
+  JARVIS WON'T START?  Double-click DIAGNOSE_JARVIS.bat
+                       (finds the exact broken file + line)
+  Tray → Run Diagnostics / Open Crash Reports
+
+  Crashes are saved automatically to crash_reports/ (with traceback).
+  After a crash, JARVIS tells you on its next start-up.
+  Reports: diagnostics/  (last 20 kept)
+
+════════════════════════════════════════════════════════════════════
+  COMMAND CENTER  —  forgot a command? open the HUD
+════════════════════════════════════════════════════════════════════
+
+  "show commands"               Full-screen HUD on the HP monitor:
+  "what can i say"              3D neural globe (reacts while JARVIS
+  "what can you do" / "help"    speaks), searchable list of every
+  "open command center"         command, activity log, CPU/RAM/clock.
+  "close commands"              Close it (or press Esc)
+  Tray icon → left-click        ↑ same as "show commands"
+
+  The globe pulses GREEN while JARVIS waits for your command
+  (after "Jarvis", or in the follow-up window) and spins up AMBER
+  while it speaks.
+  Never opens from the wake word alone — only when you ask.
+  In the HUD: type to search · click a module to filter ·
+  click a command to copy it · F11 windowed/full screen · Esc close
+
+════════════════════════════════════════════════════════════════════
   APPS
 ════════════════════════════════════════════════════════════════════
 
@@ -82,6 +124,13 @@
   "search for [query]"
   "look up [query]"
   "google [query]"
+
+  Site search — youtube, github, reddit, amazon, wikipedia, spotify,
+  maps, images, twitch, steam:
+  "search youtube for lofi beats"
+  "find elden ring on steam"
+  "look up python decorators on reddit"
+  "github search jarvis voice assistant"
 
 ════════════════════════════════════════════════════════════════════
   MODES  —  launch multiple apps / sites at once
@@ -177,7 +226,7 @@
   JARVIS will prompt you with the available trigger word.
 
   Add to playlist
-    "add to [trigger]"            e.g. "add to download"
+    "add to [trigger]"            e.g. "add this to my hype playlist"
     "add this to [trigger]"       ↑ same
     "add this song to [trigger]"  ↑ same
     "save to [trigger]"           ↑ same
@@ -189,7 +238,7 @@
     "authorize Spotify"           ↑ same
     "connect Spotify"             ↑ same
 
-  Configure your playlists in jarvis.py — SPOTIFY_PLAYLISTS dict:
+  Configure your playlists in config.py — SPOTIFY_PLAYLISTS dict:
     "trigger word" → Spotify playlist ID
     (right-click playlist → Share → Copy link → ID is after /playlist/)
 
@@ -209,13 +258,50 @@
   Requires SoundSwitch running in the system tray.
 
 ════════════════════════════════════════════════════════════════════
+  LIVE INFO  —  free APIs, no keys needed
+════════════════════════════════════════════════════════════════════
+
+  Morning briefing
+  "good morning"                Date, weather, F1 race this week,
+  "brief me" / "daily briefing" note count, top headlines
+
+  Money
+  "convert 50 us dollars to euros"
+  "how much is $20 in euros"    Bare "dollars" = HOME_CURRENCY (CAD)
+  "exchange rate usd to cad"
+  "price of bitcoin"            Also ethereum, solana, doge, xrp ...
+  "how's ethereum doing"        Price + 24h change
+  "apple stock price"           Any company name or ticker
+  "how's nvidia stock doing"    Price + today's change
+  "how's the stock market doing"  S&P 500 (also dow, nasdaq, tsx)
+
+  Formula 1 (live data, not news)
+  "when's the next race"        Next GP + local start time
+  "who won the last race"       Winner + podium
+  "f1 standings"                Drivers championship top 3
+  "constructor standings"       Constructors top 3
+
+  Translate  (result also copied to your clipboard)
+  "translate where is the station to french"
+  "how do you say thank you in japanese"
+  "what's hello in spanish"
+
+  Factual questions (optional, free key)
+  Add WOLFRAM_APP_ID to local_secrets.py and questions like
+  "how far is the moon" / "population of japan" get exact answers
+  from Wolfram|Alpha before falling back to Ollama.
+
+════════════════════════════════════════════════════════════════════
   VOLUME
 ════════════════════════════════════════════════════════════════════
 
   "volume up"                   Increase volume  (stepped)
   "volume down"                 Decrease volume  (stepped)
-  "mute"                        Toggle mute
+  "mute" / "unmute"             Toggle mute
   "set volume to 50"            Set exact level  (0 – 100)
+  "volume 30"                   ↑ same, short form
+
+  Native Windows audio (pycaw) — no nircmd needed. Steps are 10%.
   "set volume to 75 percent"    Same with percent keyword
 
 ════════════════════════════════════════════════════════════════════
@@ -280,7 +366,14 @@
   "am i connected"              ↑ same
   "what's my ip"                Speaks local IP address
   "what's my public ip"         Speaks external IP address
-  "what's the weather"          Opens wttr.in in Brave
+  "what's the weather"          Spoken: now, feels-like, high/low, rain %
+  "weather tomorrow"            Tomorrow's forecast
+  "weather this week"           7-day range + wettest day
+  "weather in tokyo"            Any city worldwide
+  "will it rain tomorrow"       ↑ forecast
+  "open the weather radar"      Opens wttr.in in Brave
+                                (location from your IP — set HOME_CITY in
+                                config.py if a VPN puts you elsewhere)
   "lock screen"                 Locks the workstation
   "sleep"  /  "hibernate"       Suspends the PC  (5 sec delay)
   "shutdown"                    Shuts down  (10 sec delay)
@@ -307,11 +400,20 @@
 ════════════════════════════════════════════════════════════════════
 
   "dark mode"                   Switch Windows to dark mode
-  "light mode"                  Switch Windows to light mode
+  "light theme"                 Switch Windows to light mode
+  "switch to light mode"        ↑ same (bare "light mode" is ignored —
+                                too easy to mishear "night mode")
   "toggle dark mode"            Toggle between dark and light
-  "brightness up"               Increase screen brightness
+  "night mode" / "night light"  Night light on, all screens (cuts blue light)
+  "turn off night mode"         Night light off
+  "toggle night light"          Flip night light on/off
+  "night light settings"        Set strength (slide to 100% = least blue)
+  "set brightness to 40"        Exact level, all monitors
+  "brightness 70 percent"       ↑ same
+  "brightness up"               +10% on every monitor (DDC/CI)
   "increase brightness"         ↑ same
-  "brightness down"             Decrease screen brightness
+  "brightness down"             -10% on every monitor
+  "dim the screen"              ↑ same
   "lower brightness"            ↑ same
 
 ════════════════════════════════════════════════════════════════════
