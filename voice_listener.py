@@ -7,7 +7,7 @@ import threading
 
 import speech_recognition as sr
 
-from config import WAKE_WORD, ECHO_GUARD, CONVO_TIMEOUT, _INTERRUPT_PHRASES, _ABORT_SHUTDOWN_PHRASES, _DISMISS_PHRASES
+from config import WAKE_WORD, WAKE_ALIASES, ECHO_GUARD, CONVO_TIMEOUT, _INTERRUPT_PHRASES, _ABORT_SHUTDOWN_PHRASES, _DISMISS_PHRASES
 from tts import speak, _stop_tts, _tts_queue, _init_pygame_mixer, _precache_quips
 from handlers import process_command
 import state
@@ -31,6 +31,18 @@ def _set_listening(on: bool) -> None:
 def _said_any(text: str, phrases) -> bool:
     """Whole-word match — "no" must not fire on "now"/"know", "stop" not on "stopwatch"."""
     return any(re.search(rf"\b{re.escape(p)}\b", text) for p in phrases)
+
+
+_WAKE_RX = re.compile(r"\b(?:(?:hey|ok|okay|yo)\s+)?(?:" + "|".join(map(re.escape, WAKE_ALIASES)) + r")\b")
+
+
+def _wake_command(text: str):
+    """None if the wake word (or a common mishearing of it) isn't in text, else the
+    rest of the sentence ('' if only the wake word was said)."""
+    m = _WAKE_RX.search(text)
+    if not m:
+        return None
+    return (text[:m.start()] + " " + text[m.end():]).strip(" ,.?!")
 
 
 def listen_loop() -> None:
@@ -139,8 +151,8 @@ def listen_loop() -> None:
                         speak("Understood.")
                         continue
 
-                    if WAKE_WORD in text:
-                        command = text.replace(WAKE_WORD, "", 1).strip(" ,.")
+                    command = _wake_command(text)
+                    if command is not None:
                         if not command:
                             speak(random.choice(["Yeah?", "Go ahead.", "What's up?"]))
                             try:
@@ -180,8 +192,8 @@ def listen_loop() -> None:
                         target=process_command, args=(text,), daemon=True
                     ).start()
 
-                elif WAKE_WORD in text:
-                    command = text.replace(WAKE_WORD, "", 1).strip(" ,.")
+                elif _wake_command(text) is not None:
+                    command = _wake_command(text)
                     if not command:
                         speak(random.choice(["Yes?", "Standing by."]))
                         try:

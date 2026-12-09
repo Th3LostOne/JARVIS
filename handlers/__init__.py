@@ -53,6 +53,10 @@ from handlers.hud import handle_hud
 from handlers.diagnostics import handle_diagnostics
 from handlers.routines import handle_goodnight
 from handlers.agenda import handle_calendar
+from handlers.memory import (
+    handle_remember_fact, handle_recall_fact, handle_forget_fact, handle_list_facts,
+    recall_from_question,
+)
 import hud_bridge
 
 log = logging.getLogger("JARVIS")
@@ -147,6 +151,12 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "sports":          handle_sports(args[0], args[1], args[2])
     elif intent == "timer_ctl":       handle_timer_control(args[0], args[1])
     elif intent == "calendar":        handle_calendar(args[0])
+    elif intent == "remember_fact":   handle_remember_fact(args[0], args[1])
+    elif intent == "forget_fact":     handle_forget_fact(args[0])
+    elif intent == "list_facts":      handle_list_facts()
+    elif intent == "recall_fact":
+        if not handle_recall_fact(args[0]):
+            speak(f"You haven't told me your {args[0]} yet.")
     elif intent == "top_processes":   handle_top_processes(args[0])
     elif intent == "clipboard_ai":    handle_clipboard_ai(args[0])
     elif intent == "open_timer_app":  handle_open_timer_app()
@@ -185,6 +195,8 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "hud":             handle_hud(args[0])
     elif intent == "diagnostics":     handle_diagnostics(args[0])
 
+    elif intent == "ai" and recall_from_question(args[0]):
+        pass                              # "what's my locker code" — answered from memory
     elif intent == "ai":
         state.ai_processing = True
         try:

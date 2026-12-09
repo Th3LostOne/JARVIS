@@ -88,6 +88,10 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 - Clock-time reminders and alarms: "remind me at 5:30 pm to call mom",
   "wake me up at 6:30 tomorrow".
 - Voice notes: "note that…", "read my notes", "clear my notes".
+- Personal memory: "remember my locker code is 4512" → "what's my locker code"
+  (stored locally, answered without the AI).
+- Rain nowcast: "will it rain in the next hour", "when will the rain stop".
+- Forgiving wake word: "Jervis", "Javis" and other common mishearings still wake it.
 - Quick maths, unit conversion, definitions, Wikipedia summaries, clipboard read-out.
 - "Summarize my clipboard" / "explain what I copied": the local AI reads it for you.
 

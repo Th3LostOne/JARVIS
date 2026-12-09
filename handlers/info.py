@@ -407,10 +407,51 @@ def _weather_sentence(data: dict, place: str, when: str) -> str:
     return msg
 
 
+_RAIN_CODES = set(range(51, 68)) | {80, 81, 82, 95, 96, 99}
+_SNOW_CODES = set(range(71, 78)) | {85, 86}
+
+
+def _rain_sentence(loc: dict) -> str:
+    """Nowcast: 15-minute precipitation for 3 hours, hourly chance for 12."""
+    r = requests.get("https://api.open-meteo.com/v1/forecast", timeout=_TIMEOUT, params={
+        "latitude": loc["lat"], "longitude": loc["lon"], "timezone": "auto",
+        "current": "precipitation,weather_code",
+        "minutely_15": "precipitation,snowfall", "forecast_minutely_15": 12,
+        "hourly": "precipitation_probability", "forecast_hours": 12})
+    r.raise_for_status()
+    d = r.json()
+    place = loc["name"]
+    clock = lambda iso: datetime.datetime.fromisoformat(iso).strftime("%I:%M %p").lstrip("0").replace(":00 ", " ")
+    m = d["minutely_15"]
+    slots = list(zip(m["time"], m["precipitation"], m.get("snowfall") or [0] * len(m["time"])))
+    code = d["current"].get("weather_code", 0)
+    snowy = code in _SNOW_CODES or any((s or 0) > 0 for _, _, s in slots)
+    word = "snow" if snowy else "rain"
+    now_wet = (d["current"].get("precipitation") or 0) > 0 or code in _RAIN_CODES | _SNOW_CODES
+    if now_wet:
+        dry = next((t for t, p, _ in slots if (p or 0) < 0.05), None)
+        if dry:
+            return f"It's {word}ing in {place} right now. It should ease off around {clock(dry)}."
+        return f"It's {word}ing in {place} right now, and it looks set to continue for the next few hours."
+    start = next((t for t, p, _ in slots if (p or 0) >= 0.1), None)
+    if start:
+        return f"Dry for now in {place}, but {word} is likely starting around {clock(start)}."
+    h = d["hourly"]
+    probs = [(t, p or 0) for t, p in zip(h["time"], h["precipitation_probability"])]
+    t_max, p_max = max(probs, key=lambda x: x[1]) if probs else (None, 0)
+    if p_max >= 50:
+        return f"No {word} in the next few hours in {place}, but a {p_max} percent chance around {clock(t_max)}."
+    if p_max >= 20:
+        return f"Probably dry in {place}. Only a {p_max} percent chance of {word} in the next 12 hours."
+    return f"No {word} expected in {place} for the next 12 hours. You can leave the umbrella."
+
+
 def get_weather_sentence(location: str | None = None, when: str = "now") -> str | None:
     loc = _geocode(location) if location else _home_location()
     if not loc:
         return None
+    if when == "rain":
+        return _rain_sentence(loc)
     return _weather_sentence(_fetch_weather(loc), loc["name"], when)
 
 

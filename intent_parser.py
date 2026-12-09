@@ -348,6 +348,7 @@ _FUZZY_CANONICAL_COMMANDS = (
     "clip that", "open my clips", "goodnight", "turn off my monitors",
     "start recording", "stop recording", "play my liked songs", "open my latest download",
     "nhl scores", "pause the timer", "resume the timer", "what's on my calendar today",
+    "what do you know about me",
 )
 
 
@@ -743,6 +744,9 @@ def parse_intent(text: str) -> tuple:
     if any(w in t for w in ["weather", "forecast", "temperature outside",
                               "temperature today", "what's the temperature",
                               "is it raining", "will it rain", "is it going to rain",
+                              "is it snowing", "will it snow", "is it going to snow",
+                              "when will the rain stop", "when does the rain stop",
+                              "when is the rain stopping", "when will it stop raining",
                               "how cold is it", "how hot is it",
                               "what's it like outside", "what's the weather",
                               "do i need an umbrella"]):
@@ -758,6 +762,8 @@ def parse_intent(text: str) -> tuple:
         if _loc and (_loc.split()[0] in ("the", "a", "my", "this", "next")
                      or _loc in ("today", "tomorrow", "tonight", "now", "right now")):
             _loc = None
+        if _when == "now" and re.search(r"\b(?:rain(?:ing)?|snow(?:ing)?|umbrella|pour(?:ing)?)\b", t):
+            _when = "rain"           # "will it rain in the next hour" → 15-minute nowcast
         return ("weather", _loc, _when)
 
     # ── App close ─────────────────────────────────────────────────────────────
@@ -771,6 +777,20 @@ def parse_intent(text: str) -> tuple:
                                                        "navigate to", "take me to",
                                                        "bring up"]):
             return ("open_folder", folder_name)
+
+    # ── Personal facts ("remember my locker code is 4512") ──────────────────
+    _rf = re.fullmatch(r"(?:remember|don't forget|keep in mind)\s+(?:that\s+)?my\s+(.+?)\s+(is|are)\s+(.+)", t)
+    if _rf:
+        return ("remember_fact", _rf.group(1), _rf.group(3))
+    _ff = re.fullmatch(r"forget\s+(?:about\s+)?(?:my\s+(.+)|everything\s+about\s+me|what\s+you\s+know\s+about\s+me)", t)
+    if _ff:
+        return ("forget_fact", _ff.group(1) or "everything")
+    if re.fullmatch(r"what\s+do\s+you\s+(?:know|remember)\s+about\s+me|what\s+have\s+you\s+remembered"
+                    r"|what\s+do\s+you\s+remember", t):
+        return ("list_facts",)
+    _rc = re.fullmatch(r"do\s+you\s+(?:remember|know)\s+my\s+(.+)", t)
+    if _rc:
+        return ("recall_fact", _rc.group(1))
 
     # ── Notes ─────────────────────────────────────────────────────────────────
     if (t.startswith("note ") or t.startswith("take a note")

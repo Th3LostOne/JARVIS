@@ -59,6 +59,7 @@ Jarvis/
 │   ├── timers.py          # timer, stopwatch, reminder (IPC to timer_app.py via JSON)
 │   ├── routines.py        # multi-step routines ("goodnight"); lazy-imports other handlers
 │   ├── agenda.py          # calendar from private iCal links (CALENDAR_ICS_URL), used by briefing
+│   ├── memory.py          # personal facts ("remember my X is Y"); recall hooked into the AI fallback
 │   ├── notes.py           # note/read/clear notes (plain text file)
 │   └── misc.py            # math, unit convert, define, Wikipedia, news, jokes, random
 │
@@ -88,6 +89,7 @@ Jarvis/
 ├── diagnostics/           # diag_*.txt reports (last 20)
 ├── .session_active        # present while running; left behind = last exit was a crash
 ├── .duck_state.json       # apps currently ducked; left behind = restored at next start
+├── .jarvis_memory.json    # personal facts (user data, gitignored — don't read)
 └── discord_utils.log      # Discord-specific log
 ```
 
@@ -144,6 +146,7 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **HUD full screen** is native (strip WS_CAPTION, SetWindowPos to the monitor rect). Tk 8.6's `-fullscreen` always fills the *primary* monitor. Target monitor = EDID code in `hud_app.TARGET_MONITOR_IDS` (HP = `HPN`/`HWP`).
 - **Crash handling** lives in `logging_config.py`: `threading.excepthook` + `sys.excepthook` log CRITICAL with traceback → `_CrashReportHandler` writes `crash_reports/`. `recent_problems()` is an in-memory WARNING+ buffer (diagnostics reads that, never `jarvis.log`). Deliberate exits must call `end_session()` first, or the next start reports a crash.
 - **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`).
+- **Wake word** matching is whole-word over `config.WAKE_ALIASES` (common STT mishearings) via `voice_listener._wake_command()`.
 - **No `eval()`**: `handlers/misc.py` uses a hand-rolled AST evaluator for math; includes DoS guard on exponent size.
 
 ---

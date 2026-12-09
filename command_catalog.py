@@ -79,6 +79,7 @@ CATEGORIES = [
         ("when do the leafs play next",   "Next game, in your time zone", "sports"),
         ("nhl scores",                    "Today's games (also nba / nfl / mlb scores)", "sports"),
         ("what's on my calendar today",   "Calendar: today / tomorrow / this week / next event", "calendar"),
+        ("will it rain in the next hour", "Rain / snow nowcast, 15-minute detail", "weather"),
         ("how many days until christmas", "Countdown to any holiday (or halloween, easter…)", "holiday"),
         ("what's the air quality",        "Air quality index (any city)", "air_quality"),
         ("convert 50 us dollars to euros", "Live exchange rates", "currency"),
@@ -111,6 +112,8 @@ CATEGORIES = [
         ("open timer",                    "Show the timer window", "open_timer_app"),
         ("take a note [text]",            "Save a note", "note"),
         ("read my notes",                 "Read notes back", "read_notes"),
+        ("remember my locker code is 4512", "Remember a personal fact (\"what's my locker code\")", "remember_fact"),
+        ("what do you know about me",     "List what JARVIS remembers; \"forget my …\" removes one", "list_facts"),
         ("clear my notes",                "Delete all notes", "clear_notes"),
     ]),
     ("Tools & Fun", "#c77dff", "✦", [

@@ -47,3 +47,5 @@ desktop.ini
 # Claude Code local settings (machine-specific permissions)
 .claude/settings.local.json
 .duck_state.json
+.jarvis_memory.json
+.jarvis_memory.json.tmp

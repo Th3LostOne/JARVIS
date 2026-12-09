@@ -507,6 +507,13 @@ def _check_system(rep: Report) -> None:
     except Exception as e:
         rep.add(INFO, "App volumes", f"couldn't check ({type(e).__name__})")
     try:
+        from handlers.memory import _load
+        n = len(_load())
+        rep.add(INFO, "Personal memory", f"{n} fact{'s' * (n != 1)} saved")
+    except Exception as e:
+        rep.add(WARN, "Personal memory", f"unreadable ({type(e).__name__})",
+                "Check .jarvis_memory.json is valid JSON")
+    try:
         from handlers.system import autostart_enabled
         rep.add(INFO, "Starts with Windows", "yes" if autostart_enabled() else
                 "no — say “start jarvis with windows”")

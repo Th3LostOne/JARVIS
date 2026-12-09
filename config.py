@@ -37,6 +37,9 @@ OLLAMA_KEEP_ALIVE = "30m"
 
 # ── Wake word / TTS ───────────────────────────────────────────────────────────
 WAKE_WORD     = "jarvis"
+# How Google speech sometimes hears "Jarvis" — also accepted as the wake word.
+WAKE_ALIASES  = ("jarvis", "jarvis's", "jervis", "javis", "jarvas", "jarves", "jarvus",
+                 "jarvise", "jarbis", "garvis", "charvis", "jarviss")
 TTS_RATE      = 175
 TTS_VOLUME    = 1.0
 TTS_VOICE     = "en-GB-RyanNeural"

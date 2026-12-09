@@ -132,9 +132,18 @@ class Routing(unittest.TestCase):
         ("what's on my calendar tomorrow", ("calendar", "tomorrow")),
         ("what's my next meeting", ("calendar", "next")),
         ("am i free today", ("calendar", "today")),
+        ("will it rain in the next hour", ("weather", None, "rain")),
+        ("do i need an umbrella", ("weather", None, "rain")),
+        ("will it rain tomorrow", ("weather", None, "tomorrow")),
+        ("remember my locker code is 4512", ("remember_fact", "locker code", "4512")),
+        ("forget my locker code", ("forget_fact", "locker code")),
+        ("forget everything about me", ("forget_fact", "everything")),
+        ("what do you know about me", ("list_facts",)),
+        ("do you remember my locker code", ("recall_fact", "locker code")),
+        ("remember that buy milk", ("note", "buy milk")),
     ]
     # Things that must fall through to the AI rather than hijack a command.
-    TO_AI = ["did you win", "how did i do", "when do i play next", "what type of music is this", "what's wrong with my code", "explain quantum physics", "lapse of judgement",
+    TO_AI = ["forget everything", "forget it", "did you win", "how did i do", "when do i play next", "what type of music is this", "what's wrong with my code", "explain quantum physics", "lapse of judgement",
              "how long until it's done", "is something wrong with the car",
              "how many days till the weekend"]
 
@@ -282,6 +291,36 @@ class Calculator(unittest.TestCase):
             with self.subTest(expr=expr):
                 with self.assertRaises(Exception):
                     _safe_eval(expr)
+
+
+
+class WakeWordTests(unittest.TestCase):
+    def test_wake_variants(self):
+        import voice_listener as V
+        self.assertEqual(V._wake_command("hey jervis open spotify"), "open spotify")
+        self.assertEqual(V._wake_command("what time is it jarvis"), "what time is it")
+        self.assertEqual(V._wake_command("javis"), "")
+        self.assertIsNone(V._wake_command("travis scott"))
+        self.assertIsNone(V._wake_command("open spotify"))
+
+
+class MemoryTests(unittest.TestCase):
+    def test_remember_recall_forget(self):
+        import tempfile, os
+        import handlers.memory as M
+        said = []
+        old_file, old_speak = M._FILE, M.speak
+        M._FILE = os.path.join(tempfile.mkdtemp(), "mem.json")
+        M.speak = said.append
+        try:
+            M.handle_remember_fact("locker code", "4512")
+            self.assertTrue(M.recall_from_question("what's my locker code"))
+            self.assertFalse(M.recall_from_question("what's my favourite colour"))
+            M.handle_forget_fact("locker code")
+            self.assertIsNone(M.recall("locker code"))
+            self.assertIn("4512", said[1])
+        finally:
+            M._FILE, M.speak = old_file, old_speak
 
 
 if __name__ == "__main__":
