@@ -30,10 +30,11 @@ from handlers.system import (
     handle_clip, handle_open_clips,
     handle_game_capture, handle_monitors_off,
     handle_type_text, handle_press_key, handle_autostart,
+    handle_uptime, handle_is_running, handle_open_screenshot,
 )
 from handlers.timers import (
     handle_timer, handle_cancel_timer, handle_reminder, handle_alarm, handle_reminder_at,
-    handle_timer_control,
+    handle_timer_control, handle_focus,
     handle_open_timer_app, handle_list_timers, handle_stopwatch,
 )
 from handlers.notes import handle_note, handle_read_notes, handle_clear_notes
@@ -41,6 +42,7 @@ from handlers.misc import (
     handle_f1_news, handle_world_news, handle_joke, handle_repeat_last,
     handle_time_in, handle_unit_convert, handle_define, handle_wikipedia,
     handle_random, handle_clipboard_read, handle_calculate, handle_clipboard_ai,
+    handle_percent, handle_moon,
 )
 from handlers.info import (
     handle_weather, handle_weather_web, handle_currency, handle_crypto, handle_stock,
@@ -151,6 +153,12 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "sports":          handle_sports(args[0], args[1], args[2])
     elif intent == "timer_ctl":       handle_timer_control(args[0], args[1])
     elif intent == "calendar":        handle_calendar(args[0])
+    elif intent == "percent":         handle_percent(*args)
+    elif intent == "focus":           handle_focus(args[0], args[1])
+    elif intent == "moon":            handle_moon()
+    elif intent == "uptime":          handle_uptime()
+    elif intent == "is_running":      handle_is_running(args[0])
+    elif intent == "open_screenshot": handle_open_screenshot(args[0])
     elif intent == "remember_fact":   handle_remember_fact(args[0], args[1])
     elif intent == "forget_fact":     handle_forget_fact(args[0])
     elif intent == "list_facts":      handle_list_facts()

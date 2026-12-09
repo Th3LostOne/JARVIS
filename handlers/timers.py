@@ -7,6 +7,7 @@ import datetime
 import ctypes
 import shutil
 import logging
+import threading
 import subprocess
 
 from config import (
@@ -309,3 +310,52 @@ def handle_stopwatch(action: str) -> None:
     elif action == "lap":
         speak("Lap recorded.")
     log.info(f"Stopwatch {action} queued.")
+
+
+# ── Focus sessions (pomodoro) ─────────────────────────────────────────────────
+_focus_stop: threading.Event | None = None
+_focus_rounds = {"day": None, "n": 0}
+
+
+def _focus_worker(stop: threading.Event, focus_secs: int, break_secs: int) -> None:
+    if stop.wait(focus_secs):
+        return
+    today = datetime.date.today()
+    if _focus_rounds["day"] != today:
+        _focus_rounds.update(day=today, n=0)
+    _focus_rounds["n"] += 1
+    n = _focus_rounds["n"]
+    long_break = n % 4 == 0
+    brk = max(break_secs, 15 * 60) if long_break else break_secs
+    tally = f"That's {n} focus sessions today. " if n > 1 else ""
+    speak(f"Focus session done. {tally}Take a {brk // 60}-minute {'long ' * long_break}break.")
+    _timer_send({"cmd": "timer", "label": "Break", "secs": brk})
+    if stop.wait(brk):
+        return
+    speak("Break's over. Say start a focus session when you're ready for another round.")
+
+
+def handle_focus(action: str = "start", minutes: int | None = None) -> None:
+    global _focus_stop
+    if action == "stop":
+        if _focus_stop is None or _focus_stop.is_set():
+            speak("There's no focus session running.")
+            return
+        _focus_stop.set()
+        _timer_send({"cmd": "cancel_timer", "label": "Focus"})
+        _timer_send({"cmd": "cancel_timer", "label": "Break"})
+        speak("Focus session stopped.")
+        log.info("Focus session stopped.")
+        return
+    if _focus_stop is not None and not _focus_stop.is_set():
+        _focus_stop.set()                                   # replace the running one
+        _timer_send({"cmd": "cancel_timer", "label": "Focus"})
+        _timer_send({"cmd": "cancel_timer", "label": "Break"})
+    mins = max(1, min(int(minutes or 25), 180))
+    brk = 5 * 60 if mins <= 30 else 10 * 60
+    _focus_stop = threading.Event()
+    _timer_send({"cmd": "timer", "label": "Focus", "secs": mins * 60})
+    threading.Thread(target=_focus_worker, args=(_focus_stop, mins * 60, brk),
+                     name="focus-session", daemon=True).start()
+    speak(f"Focus session started: {_spoken_duration(mins * 60)}, then a {brk // 60}-minute break.")
+    log.info(f"Focus session: {mins} min")

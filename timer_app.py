@@ -783,6 +783,10 @@ class TimerApp:
                 elif c == "cancel_all_timers":
                     for card in list(self._timers.values()):
                         card._cancel()
+                elif c == "cancel_timer":
+                    for lbl, card in list(self._timers.items()):
+                        if lbl == cmd.get("label") or lbl.startswith(cmd.get("label", "") + " ("):
+                            card._cancel()
                 elif c == "focus":
                     self.root.lift(); self.root.focus_force()
             except (KeyError, ValueError, TypeError) as e:

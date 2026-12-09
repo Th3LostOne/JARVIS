@@ -381,3 +381,60 @@ def handle_calculate(expr: str) -> None:
         log.info(f"Calculated: {expr} = {result}")
     except Exception:
         speak("I couldn't compute that.")
+
+
+# ── Percentages, tips, splitting the bill ─────────────────────────────────────
+def _num(v: float) -> str:
+    v = round(v, 2)
+    return str(int(v)) if float(v).is_integer() else f"{v:.2f}"
+
+
+def _money_words(v: float) -> str:
+    """'$18', '$34.50' — edge-tts reads these as dollars and cents."""
+    return f"${v:,.2f}" if round(v % 1, 2) else f"${v:,.0f}"
+
+
+def handle_percent(kind: str, a: float, b: float | None = None, people: int | None = None) -> None:
+    if kind == "of":
+        speak(f"{_num(a)} percent of {_num(b)} is {_num(a / 100 * b)}.")
+    elif kind == "tip":
+        pct = a if a else 15.0
+        tip = b * pct / 100
+        msg = (f"A {_num(pct)} percent tip on {_money_words(b)} is {_money_words(tip)}, "
+               f"so {_money_words(b + tip)} in total")
+        if people and people > 1:
+            msg += f", or {_money_words((b + tip) / people)} each for {people} people"
+        speak(msg + ".")
+    elif kind == "split":
+        speak(f"{_money_words(a)} split {people} ways is {_money_words(a / people)} each.")
+    elif kind == "change":                 # what percent is a of b
+        speak(f"{_num(a)} is {_num(a / b * 100)} percent of {_num(b)}.")
+    log.info(f"Percent: {kind} {a} {b} {people}")
+
+
+# ── Moon phase (computed locally — no API) ────────────────────────────────────
+_PHASES = ["new moon", "waxing crescent", "first quarter", "waxing gibbous",
+           "full moon", "waning gibbous", "last quarter", "waning crescent"]
+_SYNODIC = 29.530588853
+
+
+def moon_age(when: datetime.datetime | None = None) -> float:
+    """Days since the last new moon (reference new moon 2000-01-06 18:14 UTC)."""
+    when = when or datetime.datetime.now(datetime.timezone.utc)
+    ref = datetime.datetime(2000, 1, 6, 18, 14, tzinfo=datetime.timezone.utc)
+    return ((when - ref).total_seconds() / 86400) % _SYNODIC
+
+
+def handle_moon() -> None:
+    import math
+    age = moon_age()
+    phase = _PHASES[int((age / _SYNODIC) * 8 + 0.5) % 8]
+    lit = round((1 - math.cos(2 * math.pi * age / _SYNODIC)) / 2 * 100)
+    to_full = (_SYNODIC / 2 - age) % _SYNODIC
+    to_new = _SYNODIC - age
+    nxt = (f"Full moon in {round(to_full)} day{'s' * (round(to_full) != 1)}." if to_full < to_new
+           else f"New moon in {round(to_new)} day{'s' * (round(to_new) != 1)}.")
+    if phase in ("full moon", "new moon"):
+        nxt = ""
+    speak(f"It's a {phase}, {lit} percent illuminated. {nxt}".strip())
+    log.info(f"Moon: {phase} {lit}%")

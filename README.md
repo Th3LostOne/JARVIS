@@ -92,6 +92,10 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
   (stored locally, answered without the AI).
 - Rain nowcast: "will it rain in the next hour", "when will the rain stop".
 - Forgiving wake word: "Jervis", "Javis" and other common mishearings still wake it.
+- Focus sessions: "start a pomodoro" (25 min focus + break, long break every 4th).
+- Everyday math: "what's 15% of 80", "tip on 120 split between 4 people".
+- "When is mother's day", "how many days until my birthday" (from saved facts), moon phase,
+  uptime, "is discord running", "open my last screenshot".
 - Quick maths, unit conversion, definitions, Wikipedia summaries, clipboard read-out.
 - "Summarize my clipboard" / "explain what I copied": the local AI reads it for you.
 

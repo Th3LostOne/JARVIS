@@ -130,6 +130,20 @@ _OBSERVANCES = {
     "st patrick's": (3, 17), "saint patrick's": (3, 17), "st patricks": (3, 17),
     "april fools": (4, 1), "april fool's": (4, 1), "boxing": (12, 26),
 }
+
+
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> datetime.date:
+    d = datetime.date(year, month, 1)
+    d += datetime.timedelta(days=(weekday - d.weekday()) % 7)
+    return d + datetime.timedelta(weeks=n - 1)
+
+
+_FLOATING = {   # not public holidays, so Nager doesn't list them
+    "mother's day": lambda y: _nth_weekday(y, 5, 6, 2), "mothers day": lambda y: _nth_weekday(y, 5, 6, 2),
+    "father's day": lambda y: _nth_weekday(y, 6, 6, 3), "fathers day": lambda y: _nth_weekday(y, 6, 6, 3),
+    "black friday": lambda y: _nth_weekday(y, 11, 3, 4) + datetime.timedelta(days=1),
+    "super bowl": lambda y: _nth_weekday(y, 2, 6, 2),
+}
 _hol_cache: dict = {}
 _region_cache: dict = {}
 
@@ -207,6 +221,16 @@ def handle_holiday(kind: str = "next", name: str | None = None) -> None:
         return
     if kind == "until" and name:
         q = _norm_hol(name)
+        for key, fn in _FLOATING.items():
+            if q == _norm_hol(key) or q.startswith(_norm_hol(key)):
+                date = fn(today.year)
+                if date < today:
+                    date = fn(today.year + 1)
+                days = (date - today).days
+                label = name.strip().title().replace("'S", "'s")
+                speak(f"{label} is {_away(days)}, on {_spoken_date(date)}." if days > 1
+                      else f"{label} is {_away(days)}!")
+                return
         for obs, (m, d) in _OBSERVANCES.items():
             if _norm_hol(obs) == q:
                 date = datetime.date(today.year, m, d)

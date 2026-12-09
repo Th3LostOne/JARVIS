@@ -4,6 +4,7 @@ Stored as plain JSON in .jarvis_memory.json (gitignored, local only). Recall is
 wired into the AI fallback: "what's my locker code" answers from here first and
 only goes to Ollama when nothing matches.
 """
+import datetime
 import difflib
 import json
 import logging
@@ -122,5 +123,61 @@ _RECALL_RX = re.compile(r"(?:what(?:'s|\s+is|\s+are|\s+was|\s+were)|tell\s+me|re
 
 def recall_from_question(text: str) -> bool:
     """For the AI fallback: answer 'what's my X' from memory if X is stored."""
-    m = _RECALL_RX.fullmatch(text.strip(" ?."))
+    t = text.strip(" ?.")
+    m = _UNTIL_RX.fullmatch(t)
+    if m and handle_days_until_fact(m.group(1)):
+        return True
+    m = _RECALL_RX.fullmatch(t)
     return bool(m) and handle_recall_fact(m.group(1))
+
+
+_MONTHS = {m.lower(): i for i, m in enumerate(
+    ["January", "February", "March", "April", "May", "June", "July", "August",
+     "September", "October", "November", "December"], 1)}
+_MONTHS.update({k[:3]: v for k, v in list(_MONTHS.items())})
+_MONTHS["sept"] = 9
+
+
+def parse_day(value: str) -> tuple | None:
+    """'june 4th' / '4 june' / 'june 4, 1990' / '06/04' → (month, day)."""
+    v = value.lower().replace(",", " ")
+    m = re.search(r"\b([a-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b", v)
+    if m and m.group(1) in _MONTHS:
+        return _MONTHS[m.group(1)], int(m.group(2))
+    m = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]+)\b", v)
+    if m and m.group(2) in _MONTHS:
+        return _MONTHS[m.group(2)], int(m.group(1))
+    m = re.fullmatch(r"\s*(\d{4})-(\d{1,2})-(\d{1,2})\s*", v)
+    if m:
+        return int(m.group(2)), int(m.group(3))
+    return None
+
+
+def handle_days_until_fact(key: str) -> bool:
+    """'how many days until my birthday' → countdown if a date-like fact is saved."""
+    hit = recall(key)
+    if not hit:
+        return False
+    k, v = hit
+    md = parse_day(v)
+    if not md:
+        speak(f"Your {k} is {v}, but I can't read that as a date.")
+        return True
+    today = datetime.date.today()
+    try:
+        d = datetime.date(today.year, *md)
+        if d < today:
+            d = datetime.date(today.year + 1, *md)
+    except ValueError:                     # Feb 29 in a non-leap year
+        d = datetime.date(today.year if datetime.date(today.year, 3, 1) > today else today.year + 1, 3, 1)
+    days = (d - today).days
+    suffix = "th" if 10 <= d.day % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(d.day % 10, "th")
+    when = ("today!" if days == 0 else "tomorrow!" if days == 1 else
+            f"in {days} days, on {d:%A}." if days < 7 else f"in {days} days, on {d:%A}, {d:%B} {d.day}{suffix}.")
+    speak(f"Your {k} is {when}")
+    return True
+
+
+_UNTIL_RX = re.compile(r"(?:how\s+(?:many|long)\s+(?:days\s+)?(?:is\s+it\s+)?(?:until|till|til|before)|when(?:'s|\s+is)"
+                       r"|what\s+(?:day|date)\s+is)"
+                       r"\s+my\s+(.+?)")

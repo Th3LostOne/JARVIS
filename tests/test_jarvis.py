@@ -141,9 +141,27 @@ class Routing(unittest.TestCase):
         ("what do you know about me", ("list_facts",)),
         ("do you remember my locker code", ("recall_fact", "locker code")),
         ("remember that buy milk", ("note", "buy milk")),
+        ("what's 15% of 80", ("percent", "of", 15.0, 80.0, None)),
+        ("tip on 120 split between 4 people", ("percent", "tip", 0.0, 120.0, 4)),
+        ("split 90 dollars three ways", ("percent", "split", 90.0, None, 3)),
+        ("set volume to 30 percent", ("volume", "set", 30)),
+        ("start a pomodoro", ("focus", "start", None)),
+        ("focus for 45 minutes", ("focus", "start", 45)),
+        ("stop the pomodoro", ("focus", "stop", None)),
+        ("cancel the timer", ("cancel_timer", None)),
+        ("what's the moon phase", ("moon",)),
+        ("when is christmas", ("holiday", "until", "christmas")),
+        ("what day is mother's day", ("holiday", "until", "mother's day")),
+        ("what day is it", ("date", None)),
+        ("how long has my pc been on", ("uptime",)),
+        ("is discord running", ("is_running", "discord")),
+        ("lock my computer", ("lock", None)),
+        ("open my last screenshot", ("open_screenshot", "file")),
+        ("take a screenshot", ("screenshot", None, None)),
+        ("who sings this", ("identify_music", None)),
     ]
     # Things that must fall through to the AI rather than hijack a command.
-    TO_AI = ["forget everything", "forget it", "did you win", "how did i do", "when do i play next", "what type of music is this", "what's wrong with my code", "explain quantum physics", "lapse of judgement",
+    TO_AI = ["lock", "what day is my birthday", "when is my birthday", "forget everything", "forget it", "did you win", "how did i do", "when do i play next", "what type of music is this", "what's wrong with my code", "explain quantum physics", "lapse of judgement",
              "how long until it's done", "is something wrong with the car",
              "how many days till the weekend"]
 
@@ -321,6 +339,30 @@ class MemoryTests(unittest.TestCase):
             self.assertIn("4512", said[1])
         finally:
             M._FILE, M.speak = old_file, old_speak
+
+
+class DateMathTests(unittest.TestCase):
+    def test_parse_day(self):
+        from handlers.memory import parse_day
+        self.assertEqual(parse_day("june 4th"), (6, 4))
+        self.assertEqual(parse_day("the 4th of july"), (7, 4))
+        self.assertEqual(parse_day("1990-06-04"), (6, 4))
+        self.assertIsNone(parse_day("blue"))
+
+    def test_floating_holidays(self):
+        import datetime
+        from handlers.info import _FLOATING
+        self.assertEqual(_FLOATING["mother's day"](2027), datetime.date(2027, 5, 9))
+        self.assertEqual(_FLOATING["father's day"](2027), datetime.date(2027, 6, 20))
+        self.assertEqual(_FLOATING["black friday"](2026), datetime.date(2026, 11, 27))
+
+    def test_moon(self):
+        import datetime
+        from handlers.misc import moon_age
+        utc = datetime.timezone.utc     # known: new moon 2026-12-09, full moon 2026-12-24
+        self.assertLess(min(moon_age(datetime.datetime(2026, 12, 9, 12, tzinfo=utc)),
+                            29.53 - moon_age(datetime.datetime(2026, 12, 9, 12, tzinfo=utc))), 1.0)
+        self.assertLess(abs(moon_age(datetime.datetime(2026, 12, 24, 12, tzinfo=utc)) - 14.77), 1.2)
 
 
 if __name__ == "__main__":

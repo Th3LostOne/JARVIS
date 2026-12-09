@@ -178,6 +178,7 @@
 ════════════════════════════════════════════════════════════════════
 
   "what song is this"           Captures 6 sec of system audio
+  "who sings this"              ↑ same
   "shazam this"                 ↑ same
   "identify this song"          ↑ same
   "what music is this"          ↑ same
@@ -423,6 +424,8 @@
   "check stopwatch"             Speaks elapsed time without stopping
   "reset stopwatch"             Clears the stopwatch
   "pause the timer"             Pauses running timers ("resume the timer")
+  "start a pomodoro"            25-min focus, then a 5-min break (long break
+                                every 4th); "focus for 45 minutes"; "stop focus"
   "add 5 minutes to the timer"  Extends the one finishing soonest
   "lap" / "stopwatch lap"       Records a lap
 
@@ -496,11 +499,16 @@
   "air quality in delhi"        Any city
   "will it rain tomorrow"       ↑ forecast
   "will it rain in the next hour"  15-minute rain/snow nowcast: when it starts
+  "what's the moon phase"       Phase, % lit, days to next full/new moon
   "do i need an umbrella"       ↑ same   "when will the rain stop" → when it ends
   "open the weather radar"      Opens wttr.in in Brave
                                 (location from your IP — set HOME_CITY in
                                 config.py if a VPN puts you elsewhere)
-  "lock screen"                 Locks the workstation
+  "lock screen"                 Locks the workstation ("lock my pc" too)
+  "how long has my pc been on"  Uptime ("uptime")
+  "is discord running"          Checks any known app
+  "open my last screenshot"     Newest from Desktop, Pictures\Screenshots or
+                                Captures; "show me my screenshots" → folder
   "sleep"  /  "hibernate"       Suspends the PC  (5 sec delay)
   "shutdown"                    Shuts down  (10 sec delay)
   "restart"  /  "reboot"        Restarts PC  (10 sec delay)
@@ -619,6 +627,8 @@
   "what's my locker code"       Answers from memory; unknown things go to the AI
   "do you remember my [thing]"  ↑ same
   "what do you know about me"   Lists what's saved
+  "how many days until my birthday"   Countdown to any saved date
+                                ("remember my birthday is june 4th" first)
   "forget my locker code"       Removes one; "forget everything about me" clears all
   Saved in .jarvis_memory.json on this PC only (plain text — never uploaded).
 
@@ -630,6 +640,11 @@
   "what is 100 / 4 * 2"
   "what's 15 times 4"           Spoken: plus, minus, times, divided by
   Supports:  +  -  *  /  and parentheses
+  "what's 15% of 80"            Percentages
+  "what percent is 30 of 120"   ↑ the other way round
+  "what's the tip on 80"        15% unless you say: "a 20 percent tip on 64"
+  "tip on 120 split between 4 people"   Tip + total + each person's share
+  "split 90 dollars three ways"
 
 ════════════════════════════════════════════════════════════════════
   UNIT CONVERSION

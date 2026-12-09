@@ -886,3 +886,96 @@ def handle_audio_switch(device: str | None = None) -> None:
     user32.keybd_event(VK_F11, 0, KEYEVENTF_KEYUP,   0)
     user32.keybd_event(VK_ALT, 0, KEYEVENTF_KEYUP,   0)
     log.info("Audio switch triggered via Alt+F11 (SoundSwitch hotkey).")
+
+
+# ── Uptime / running apps / last screenshot ───────────────────────────────────
+def handle_uptime() -> None:
+    secs = ctypes.windll.kernel32.GetTickCount64() // 1000
+    days, rem = divmod(int(secs), 86400)
+    hrs, rem = divmod(rem, 3600)
+    mins = rem // 60
+    parts = [f"{v} {u}{'s' * (v != 1)}" for v, u in ((days, "day"), (hrs, "hour"), (mins, "minute")) if v]
+    msg = f"Your PC has been on for {' '.join(parts[:2]) or 'less than a minute'}."
+    if days >= 7:
+        msg += " A restart now and then keeps Windows happy."
+    speak(msg)
+    log.info(f"Uptime: {secs}s")
+
+
+def _running_processes() -> set:
+    import psutil
+    names = set()
+    for p in psutil.process_iter(["name"]):
+        try:
+            names.add((p.info["name"] or "").lower())
+        except Exception:
+            pass
+    return names
+
+
+def handle_is_running(app: str) -> None:
+    from config import APP_MAP
+    try:
+        running = _running_processes()
+    except Exception:
+        speak("I can't check running apps right now.")
+        return
+    app = app.strip().lower()
+    exe = None
+    path = APP_MAP.get(app)
+    if path and str(path).lower().endswith(".exe"):
+        exe = os.path.basename(str(path)).lower()
+    wanted = {exe} if exe else set()
+    wanted |= {f"{app.replace(' ', '')}.exe", f"{app}.exe"}
+    hit = bool(wanted & running) or any(app.replace(" ", "") in n.replace(" ", "") for n in running if n)
+    speak(f"Yes, {app} is running." if hit else f"No, {app} isn't running.")
+    log.info(f"Is running {app}: {hit}")
+
+
+def _screenshot_dirs() -> list:
+    dirs = [os.path.expanduser("~/Desktop")]
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders") as k:
+            pics = winreg.QueryValueEx(k, "My Pictures")[0]
+        dirs.append(os.path.join(pics, "Screenshots"))
+    except OSError:
+        dirs.append(os.path.expanduser("~/Pictures/Screenshots"))
+    try:
+        dirs.append(captures_dir())
+    except Exception:
+        pass
+    return dirs
+
+
+def latest_screenshot() -> str | None:
+    best, best_t = None, 0.0
+    for d in _screenshot_dirs():
+        try:
+            for e in os.scandir(d):
+                if e.is_file() and e.name.lower().endswith((".png", ".jpg", ".jpeg")):
+                    t = e.stat().st_mtime
+                    if t > best_t:
+                        best, best_t = e.path, t
+        except OSError:
+            continue
+    return best
+
+
+def handle_open_screenshot(kind: str = "file") -> None:
+    path = latest_screenshot()
+    if not path:
+        speak("I couldn't find any screenshots.")
+        return
+    if kind == "folder":
+        subprocess.Popen(["explorer", "/select,", path])
+        speak("Here's the folder, with your latest screenshot selected.")
+        return
+    os.startfile(path)
+    age = time.time() - os.path.getmtime(path)
+    when = ("just now" if age < 120 else f"{int(age // 60)} minutes ago" if age < 3600 else
+            f"{int(age // 3600)} hours ago" if age < 86400 else
+            datetime.datetime.fromtimestamp(os.path.getmtime(path)).strftime("on %B %d").replace(" 0", " "))
+    speak(f"Here's your latest screenshot, from {when}.")
+    log.info(f"Opened screenshot: {path}")

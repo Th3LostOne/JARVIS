@@ -77,6 +77,43 @@ def _steam_request(t: str):
     return ("steam_game", hit[0], hit[1]) if hit else None
 
 
+# ── Percentages / tips / bill splitting ──────────────────────────────────────
+_N = r"\$?(\d+(?:\.\d+)?)"
+_PEOPLE = r"(\d+|two|three|four|five|six|seven|eight|nine|ten)"
+
+
+def _people(w: str | None) -> int | None:
+    return int(_NUM_WORDS.get(w, w)) if w else None
+
+
+def _percent_request(t: str):
+    t = t.replace(",", "")
+    m = re.fullmatch(rf"(?:what(?:'s|\s+is)\s+|calculate\s+|work\s+out\s+)?{_N}\s*(?:%|percent)\s+of\s+{_N}(?:\s+dollars)?", t)
+    if m:
+        return ("percent", "of", float(m.group(1)), float(m.group(2)), None)
+    m = re.fullmatch(rf"(?:what(?:'s|\s+is)\s+|calculate\s+|how\s+much\s+(?:is|should\s+i\s+tip\s+on)\s+)?(?:an?\s+|the\s+)?"
+                     rf"(?:{_N}\s*(?:%|percent)\s+)?tip\s+(?:on|for)\s+(?:an?\s+|my\s+)?{_N}(?:\s+dollars?)?(?:\s+(?:bill|check|meal))?"
+                     rf"(?:\s+(?:split\s+)?(?:for|between|among|by)\s+{_PEOPLE}(?:\s+(?:ways|people))?)?", t)
+    if m:
+        return ("percent", "tip", float(m.group(1) or 0), float(m.group(2)), _people(m.group(3)))
+    m = re.fullmatch(rf"split\s+(?:the\s+bill\s+of\s+|a\s+bill\s+of\s+)?{_N}(?:\s+dollars?)?\s+(?:(?:between|among|by|in)\s+)?{_PEOPLE}(?:\s+(?:ways|people))?", t)
+    if m:
+        return ("percent", "split", float(m.group(1)), None, _people(m.group(2)))
+    m = re.fullmatch(rf"what\s+percent(?:age)?\s+(?:is\s+{_N}\s+(?:of|out\s+of)\s+{_N}|of\s+{_N}\s+is\s+{_N})", t)
+    if m:
+        a, b = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
+        if float(b):
+            return ("percent", "change", float(a), float(b), None)
+    return None
+
+
+_HOLIDAY_NAMES = (r"christmas(?:\s+eve|\s+day)?|easter(?:\s+sunday|\s+monday)?|good\s+friday|thanksgiving|halloween"
+                  r"|new\s+year'?s?(?:\s+eve|\s+day)?|valentine'?s?(?:\s+day)?|mother'?s\s+day|father'?s\s+day"
+                  r"|canada\s+day|independence\s+day|labou?r\s+day|victoria\s+day|boxing\s+day|remembrance\s+day"
+                  r"|memorial\s+day|veterans\s+day|st\.?\s+patrick'?s(?:\s+day)?|saint\s+patrick'?s(?:\s+day)?"
+                  r"|family\s+day|civic\s+holiday|black\s+friday|juneteenth|presidents'?\s+day|columbus\s+day"
+                  r"|martin\s+luther\s+king(?:\s+jr\.?)?(?:\s+day)?|april\s+fools?'?(?:\s+day)?|super\s+bowl")
+
 # ── Sports teams by spoken name ──────────────────────────────────────────────
 _TEAM_NAMES = ({full.lower() for _, _, full, _ in SPORTS_TEAMS}
                | {nick for _, _, _, nick in SPORTS_TEAMS} | set(SPORTS_ALIASES))
@@ -348,7 +385,7 @@ _FUZZY_CANONICAL_COMMANDS = (
     "clip that", "open my clips", "goodnight", "turn off my monitors",
     "start recording", "stop recording", "play my liked songs", "open my latest download",
     "nhl scores", "pause the timer", "resume the timer", "what's on my calendar today",
-    "what do you know about me",
+    "what do you know about me", "start a pomodoro", "moon phase", "uptime",
 )
 
 
@@ -516,6 +553,49 @@ def parse_intent(text: str) -> tuple:
                     r"|(?:i'?m|i\s+am)\s+(?:going|off|heading)\s+to\s+bed(?:\s+now)?"
                     r"|(?:i'?m|i\s+am)\s+(?:going|heading)\s+to\s+sleep(?:\s+now)?|bedtime", t):
         return ("goodnight", None)
+
+    # ── Percent / tip / split ("what's 15% of 80", "tip on 64 for 3") ───────
+    _pct = _percent_request(t)
+    if _pct:
+        return _pct
+
+    # ── Focus sessions (pomodoro) — before timer cancel ──────────────────────
+    if re.fullmatch(r"(?:stop|end|cancel|finish|quit)\s+(?:the\s+|my\s+)?(?:pomodoro|focus(?:\s+session|\s+mode|\s+timer)?)", t):
+        return ("focus", "stop", None)
+    _fm = re.fullmatch(r"(?:(?:start|begin)\s+(?:a\s+|my\s+)?(?:pomodoro|focus(?:\s+session|\s+mode|\s+timer)?)"
+                       r"|let's\s+focus|pomodoro|time\s+to\s+focus|focus(?:\s+mode)?)"
+                       r"(?:\s+for\s+(\d+)\s+minutes?)?", t) \
+        or re.fullmatch(r"(?:focus|pomodoro)\s+(?:for\s+)?(\d+)\s+minutes?", t)
+    if _fm:
+        return ("focus", "start", int(_fm.group(1)) if _fm.group(1) else None)
+
+    # ── Moon phase ───────────────────────────────────────────────────────────
+    if re.search(r"\bmoon\s+phase\b|\bphase\s+of\s+the\s+moon\b|\bfull\s+moon\s+(?:tonight|today)\b"
+                 r"|\bnext\s+(?:full|new)\s+moon\b|what\s+phase\s+is\s+the\s+moon|\bthe\s+moon\s+(?:tonight|look\s+like)", t):
+        return ("moon",)
+
+    # ── "When is christmas" / "what day is mother's day" ─────────────────────
+    _wd = re.fullmatch(r"(?:what\s+(?:day|date)|when)(?:'s|\s+is|\s+does|\s+will)\s+(?:the\s+|this\s+year's\s+|next\s+)?"
+                       rf"({_HOLIDAY_NAMES})(?:\s+(?:this|next)\s+year|\s+fall(?:\s+on)?|\s+be)?", t)
+    if _wd:
+        return ("holiday", "until", _wd.group(1))
+
+    # ── Uptime ───────────────────────────────────────────────────────────────
+    if re.search(r"how\s+long\s+(?:has|have)\s+(?:my|the|this)\s+(?:pc|computer|system|laptop|machine)\s+been\s+(?:on|running|up)"
+                 r"|\b(?:system\s+|pc\s+|computer\s+)?uptime\b"
+                 r"|when\s+did\s+(?:i|my\s+pc|the\s+pc|my\s+computer)\s+last\s+(?:restart|reboot|boot|turn\s+on)", t):
+        return ("uptime",)
+
+    # ── Is <app> running ─────────────────────────────────────────────────────
+    _run = re.fullmatch(r"is\s+(?:the\s+)?(.+?)\s+(?:running|open)(?:\s+right\s+now|\s+still)?", t)
+    if _run and (_run.group(1) in APP_MAP or _run.group(1) in APP_NAMES):
+        return ("is_running", _run.group(1))
+
+    # ── Last screenshot (before the screenshot-taking rule) ──────────────────
+    if re.fullmatch(r"(?:open|show)(?:\s+me)?\s+(?:my\s+|the\s+)?(?:last|latest|most\s+recent|newest|recent)\s+screenshot", t):
+        return ("open_screenshot", "file")
+    if re.fullmatch(r"(?:open|show)(?:\s+me)?\s+(?:my\s+|the\s+)?screenshots(?:\s+folder)?", t):
+        return ("open_screenshot", "folder")
 
     # ── Calendar ─────────────────────────────────────────────────────────────
     if (re.search(r"\b(?:my\s+)?(?:calendar|schedule|agenda|plans)\b", t)
@@ -705,8 +785,9 @@ def parse_intent(text: str) -> tuple:
                               "tell me the time", "got the time", "current time",
                               "time is it"]):
         return ("time", None)
-    if any(w in t for w in ["what day", "what's the date", "today's date",
-                              "what date is it", "current date"]):
+    if (any(w in t for w in ["what day", "what's the date", "today's date",
+                              "what date is it", "current date"])
+            and not re.search(r"\bwhat\s+(?:day|date)\s+(?:is|does|will|was)\s+(?!it\b|today\b|tomorrow\b)", t)):
         return ("date", None)
 
     # ── System power ──────────────────────────────────────────────────────────
@@ -719,8 +800,10 @@ def parse_intent(text: str) -> tuple:
         return ("restart", None)
     if _SLEEP_RE.fullmatch(t):
         return ("sleep", None)
-    if any(w in t for w in ["lock screen", "lock the screen",
-                              "lock computer", "lock the computer"]):
+    if (any(w in t for w in ["lock screen", "lock the screen",
+                              "lock computer", "lock the computer"])
+            or re.fullmatch(r"lock\s+(?:the\s+|my\s+|this\s+)?(?:pc|computer|workstation|laptop|screen|desktop)(?:\s+now)?"
+                            r"|lock\s+(?:it|up|everything)(?:\s+up)?", t)):
         return ("lock", None)
 
     # ── Screenshot ────────────────────────────────────────────────────────────
@@ -1094,7 +1177,9 @@ def parse_intent(text: str) -> tuple:
                                "recognize this song", "song recognition",
                                "what is this song", "find this song"])
             or re.search(r"what(?:'?s|\s+is)\s+(?:this|the)\s+(?:song|music|track)", t)
-            or re.search(r"(?:what|which)\s+(?:song|music|track)\s+is\s+(?:this|that|playing)", t)):
+            or re.search(r"(?:what|which)\s+(?:song|music|track)\s+is\s+(?:this|that|playing)", t)
+            or re.fullmatch(r"who\s+(?:sings|sang|is\s+singing|made|performs)\s+this(?:\s+song|\s+track)?"
+                            r"|(?:what|which)\s+(?:artist|band|singer)\s+is\s+this", t)):
         return ("identify_music", None)
 
     if (any(w in t for w in ["what anime song is this", "find the anime music",
