@@ -56,6 +56,7 @@ Jarvis/
 │   ├── info.py            # live info via free APIs: weather, currency, crypto, stocks,
 │   │                      #   F1 data, translate, morning briefing
 │   ├── timers.py          # timer, stopwatch, reminder (IPC to timer_app.py via JSON)
+│   ├── routines.py        # multi-step routines ("goodnight"); lazy-imports other handlers
 │   ├── notes.py           # note/read/clear notes (plain text file)
 │   └── misc.py            # math, unit convert, define, Wikipedia, news, jokes, random
 │
@@ -126,6 +127,8 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **Shared state** lives in `state.py`. Write via `state.xxx = value` (module-singleton pattern). Never use `global` across module boundaries.
 - **`process_command(text)`** in `handlers/__init__.py` is the single entry point for all voice commands. Call it from anywhere; it's thread-safe.
 - **pystray must run on the main thread** — `tray.run(setup=...)` is always the last call in `jarvis.py`.
+- **Steam games** are read from every Steam library at `config.py` import (`STEAM_GAMES`, name→appid) and launched via `steam://rungameid/`. `intent_parser.match_steam_game()` is deliberately strict — single words ("monster") must stay Spotify songs.
+- **Game Bar** powers "clip that" / game screenshots / recording: hotkeys, then confirm by watching `captures_dir()` for a new file (snapshot diff, not mtimes).
 - **App paths** are resolved at `config.py` import time via `APP_MAP`. To add a new app: add to `APP_NAMES`, add candidate paths to `APP_EXTRA_CANDIDATES`.
 - **IPC with timer_app.py** uses JSON queue files under `BASE_DIR` — paths defined in `config.py` as `_TIMER_CMD_FILE` / `_TIMER_RESP_FILE`.
 - **TTS caching**: `tts.py` caches edge-tts output by MD5 of the text string in `.tts_cache/`. Quips are pre-cached at startup.
