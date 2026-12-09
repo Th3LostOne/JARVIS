@@ -122,9 +122,19 @@ class Routing(unittest.TestCase):
         ("start jarvis with windows", ("autostart", "on")),
         ("stop launching on startup", ("autostart", "off")),
         ("does jarvis start with windows", ("autostart", "status")),
+        ("did the senators win", ("sports", "result", "senators", None)),
+        ("did the sens win last night", ("sports", "result", "sens", None)),
+        ("when's the next leafs game", ("sports", "next", "leafs", None)),
+        ("did the kings basketball win", ("sports", "result", "kings", "nba")),
+        ("nhl scores", ("sports", "scoreboard", None, "nhl")),
+        ("pause the timer", ("timer_ctl", "pause", None)),
+        ("add 5 minutes to the timer", ("timer_ctl", "add", "5 minutes")),
+        ("what's on my calendar tomorrow", ("calendar", "tomorrow")),
+        ("what's my next meeting", ("calendar", "next")),
+        ("am i free today", ("calendar", "today")),
     ]
     # Things that must fall through to the AI rather than hijack a command.
-    TO_AI = ["what type of music is this", "what's wrong with my code", "explain quantum physics", "lapse of judgement",
+    TO_AI = ["did you win", "how did i do", "when do i play next", "what type of music is this", "what's wrong with my code", "explain quantum physics", "lapse of judgement",
              "how long until it's done", "is something wrong with the car",
              "how many days till the weekend"]
 

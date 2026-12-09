@@ -4,7 +4,7 @@ import difflib
 
 from config import (
     APP_NAMES, APP_MAP, SITE_MAP, FOLDER_MAP, SEQUENCES, DISCORD_VOICE_CHANNELS,
-    TRANSLATE_LANGS, CURRENCY_NAMES, CRYPTO_IDS, MARKET_INDEXES, STEAM_GAMES,
+    TRANSLATE_LANGS, CURRENCY_NAMES, CRYPTO_IDS, MARKET_INDEXES, STEAM_GAMES, SPORTS_TEAMS, SPORTS_ALIASES, SPORTS_LEAGUE_WORDS,
 )
 
 # ── Action-verb synonym groups ────────────────────────────────────────────────
@@ -75,6 +75,45 @@ def _steam_request(t: str):
         return None
     hit = match_steam_game(m.group(1))
     return ("steam_game", hit[0], hit[1]) if hit else None
+
+
+# ── Sports teams by spoken name ──────────────────────────────────────────────
+_TEAM_NAMES = ({full.lower() for _, _, full, _ in SPORTS_TEAMS}
+               | {nick for _, _, _, nick in SPORTS_TEAMS} | set(SPORTS_ALIASES))
+
+
+def _team_phrase(text: str):
+    """'the ottawa senators' / 'sens' / 'leafs hockey' → (team words, league or None)."""
+    words = re.sub(r"^(?:the|my)\s+", "", text.strip())
+    league = None
+    m = re.search(r"\s+(nhl|hockey|nba|basketball|nfl|football|mlb|baseball)(?:\s+team)?$", words)
+    if m:
+        league, words = SPORTS_LEAGUE_WORDS[m.group(1)], words[:m.start()]
+    words = re.sub(r"\s+(?:game|team)$", "", words)
+    return (words, league) if words in _TEAM_NAMES else None
+
+
+def _sports_request(t: str):
+    t = re.sub(r"\s+(?:last night|tonight|today|yesterday)$", "", t)
+    for rx, kind in (
+            (r"(?:did|do)\s+(?:the\s+)?(.+?)\s+(?:win|lose)(?:\s+.*)?", "result"),
+            (r"how\s+(?:did|are|is|were)\s+(?:the\s+)?(.+?)\s+(?:do|doing|playing|did)", "result"),
+            (r"what(?:'s|\s+is|\s+was)\s+the\s+(?:score\s+(?:of|in|for)\s+(?:the\s+)?(.+?)|(.+?)\s+score)", "result"),
+            (r"(?:the\s+)?(.+?)\s+score", "result"),
+            (r"when\s+(?:do|does|is|are)\s+(?:the\s+)?(.+?)\s+(?:play(?:ing)?|on)(?:\s+next)?", "next"),
+            (r"when(?:'s|\s+is)\s+the\s+next\s+(.+?)\s+game", "next"),
+            (r"when(?:'s|\s+is)\s+the\s+(.+?)\s+(?:next\s+)?game", "next"),
+            (r"(?:the\s+)?(.+?)\s+next\s+game", "next")):
+        m = re.fullmatch(rx, t)
+        if m:
+            team = _team_phrase(next(g for g in m.groups() if g))
+            if team:
+                return ("sports", kind, team[0], team[1])
+    m = re.fullmatch(r"(?:what\s+are\s+the\s+|give me the\s+|tonight's\s+|today's\s+)?"
+                     r"(nhl|hockey|nba|basketball|nfl|football|mlb|baseball)\s+scores(?:\s+tonight|\s+today)?", t)
+    if m:
+        return ("sports", "scoreboard", None, SPORTS_LEAGUE_WORDS[m.group(1)])
+    return None
 
 
 # Apps whose volume can be set on their own ("turn down discord").
@@ -308,6 +347,7 @@ _FUZZY_CANONICAL_COMMANDS = (
     "like this song", "speed test", "what's my ping", "how much storage",
     "clip that", "open my clips", "goodnight", "turn off my monitors",
     "start recording", "stop recording", "play my liked songs", "open my latest download",
+    "nhl scores", "pause the timer", "resume the timer", "what's on my calendar today",
 )
 
 
@@ -475,6 +515,38 @@ def parse_intent(text: str) -> tuple:
                     r"|(?:i'?m|i\s+am)\s+(?:going|off|heading)\s+to\s+bed(?:\s+now)?"
                     r"|(?:i'?m|i\s+am)\s+(?:going|heading)\s+to\s+sleep(?:\s+now)?|bedtime", t):
         return ("goodnight", None)
+
+    # ── Calendar ─────────────────────────────────────────────────────────────
+    if (re.search(r"\b(?:my\s+)?(?:calendar|schedule|agenda|plans)\b", t)
+            and re.search(r"\b(?:what(?:'s|\s+is)|what\s+do\s+i\s+have|read|check|show|tell\s+me|on\s+my|my)\b", t)
+            and not _has_any(t, ("open", "add", "create", "schedule a", "settings"))):
+        when = ("tomorrow" if "tomorrow" in t else
+                "week" if _has_any(t, ("this week", "the week", "week")) else
+                "next" if re.search(r"\bnext\b", t) else "today")
+        return ("calendar", when)
+    if re.fullmatch(r"what(?:'s|\s+is)\s+my\s+next\s+(?:event|meeting|class|appointment|thing)"
+                    r"|when(?:'s|\s+is)\s+my\s+next\s+(?:event|meeting|class|appointment)"
+                    r"|what\s+do\s+i\s+have\s+next", t):
+        return ("calendar", "next")
+    _anyday = re.fullmatch(r"(?:do\s+i\s+have\s+(?:anything|any\s+(?:plans|meetings|events|classes))|am\s+i\s+(?:free|busy))"
+                           r"(?:\s+on)?\s+(today|tomorrow|this\s+week)", t)
+    if _anyday:
+        return ("calendar", {"this week": "week"}.get(_anyday.group(1), _anyday.group(1)))
+
+    # ── Sports scores (before Steam/Spotify: "how did the kings do") ────────
+    _spt = _sports_request(t)
+    if _spt:
+        return _spt
+
+    # ── Timer controls ───────────────────────────────────────────────────────
+    if re.fullmatch(r"(?:pause|hold|freeze)\s+(?:the\s+|my\s+)?timers?", t):
+        return ("timer_ctl", "pause", None)
+    if re.fullmatch(r"(?:resume|unpause|continue|restart)\s+(?:the\s+|my\s+)?timers?", t):
+        return ("timer_ctl", "resume", None)
+    _tadd = re.fullmatch(r"(?:add|put)\s+(.+?)\s+(?:to|on)\s+(?:the\s+|my\s+)?timer"
+                         r"|(?:extend|add to)\s+(?:the\s+|my\s+)?timer\s+(?:by\s+)?(.+)", t)
+    if _tadd:
+        return ("timer_ctl", "add", _tadd.group(1) or _tadd.group(2))
 
     # ── Steam games ("launch monster hunter wilds", "play subnautica two") ──
     _sg = _steam_request(t)

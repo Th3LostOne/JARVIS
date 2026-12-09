@@ -58,6 +58,7 @@ Jarvis/
 │   │                      #   F1 data, translate, morning briefing
 │   ├── timers.py          # timer, stopwatch, reminder (IPC to timer_app.py via JSON)
 │   ├── routines.py        # multi-step routines ("goodnight"); lazy-imports other handlers
+│   ├── agenda.py          # calendar from private iCal links (CALENDAR_ICS_URL), used by briefing
 │   ├── notes.py           # note/read/clear notes (plain text file)
 │   └── misc.py            # math, unit convert, define, Wikipedia, news, jokes, random
 │

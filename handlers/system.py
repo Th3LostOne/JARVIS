@@ -494,41 +494,50 @@ def handle_ping_test() -> None:
 
 def _download_mbps(seconds: float = 6.0) -> float:
     """One keep-alive connection, back-to-back 25 MB downloads (Cloudflare caps a
-    single request at ~100 MB and throttles bursts of parallel ones)."""
-    total = 0
-    t0 = time.perf_counter()
-    deadline = t0 + seconds
+    single request at ~100 MB and throttles bursts of parallel ones). Cloudflare
+    sometimes stalls a request outright, so a stall is dropped after 4 s and
+    retried; the clock only counts time spent actually receiving data."""
+    total, active = 0, 0.0
+    hard_stop = time.perf_counter() + seconds + 12       # never more than ~18 s overall
     with requests.Session() as sess:
-        while time.perf_counter() < deadline:
+        while active < seconds and time.perf_counter() < hard_stop:
             try:
-                with sess.get(f"{_CF}/__down?bytes=25000000", stream=True, timeout=10) as r:
+                with sess.get(f"{_CF}/__down?bytes=25000000", stream=True, timeout=(4, 4)) as r:
                     if r.status_code != 200:
                         break
+                    t = time.perf_counter()
                     for chunk in r.iter_content(262144):
                         total += len(chunk)
-                        if time.perf_counter() > deadline:
+                        now = time.perf_counter()
+                        active += now - t
+                        t = now
+                        if active >= seconds:
                             break
             except requests.RequestException:
-                break
-    el = min(time.perf_counter(), deadline) - t0
-    return total * 8 / el / 1e6 if el > 0 else 0.0
+                continue                                  # stalled — try a fresh request
+    return total * 8 / active / 1e6 if active > 0.5 else 0.0
 
 
 def _upload_mbps(seconds: float = 5.0) -> float | None:
-    """None if no upload completed (Cloudflare throttles repeated tests)."""
-    payload = b"0" * 2**20                 # 1 MB posts until time runs out
-    sent, t0 = 0, time.perf_counter()
+    """None if no upload completed (Cloudflare stalls or throttles uploads at times).
+    Only time spent on successful posts counts; ~15 s hard stop either way."""
+    payload = b"0" * 2**20                 # 1 MB posts
+    sent, active = 0, 0.0
+    hard_stop = time.perf_counter() + seconds + 10
     with requests.Session() as sess:
-        while time.perf_counter() - t0 < seconds:
+        while active < seconds and time.perf_counter() < hard_stop:
+            t = time.perf_counter()
             try:
-                r = sess.post(f"{_CF}/__up", data=payload, timeout=(5, 8))
-                if r.status_code != 200:
-                    break
+                r = sess.post(f"{_CF}/__up", data=payload, timeout=(4, 6))
             except requests.RequestException:
+                if not sent:
+                    continue                      # stalled before any success — retry
+                break
+            if r.status_code != 200:
                 break
             sent += len(payload)
-    el = time.perf_counter() - t0
-    return sent * 8 / el / 1e6 if sent and el else None
+            active += time.perf_counter() - t
+    return sent * 8 / active / 1e6 if sent and active > 0 else None
 
 
 def handle_speed_test() -> None:

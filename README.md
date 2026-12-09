@@ -74,6 +74,9 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 - **Sky:** sunrise, sunset and daylight length; air quality index.
 - **Holidays:** next public holiday for your province or state, and countdowns
   ("how many days until christmas").
+- **Sports:** "did the senators win", "when do the leafs play next", "nhl scores" (NHL, NBA, NFL, MLB).
+- **Calendar:** "what's on my calendar today", "what's my next meeting" from any private iCal link
+  (Google, Outlook, iCloud); included in the morning briefing.
 - **Language:** translate a phrase (result is copied to the clipboard).
 - **Morning briefing:** date, weather, next F1 race and note count in one go.
 - **News:** live world headlines narrated by the AI.
@@ -81,6 +84,7 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 ### Time and productivity
 
 - Timers, stopwatch with laps, and reminders: "remind me to stretch in 20 minutes".
+  "Pause the timer", "add 5 minutes to the timer".
 - Clock-time reminders and alarms: "remind me at 5:30 pm to call mom",
   "wake me up at 6:30 tomorrow".
 - Voice notes: "note that…", "read my notes", "clear my notes".
@@ -170,6 +174,8 @@ flowchart TD
 | Yahoo Finance (unofficial) | Stocks and indexes | No |
 | Jolpica | Formula 1 data | No |
 | Nager.Date | Public holidays | No |
+| ESPN (public site API) | Sports scores and schedules | No |
+| Your calendar's iCal link | Calendar (optional) | Private link, no account needed |
 | Cloudflare speed test | Internet speed test | No |
 | MyMemory | Translation | No |
 | ipinfo.io | Home location | No |
@@ -216,6 +222,7 @@ SPOTIFY_CLIENT_SECRET = ""
 DISCORD_CLIENT_ID     = ""   # discord.com/developers — for joining voice channels
 DISCORD_CLIENT_SECRET = ""
 WOLFRAM_APP_ID        = ""   # developer.wolframalpha.com — factual answers
+CALENDAR_ICS_URL      = ""   # your calendar's private iCal link(s), space-separated
 ```
 
 Environment variables with the same names override the file. Everything else works

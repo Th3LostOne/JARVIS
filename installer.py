@@ -52,6 +52,8 @@ PACKAGES = [
     ("shazamio",          "shazamio           —  song recognition"),
     ("pyaudiowpatch",     "PyAudioWPatch      —  system-audio capture"),
     ("pypresence",        "pypresence         —  Discord voice join"),
+    ("icalendar",         "icalendar          —  calendar"),
+    ("recurring-ical-events", "recurring-ical-events  —  repeating calendar events"),
 ]
 
 

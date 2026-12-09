@@ -60,6 +60,8 @@ _OPTIONAL_PKGS = [
     ("shazamio", "shazamio", "song recognition"),
     ("pyaudiowpatch", "PyAudioWPatch", "system-audio capture"),
     ("pypresence", "pypresence", "Discord voice join"),
+    ("icalendar", "icalendar", "calendar"),
+    ("recurring_ical_events", "recurring-ical-events", "calendar (repeating events)"),
     ("demucs", "demucs", "anime OST vocal removal"),
     ("torch", "torch", "anime OST vocal removal"),
 ]
@@ -71,6 +73,7 @@ _WEB_APIS = [
     ("Yahoo Finance (stocks)", "https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC?range=1d&interval=1d", INFO_UA),
     ("Jolpica (F1)", "https://api.jolpi.ca/ergast/f1/current.json?limit=1", {"User-Agent": "JARVIS/2.0"}),
     ("Cloudflare (speed test)", "https://speed.cloudflare.com/__down?bytes=1000", None),
+    ("ESPN (sports scores)", "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard", {"User-Agent": "JARVIS/2.0"}),
     ("Nager.Date (holidays)", "https://date.nager.at/api/v3/AvailableCountries", None),
     ("MyMemory (translate)", "https://api.mymemory.translated.net/get?q=hi&langpair=en|fr", None),
     ("ipinfo (location)", "https://ipinfo.io/json", None),
@@ -343,8 +346,15 @@ def _check_ai(rep: Report) -> None:
 
 def _check_services(rep: Report) -> None:
     rep.section("Web services")
+    def probe(api):
+        ok, detail = _http_ok(api[1], api[2])
+        if not ok and "timed out" in detail:            # one retry: some free APIs stall at random
+            ok, detail = _http_ok(api[1], api[2])
+            detail += " (after a retry)" if ok else ""
+        return api[0], ok, detail
+
     with ThreadPoolExecutor(max_workers=len(_WEB_APIS)) as pool:
-        results = list(pool.map(lambda a: (a[0], *_http_ok(a[1], a[2])), _WEB_APIS))
+        results = list(pool.map(probe, _WEB_APIS))
     for name, ok, detail in results:
         rep.add(OK if ok else WARN, name, detail,
                 "" if ok else "That feature will say it's unavailable until this recovers")
@@ -370,6 +380,18 @@ def _check_services(rep: Report) -> None:
     else:
         rep.add(WARN, "Spotify", "no client ID/secret in local_secrets.py",
                 "Playlist saving won't work")
+    try:
+        from config import CALENDAR_ICS_URLS
+        if CALENDAR_ICS_URLS:
+            from handlers.agenda import _calendars
+            n = len(_calendars())
+            rep.add(OK if n == len(CALENDAR_ICS_URLS) else WARN, "Calendar",
+                    f"{n}/{len(CALENDAR_ICS_URLS)} calendar link(s) readable",
+                    "" if n == len(CALENDAR_ICS_URLS) else "Check CALENDAR_ICS_URL in local_secrets.py")
+        else:
+            rep.add(INFO, "Calendar", "not connected (optional — CALENDAR_ICS_URL)")
+    except Exception as e:
+        rep.add(WARN, "Calendar", f"check failed ({type(e).__name__})")
     rep.add(OK if DISCORD_CLIENT_ID else WARN, "Discord",
             ("credentials set" + (", authorised" if os.path.exists(DISCORD_TOKEN_CACHE) else
                                   ", not yet authorised")) if DISCORD_CLIENT_ID

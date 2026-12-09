@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 
 from config import (
-    HOME_CITY, HOME_REGION, HOME_CURRENCY, TEMP_UNIT, INFO_UA, NOTES_FILE, TRANSLATE_LANGS,
+    HOME_CITY, HOME_REGION, HOME_CURRENCY, SPORTS_TEAMS, SPORTS_ALIASES, SPORTS_LEAGUES, TEMP_UNIT, INFO_UA, NOTES_FILE, TRANSLATE_LANGS,
 )
 from tts import speak
 
@@ -640,14 +640,19 @@ def handle_briefing() -> None:
             log.warning(f"Briefing part failed ({fn.__name__}): {e}")
             return None
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    from handlers.agenda import agenda_sentence
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
         weather = pool.submit(_safe, get_weather_sentence, None, "now")
         f1      = pool.submit(_safe, get_f1_next_sentence, 7)
         news    = pool.submit(_safe, _fetch_headlines, 1)
-        weather, f1, news = weather.result(), f1.result(), news.result()
+        agenda  = pool.submit(_safe, agenda_sentence, 0)
+        weather, f1, news, agenda = weather.result(), f1.result(), news.result(), agenda.result()
 
     if weather:
         speak(weather)
+    if agenda:
+        speak(agenda)
     if f1:
         speak(f1)
     notes = _note_count()
@@ -657,3 +662,171 @@ def handle_briefing() -> None:
         speak("Top headlines: " + ". ".join(t for t, _ in news[:3]) + ".")
     speak(random.choice(["That's the rundown.", "That's everything.", "All caught up."]))
     log.info("Briefing delivered.")
+
+
+# ── Sports (ESPN public site API — free, no key) ──────────────────────────────
+_ESPN = "https://site.api.espn.com/apis/site/v2/sports"
+
+
+def _espn(path: str) -> dict:
+    r = requests.get(f"{_ESPN}/{path}", timeout=_TIMEOUT, headers={"User-Agent": "JARVIS/2.0"})
+    r.raise_for_status()
+    return r.json()
+
+
+def _team_candidates(words: str, league: str | None) -> list:
+    nick = SPORTS_ALIASES.get(words, words)
+    return [(lg, tid, full) for lg, tid, full, n in SPORTS_TEAMS
+            if (n == nick or full.lower() == words) and (league is None or lg == league)]
+
+
+def _score(c: dict) -> int:
+    sc = c.get("score")
+    if isinstance(sc, dict):
+        sc = sc.get("value")
+    try:
+        return int(float(sc))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _event_dt(e: dict) -> datetime.datetime:
+    return datetime.datetime.fromisoformat(e["date"].replace("Z", "+00:00"))
+
+
+def _local_when(dt: datetime.datetime) -> str:
+    """Upcoming game time, spoken: 'tonight at 7 PM', 'tomorrow at 1:35 PM', 'Friday at…'."""
+    loc = dt.astimezone()
+    today = datetime.datetime.now().astimezone().date()
+    days = (loc.date() - today).days
+    clock = f"{loc:%I:%M %p}".lstrip("0").replace(":00 ", " ")
+    if days == 0:
+        return f"{'tonight' if loc.hour >= 17 else 'today'} at {clock}"
+    if days == 1:
+        return f"tomorrow{' night' if loc.hour >= 17 else ''} at {clock}"
+    if 1 < days < 7:
+        return f"{loc:%A} at {clock}"
+    return f"{loc:%B} {_ordinal(loc.day)} at {clock}"
+
+
+def _ago(dt: datetime.datetime) -> str:
+    """Finished game, spoken: 'last night', 'earlier today', 'on Saturday', 'on November 3rd'."""
+    loc = dt.astimezone()
+    days = (datetime.datetime.now().astimezone().date() - loc.date()).days
+    if days == 0:
+        return "earlier today" if loc.hour < 17 else "tonight"
+    if days == 1:
+        return "last night" if loc.hour >= 17 else "yesterday"
+    if days < 7:
+        return f"on {loc:%A}"
+    return f"on {loc:%B} {_ordinal(loc.day)}"
+
+
+def _team_schedule(lg: str, tid: str) -> list:
+    return _espn(f"{SPORTS_LEAGUES[lg]}/teams/{tid}/schedule").get("events", [])
+
+
+def _pick_team(cands: list) -> tuple:
+    """Shared nicknames (Kings, Rangers…): the team whose games are nearest to now."""
+    if len(cands) == 1:
+        return cands[0], _team_schedule(cands[0][0], cands[0][1])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    best, best_gap, best_events = cands[0], None, []
+    for cand in cands:
+        try:
+            ev = _team_schedule(cand[0], cand[1])
+        except Exception:
+            continue
+        gaps = [abs((_event_dt(e) - now).total_seconds()) for e in ev]
+        gap = min(gaps) if gaps else 1e12
+        if best_gap is None or gap < best_gap:
+            best, best_gap, best_events = cand, gap, ev
+    return best, best_events
+
+
+def _describe_game(e: dict, tid: str, full: str) -> str:
+    comp = e["competitions"][0]
+    st = comp["status"]["type"]
+    us = next(c for c in comp["competitors"] if c["team"]["id"] == tid)
+    them = next(c for c in comp["competitors"] if c["team"]["id"] != tid)
+    opp = them["team"].get("shortDisplayName") or them["team"]["displayName"]
+    a, b = _score(us), _score(them)
+    nick = full.split()[-1] if full.split()[-1] not in ("Sox", "Jays", "Leafs", "Wings", "Knights", "Jackets", "Blazers") \
+        else " ".join(full.split()[-2:])
+    if st.get("state") == "in":
+        lead = "lead" if a > b else "trail" if a < b else "are tied with"
+        detail = comp["status"]["type"].get("shortDetail", "")
+        return (f"The {nick} {lead} the {opp} {max(a, b)} to {min(a, b)}, {detail}."
+                if a != b else f"The {nick} are tied with the {opp} at {a}, {detail}.")
+    if st.get("completed"):
+        when = _ago(_event_dt(e))
+        if a == b:
+            return f"The {nick} tied the {opp} {a} all, {when}."
+        ot = " in overtime" if "OT" in st.get("shortDetail", "") else \
+             " in a shootout" if "SO" in st.get("shortDetail", "") else ""
+        verb = "beat" if a > b else "lost to"
+        return f"The {nick} {verb} the {opp} {max(a, b)} to {min(a, b)}{ot}, {when}."
+    return f"The {nick} play the {opp} {_local_when(_event_dt(e))}."
+
+
+def handle_sports(kind: str, team: str | None = None, league: str | None = None) -> None:
+    try:
+        if kind == "scoreboard":
+            _sports_scoreboard(league)
+            return
+        cands = _team_candidates(team, league)
+        if not cands:
+            speak(f"I don't know a team called {team}.")
+            return
+        (lg, tid, full), events = _pick_team(cands)
+        if not events:
+            speak(f"I couldn't find the {full} schedule.")
+            return
+        now = datetime.datetime.now(datetime.timezone.utc)
+        live = [e for e in events if e["competitions"][0]["status"]["type"].get("state") == "in"]
+        done = [e for e in events if e["competitions"][0]["status"]["type"].get("completed")]
+        upcoming = sorted((e for e in events if not e["competitions"][0]["status"]["type"].get("completed")
+                           and _event_dt(e) > now - datetime.timedelta(hours=1)), key=_event_dt)
+        if kind == "next":
+            if live:
+                speak("They're playing right now. " + _describe_game(live[0], tid, full))
+            elif upcoming:
+                speak(_describe_game(upcoming[0], tid, full))
+            else:
+                speak(f"The {full} have no games scheduled.")
+            return
+        if live:
+            speak(_describe_game(live[0], tid, full))
+        elif done:
+            msg = _describe_game(max(done, key=_event_dt), tid, full)
+            if upcoming and (_event_dt(upcoming[0]) - now).days < 3:
+                msg += " Next: " + _describe_game(upcoming[0], tid, full).split(" play ", 1)[-1]
+            speak(msg)
+        else:
+            speak(f"The {full} haven't played yet this season.")
+        log.info(f"Sports {kind}: {full}")
+    except Exception as e:
+        log.warning(f"Sports lookup failed: {e}")
+        speak("I couldn't reach the scores right now.")
+
+
+def _sports_scoreboard(league: str) -> None:
+    events = _espn(f"{SPORTS_LEAGUES[league]}/scoreboard").get("events", [])
+    if not events:
+        speak(f"No {league.upper()} games today.")
+        return
+    lines = []
+    for e in events[:6]:
+        comp = e["competitions"][0]
+        st = comp["status"]["type"]
+        home = next(c for c in comp["competitors"] if c["homeAway"] == "home")
+        away = next(c for c in comp["competitors"] if c["homeAway"] == "away")
+        h, a = home["team"]["shortDisplayName"], away["team"]["shortDisplayName"]
+        if st.get("state") == "pre":
+            lines.append(f"{a} at {h}, {_event_dt(e).astimezone():%I:%M}".replace(", 0", ", "))
+        else:
+            lines.append(f"{a} {_score(away)}, {h} {_score(home)}"
+                         + ("" if st.get("completed") else " live"))
+    more = f" And {len(events) - 6} more." if len(events) > 6 else ""
+    speak(f"{len(events)} {league.upper()} game{'s' * (len(events) != 1)} today. "
+          + ". ".join(lines) + "." + more)

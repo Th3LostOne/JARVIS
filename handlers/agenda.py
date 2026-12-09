@@ -1,0 +1,155 @@
+"""Calendar from private iCal links ("what's on my calendar today").
+
+Works with Google, Outlook, iCloud — anything that publishes an .ics link. The
+links live in local_secrets.py (CALENDAR_ICS_URL); recurring events are expanded
+with recurring_ical_events. Feeds are cached for 10 minutes.
+"""
+import datetime
+import logging
+import threading
+import time
+
+import requests
+
+from config import CALENDAR_ICS_URLS
+from tts import speak
+
+log = logging.getLogger("JARVIS")
+
+_CACHE_SECS = 600
+_cache: dict = {}            # url → (fetched_at, icalendar.Calendar)
+_lock = threading.Lock()
+
+
+def configured() -> bool:
+    return bool(CALENDAR_ICS_URLS)
+
+
+def _calendars() -> list:
+    import icalendar
+    cals = []
+    with _lock:
+        for url in CALENDAR_ICS_URLS:
+            hit = _cache.get(url)
+            if hit and time.time() - hit[0] < _CACHE_SECS:
+                cals.append(hit[1])
+                continue
+            try:
+                url_ = url.replace("webcal://", "https://", 1)
+                r = requests.get(url_, timeout=10)
+                r.raise_for_status()
+                cal = icalendar.Calendar.from_ical(r.content)
+                _cache[url] = (time.time(), cal)
+                cals.append(cal)
+            except Exception as e:
+                log.warning(f"Calendar fetch failed ({len(url)}-char link): {type(e).__name__}: {e}")
+                if hit:
+                    cals.append(hit[1])         # stale beats nothing
+    return cals
+
+
+def _as_local(v) -> tuple:
+    """(aware local datetime, all_day)."""
+    if isinstance(v, datetime.datetime):
+        if v.tzinfo is None:
+            v = v.astimezone()
+        return v.astimezone(), False
+    return datetime.datetime.combine(v, datetime.time()).astimezone(), True
+
+
+def events_between(start: datetime.datetime, end: datetime.datetime) -> list:
+    """[{'start', 'end', 'title', 'all_day', 'where'}] sorted by start."""
+    import recurring_ical_events
+    out, seen = [], set()
+    for cal in _calendars():
+        for ev in recurring_ical_events.of(cal).between(start, end):
+            if str(ev.get("STATUS", "")).upper() == "CANCELLED":
+                continue
+            s, all_day = _as_local(ev.decoded("DTSTART"))
+            e = _as_local(ev.decoded("DTEND"))[0] if ev.get("DTEND") else s
+            title = str(ev.get("SUMMARY", "Untitled event")).strip()
+            key = (title, s)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"start": s, "end": e, "title": title, "all_day": all_day,
+                        "where": str(ev.get("LOCATION", "")).split(",")[0].strip()})
+    return sorted(out, key=lambda x: (not x["all_day"], x["start"]))
+
+
+def _clock(dt: datetime.datetime) -> str:
+    return f"{dt:%I:%M %p}".lstrip("0").replace(":00 ", " ")
+
+
+def _day_bounds(offset: int) -> tuple:
+    d = datetime.date.today() + datetime.timedelta(days=offset)
+    start = datetime.datetime.combine(d, datetime.time()).astimezone()
+    return start, start + datetime.timedelta(days=1)
+
+
+def _describe(evs: list) -> str:
+    parts = []
+    for e in evs[:5]:
+        if e["all_day"]:
+            parts.append(f"{e['title']}, all day")
+        else:
+            parts.append(f"{e['title']} at {_clock(e['start'])}")
+    more = f", and {len(evs) - 5} more" if len(evs) > 5 else ""
+    return "; ".join(parts) + more
+
+
+def agenda_sentence(offset: int = 0, upcoming_only: bool = True) -> str | None:
+    """For the briefing: 'You have 2 events today: …' — None if not configured."""
+    if not configured():
+        return None
+    start, end = _day_bounds(offset)
+    now = datetime.datetime.now().astimezone()
+    evs = events_between(max(start, now) if (offset == 0 and upcoming_only) else start, end)
+    if offset == 0 and upcoming_only:
+        evs = [e for e in evs if e["all_day"] or e["end"] > now]
+    day = "today" if offset == 0 else "tomorrow"
+    if not evs:
+        return f"Nothing on your calendar {day}{' for the rest of the day' if offset == 0 and now.hour >= 12 else ''}."
+    n = len(evs)
+    return f"You have {n} event{'s' * (n != 1)} {day}: {_describe(evs)}."
+
+
+def handle_calendar(when: str = "today") -> None:
+    if not configured():
+        speak("Your calendar isn't connected yet. Paste your calendar's private iCal link "
+              "into local secrets, under CALENDAR_ICS_URL.")
+        return
+    try:
+        now = datetime.datetime.now().astimezone()
+        if when == "next":
+            evs = [e for e in events_between(now, now + datetime.timedelta(days=30))
+                   if not e["all_day"] and e["start"] >= now - datetime.timedelta(minutes=5)]
+            if not evs:
+                speak("Nothing coming up in the next month.")
+                return
+            e = evs[0]
+            mins = int((e["start"] - now).total_seconds() // 60)
+            when_txt = ("now" if mins <= 0 else f"in {mins} minutes" if mins < 60 else
+                        f"at {_clock(e['start'])}" if e["start"].date() == now.date() else
+                        f"tomorrow at {_clock(e['start'])}" if (e["start"].date() - now.date()).days == 1 else
+                        f"{e['start']:%A} at {_clock(e['start'])}")
+            where = f", in {e['where']}" if e["where"] else ""
+            speak(f"Next up: {e['title']}, {when_txt}{where}.")
+        elif when == "week":
+            start = now
+            evs = events_between(start, start + datetime.timedelta(days=7))
+            if not evs:
+                speak("Your week is clear.")
+                return
+            by_day: dict = {}
+            for e in evs:
+                by_day.setdefault(e["start"].date(), []).append(e)
+            parts = [f"{'Today' if d == now.date() else f'{d:%A}'}: {_describe(v)}"
+                     for d, v in sorted(by_day.items())[:5]]
+            speak(f"{len(evs)} events this week. " + ". ".join(parts) + ".")
+        else:
+            speak(agenda_sentence(1 if when == "tomorrow" else 0, upcoming_only=False))
+        log.info(f"Calendar: {when}")
+    except Exception as e:
+        log.warning(f"Calendar failed: {type(e).__name__}: {e}")
+        speak("I couldn't read your calendar right now.")

@@ -37,7 +37,7 @@ echo [+] Installing system-control packages...
 %PY% -m pip install pycaw screen-brightness-control pyperclip --quiet
 
 echo [+] Installing integrations (Spotify, Shazam, Discord)...
-%PY% -m pip install spotipy shazamio pypresence --quiet
+%PY% -m pip install spotipy shazamio pypresence icalendar recurring-ical-events --quiet
 
 echo.
 set /p DEMUCS="[?] Install Demucs + PyTorch for anime OST vocal removal? (~1 GB) [y/N]: "

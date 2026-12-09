@@ -422,6 +422,8 @@
   "stop stopwatch"              Stops and speaks elapsed time
   "check stopwatch"             Speaks elapsed time without stopping
   "reset stopwatch"             Clears the stopwatch
+  "pause the timer"             Pauses running timers ("resume the timer")
+  "add 5 minutes to the timer"  Extends the one finishing soonest
   "lap" / "stopwatch lap"       Records a lap
 
 ════════════════════════════════════════════════════════════════════
@@ -475,6 +477,19 @@
   "how many days until christmas"   Countdown — also halloween, easter,
                                     new year's, any public holiday
   "is today a holiday"          Also "is tomorrow a holiday"
+
+  Sports (NHL, NBA, NFL, MLB — ESPN, no key):
+  "did the senators win"        Live score, or the last result + next game
+  "how did the leafs do"        Nicknames work: sens, habs, jays, niners…
+  "when do the raptors play next"   Next game in your time zone
+  "did the kings basketball win"    Add the sport when a name is shared
+  "nhl scores" / "nba scores"   Today's games around the league
+
+  Calendar (needs your private iCal link in local_secrets.py):
+  "what's on my calendar today" / "tomorrow" / "this week"
+  "what's my next meeting"      Also "what do i have next"
+  "am i free tomorrow"          Also "do i have anything today"
+  The morning briefing includes today's events once it's connected.
   "what time is sunrise tomorrow"
   "sunset in tokyo"             Any city
   "what's the air quality"      Air quality index (US AQI) + advice

@@ -103,6 +103,14 @@ def _duration_label(secs: int) -> str:
     return " ".join(parts)
 
 
+def _spoken_duration(secs: int) -> str:
+    """'1 hour 30 minutes' for speech — the '1h 30m' label reads as metres aloud."""
+    mins, s_ = divmod(int(secs), 60)
+    hrs, m = divmod(mins, 60)
+    parts = [f"{v} {unit}{'s' * (v != 1)}" for v, unit in ((hrs, "hour"), (m, "minute"), (s_, "second")) if v]
+    return " ".join(parts) or "0 seconds"
+
+
 def parse_clock(text: str, now: datetime.datetime | None = None) -> datetime.datetime | None:
     """'7', '7am', '7:30 p.m.', 'noon', '9 tonight', '6 tomorrow' → next matching datetime.
 
@@ -161,7 +169,7 @@ def handle_timer(raw: str) -> None:
         speak("Couldn't parse that duration.")
         return
     label = _duration_label(secs)
-    speak(f"Timer set for {label}.")
+    speak(f"Timer set for {_spoken_duration(secs)}.")
     _timer_send({"cmd": "timer", "label": label, "secs": secs})
     log.info(f"Timer queued: {label} ({secs}s).")
 
@@ -178,7 +186,7 @@ def handle_reminder(duration_text: str, message: str) -> None:
         speak("I couldn't parse that duration.")
         return
     label = _duration_label(secs)
-    speak(f"Reminder in {label}.")
+    speak(f"Reminder in {_spoken_duration(secs)}.")
     _timer_send({"cmd": "reminder", "message": message, "secs": secs})
     log.info(f"Reminder queued in {label}: {message}")
 
@@ -207,6 +215,36 @@ def handle_reminder_at(when_text: str, message: str) -> None:
     speak(f"I'll remind you at {_clock_label(at)}.")
     _timer_send({"cmd": "reminder", "message": message, "secs": secs})
     log.info(f"Reminder queued for {at:%Y-%m-%d %H:%M}: {message}")
+
+
+def _active_timers() -> list:
+    try:
+        with open(_TIMER_STATE) as f:
+            return [t for t in json.load(f).get("timers", []) if not t.get("done")]
+    except (OSError, ValueError):
+        return []
+
+
+def handle_timer_control(action: str, amount: str | None = None) -> None:
+    timers = _active_timers()
+    if not timers:
+        speak("You don't have a timer running.")
+        return
+    if action == "pause":
+        _timer_send({"cmd": "pause_timers"})
+        speak("Timer paused." if len(timers) == 1 else f"Paused {len(timers)} timers.")
+    elif action == "resume":
+        _timer_send({"cmd": "resume_timers"})
+        speak("Timer resumed." if len(timers) == 1 else f"Resumed {len(timers)} timers.")
+    elif action == "add":
+        secs = _parse_duration(amount or "")
+        if not secs:
+            speak("How much time should I add?")
+            return
+        _timer_send({"cmd": "add_time", "secs": secs})
+        soonest = min(timers, key=lambda t: t.get("remaining", 1e9))
+        speak(f"Added {_spoken_duration(secs)}. About {_spoken_duration(int(soonest['remaining'] + secs) // 60 * 60 or secs)} left.")
+    log.info(f"Timer control: {action} {amount or ''}")
 
 
 def handle_list_timers() -> None:

@@ -768,6 +768,18 @@ class TimerApp:
                     elif act == "stop"  and     self._sw_running: self._sw_toggle()
                     elif act == "reset":                           self._sw_reset()
                     elif act == "lap":                             self._sw_lap()
+                elif c in ("pause_timers", "resume_timers"):
+                    want = c == "pause_timers"
+                    for card in self._timers.values():
+                        if not card.data.done and card.data.paused != want:
+                            card._toggle()
+                elif c == "add_time":
+                    live = [cd for cd in self._timers.values() if not cd.data.done]
+                    if live:                      # the one finishing soonest
+                        card = min(live, key=lambda cd: cd.data.remaining)
+                        secs = float(cmd["secs"])
+                        card._adj(secs)
+                        card.data.total = max(card.data.total, card.data.remaining)
                 elif c == "cancel_all_timers":
                     for card in list(self._timers.values()):
                         card._cancel()
