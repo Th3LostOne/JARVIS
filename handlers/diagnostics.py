@@ -65,6 +65,7 @@ _OPTIONAL_PKGS = [
 ]
 _WEB_APIS = [
     ("Open-Meteo (weather)", "https://api.open-meteo.com/v1/forecast?latitude=0&longitude=0&current=temperature_2m", None),
+    ("Open-Meteo (air quality)", "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=0&longitude=0&current=us_aqi", None),
     ("Frankfurter (currency)", "https://api.frankfurter.dev/v1/latest?from=USD&to=CAD", None),
     ("CoinGecko (crypto)", "https://api.coingecko.com/api/v3/ping", INFO_UA),
     ("Yahoo Finance (stocks)", "https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC?range=1d&interval=1d", INFO_UA),

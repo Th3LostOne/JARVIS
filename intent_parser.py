@@ -141,7 +141,7 @@ _FUZZY_CANONICAL_COMMANDS = (
     "tell me a joke", "repeat that",
     "good morning", "daily briefing", "next race", "f1 standings",
     "who won the last race", "unmute", "show commands", "close commands",
-    "run diagnostics", "repair jarvis",
+    "run diagnostics", "repair jarvis", "when is sunset", "air quality",
 )
 
 
@@ -360,6 +360,25 @@ def parse_intent(text: str) -> tuple:
         if _src and _dst:
             return ("currency", 1.0, _src, _dst)
 
+    # ── Sunrise / sunset, air quality (before time & weather) ───────────────────────
+    _sun = re.search(r"\b(sunrise|sunset|sun ?rise|sun ?set|sun come up|sun go down|"
+                     r"sun goes down|sun comes up|golden hour|dusk|dawn)\b", t)
+    if _sun and not _has_any(t, ("play", "song", "playlist", "wallpaper")):
+        w = _sun.group(1).replace(" ", "")
+        which = ("sunrise" if w in ("sunrise", "suncomeup", "suncomesup", "dawn") else "sunset")
+        _sl = re.search(r"\b(?:in|for|at)\s+([a-z][a-z .'-]*?)(?:\s+(?:today|tomorrow|tonight))?$", t)
+        _sloc = _sl.group(1).strip() if _sl else None
+        if _sloc and _sloc.split()[0] in ("the", "a", "my", "this", "next"):
+            _sloc = None
+        return ("sun", which, _sloc, "tomorrow" in t)
+    if (_has_any(t, ("air quality", "air pollution", "aqi", "smog", "how's the air",
+                     "how is the air", "is the air", "smoke outside", "wildfire smoke"))):
+        _al = re.search(r"\b(?:in|for|at)\s+([a-z][a-z .'-]*?)(?:\s+(?:today|right now|now))?$", t)
+        _aloc = _al.group(1).strip() if _al else None
+        if _aloc and _aloc.split()[0] in ("the", "a", "my", "this"):
+            _aloc = None
+        return ("air_quality", _aloc)
+
     # ── Time / Date ───────────────────────────────────────────────────────────
     _time_in_m = re.search(r"(?:what(?:'s|\s+is)\s+(?:the\s+)?time|what\s+time\s+is\s+it)\s+in\s+(.+)", t)
     if _time_in_m:
@@ -485,10 +504,29 @@ def parse_intent(text: str) -> tuple:
                               "timer app", "show timer", "open stopwatch"]):
         return ("open_timer_app", None)
 
+    # ── Alarm / clock-time reminders (before duration reminders & timers) ────
+    _CLOCK = (r"(?:noon|midday|midnight|\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|o'?clock)?)"
+              r"(?:\s+(?:tomorrow|tonight|today|in the morning|in the afternoon|in the evening|at night))?")
+    _alarm = re.fullmatch(r"(?:(?:please\s+)?(?:set|make|create|put)\s+(?:an?\s+|my\s+)?alarm"
+                          r"|alarm|wake me(?:\s+up)?)\s+(?:for|at)\s+(" + _CLOCK + r")(?:\s+please)?", t)
+    if _alarm:
+        return ("alarm", _alarm.group(1))
+    _rat = (re.fullmatch(r"remind me\s+(?:at|by)\s+(" + _CLOCK + r")\s+to\s+(.+)", t)
+            or re.fullmatch(r"remind me\s+to\s+(.+?)\s+(?:at|by)\s+(" + _CLOCK + r")", t))
+    if _rat:
+        a, b = _rat.group(1), _rat.group(2)
+        return ("reminder_at", a, b) if t.startswith(("remind me at", "remind me by")) \
+            else ("reminder_at", b, a)
+
     # ── Reminder (before timers — "remind me in 10 minutes" has a duration) ──
     _remind = re.search(r"remind me\s+in\s+(.+?)\s+to\s+(.+)", t)
     if _remind:
         return ("reminder", _remind.group(1), _remind.group(2))
+    _remind = re.fullmatch(r"remind me\s+to\s+(.+?)\s+in\s+((?:\d+|an?|half an?|a quarter of an?)\s+"
+                           r"(?:and a half\s+)?(?:hours?|minutes?|mins?|seconds?|secs?)"
+                           r"(?:\s+(?:and\s+)?\d+\s+(?:minutes?|mins?|seconds?|secs?))?)", t)
+    if _remind:
+        return ("reminder", _remind.group(2), _remind.group(1))
 
     # ── Timer set ─────────────────────────────────────────────────────────────
     # "give me 5 minutes" / "i need 10 minutes" are caught by the duration

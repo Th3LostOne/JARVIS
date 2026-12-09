@@ -3,6 +3,7 @@ import os
 import re
 import sys
 import json
+import datetime
 import ctypes
 import shutil
 import logging
@@ -102,6 +103,51 @@ def _duration_label(secs: int) -> str:
     return " ".join(parts)
 
 
+def parse_clock(text: str, now: datetime.datetime | None = None) -> datetime.datetime | None:
+    """'7', '7am', '7:30 p.m.', 'noon', '9 tonight', '6 tomorrow' → next matching datetime.
+
+    Without am/pm the soonest future reading wins (at 3 pm, "7" means 7 pm).
+    """
+    now = now or datetime.datetime.now()
+    t = text.lower().replace(".", "").strip()
+    tomorrow = "tomorrow" in t
+    if re.search(r"\b(noon|midday)\b", t):
+        h, m, mer = 12, 0, "pm"
+    elif "midnight" in t:
+        h, m, mer = 0, 0, "am"
+    else:
+        mt = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", t)
+        if not mt:
+            return None
+        h, m, mer = int(mt.group(1)), int(mt.group(2) or 0), mt.group(3)
+        if not mer:
+            if re.search(r"\b(morning)\b", t):
+                mer = "am"
+            elif re.search(r"\b(afternoon|evening|tonight|night)\b", t):
+                mer = "pm"
+        if h > 23 or m > 59 or (mer and not 1 <= h <= 12):
+            return None
+        if mer == "pm" and h != 12:
+            h += 12
+        elif mer == "am" and h == 12:
+            h = 0
+    day = now.date() + datetime.timedelta(days=1 if tomorrow else 0)
+    cands = [datetime.datetime.combine(day, datetime.time(h, m))]
+    if not mer and 1 <= h <= 11:           # ambiguous 12-hour reading → also try pm
+        cands.append(cands[0] + datetime.timedelta(hours=12))
+    for c in sorted(cands):
+        if c > now:
+            return c
+    return min(cands) + datetime.timedelta(days=1)
+
+
+def _clock_label(dt: datetime.datetime) -> str:
+    lbl = dt.strftime("%I:%M %p").lstrip("0").replace(":00 ", " ")
+    if dt.date() != datetime.date.today():
+        lbl += " tomorrow"
+    return lbl
+
+
 # ── Handlers ──────────────────────────────────────────────────────────────────
 def handle_open_timer_app() -> None:
     speak("Opening the timer app.")
@@ -135,6 +181,32 @@ def handle_reminder(duration_text: str, message: str) -> None:
     speak(f"Reminder in {label}.")
     _timer_send({"cmd": "reminder", "message": message, "secs": secs})
     log.info(f"Reminder queued in {label}: {message}")
+
+
+def handle_alarm(when_text: str) -> None:
+    at = parse_clock(when_text)
+    if not at:
+        speak("I didn't catch the time for that alarm.")
+        return
+    secs = int((at - datetime.datetime.now()).total_seconds())
+    label = _clock_label(at)
+    h, m = divmod(round(secs / 60), 60)
+    span = " ".join(x for x in (f"{h} hour{'s' * (h != 1)}" if h else "",
+                                f"{m} minute{'s' * (m != 1)}" if m or not h else "") if x)
+    speak(f"Alarm set for {label}. That's {span} from now.")
+    _timer_send({"cmd": "timer", "label": f"Alarm {label}", "secs": secs})
+    log.info(f"Alarm queued for {at:%Y-%m-%d %H:%M} ({secs}s).")
+
+
+def handle_reminder_at(when_text: str, message: str) -> None:
+    at = parse_clock(when_text)
+    if not at:
+        speak("I didn't catch the time for that reminder.")
+        return
+    secs = int((at - datetime.datetime.now()).total_seconds())
+    speak(f"I'll remind you at {_clock_label(at)}.")
+    _timer_send({"cmd": "reminder", "message": message, "secs": secs})
+    log.info(f"Reminder queued for {at:%Y-%m-%d %H:%M}: {message}")
 
 
 def handle_list_timers() -> None:

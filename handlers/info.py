@@ -90,6 +90,90 @@ def _home_location() -> dict | None:
         return loc
 
 
+def _resolve_place(location: str | None) -> dict | None:
+    if location:
+        try:
+            return _geocode(location)
+        except Exception as e:
+            log.warning(f"Geocode failed for {location!r}: {e}")
+            return None
+    return _home_location()
+
+
+def _spoken_time(iso: str) -> str:
+    return datetime.datetime.fromisoformat(iso).strftime("%I:%M %p").lstrip("0")
+
+
+# ── Sunrise / sunset ──────────────────────────────────────────────────────────
+def handle_sun(which: str = "sunset", location: str | None = None,
+               tomorrow: bool = False) -> None:
+    loc = _resolve_place(location)
+    if not loc:
+        speak(f"I couldn't find {location}." if location else "I couldn't work out where you are.")
+        return
+    try:
+        r = requests.get("https://api.open-meteo.com/v1/forecast", timeout=_TIMEOUT, params={
+            "latitude": loc["lat"], "longitude": loc["lon"], "timezone": "auto",
+            "daily": "sunrise,sunset,daylight_duration", "current": "is_day",
+            "forecast_days": 2})
+        r.raise_for_status()
+        d = r.json()
+        daily = d["daily"]
+        # Open-Meteo times are already local to the place asked about.
+        now_local = datetime.datetime.fromisoformat(d["current"]["time"])
+        i = 1 if tomorrow else 0
+        if not tomorrow and datetime.datetime.fromisoformat(daily[which][0]) < now_local:
+            i = 1                                   # today's already happened → next one
+        when = "tomorrow" if i else "today"
+        at = _spoken_time(daily[which][i])
+        verb = {"sunrise": "Sunrise", "sunset": "Sunset"}[which]
+        past = (not tomorrow and i == 1)
+        msg = f"{verb} {'in ' + loc['name'] + ' ' if location else ''}is at {at} {when}."
+        if past:
+            msg = (f"Today's {which} has passed. {verb} "
+                   f"{'in ' + loc['name'] + ' ' if location else ''}is at {at} tomorrow.")
+        hrs = daily["daylight_duration"][i] / 3600
+        msg += f" {int(hrs)} hours {round((hrs % 1) * 60)} minutes of daylight."
+        speak(msg)
+    except Exception as e:
+        log.warning(f"Sun times failed: {e}")
+        speak("I couldn't get sunrise and sunset times right now.")
+
+
+# ── Air quality ───────────────────────────────────────────────────────────────
+_AQI_BANDS = [(50, "good"), (100, "moderate"), (150, "unhealthy for sensitive groups"),
+              (200, "unhealthy"), (300, "very unhealthy"), (10_000, "hazardous")]
+
+
+def handle_air_quality(location: str | None = None) -> None:
+    loc = _resolve_place(location)
+    if not loc:
+        speak(f"I couldn't find {location}." if location else "I couldn't work out where you are.")
+        return
+    try:
+        r = requests.get("https://air-quality-api.open-meteo.com/v1/air-quality",
+                         timeout=_TIMEOUT, params={
+                             "latitude": loc["lat"], "longitude": loc["lon"],
+                             "current": "us_aqi,pm2_5", "timezone": "auto"})
+        r.raise_for_status()
+        cur = r.json()["current"]
+        aqi = cur.get("us_aqi")
+        if aqi is None:
+            speak("There's no air quality reading for there right now.")
+            return
+        aqi = round(aqi)
+        band = next(b for limit, b in _AQI_BANDS if aqi <= limit)
+        msg = f"Air quality in {loc['name']} is {band}, index {aqi}."
+        if aqi > 100:
+            msg += " Maybe keep the windows shut."
+        elif aqi > 50:
+            msg += " Fine for most people."
+        speak(msg)
+    except Exception as e:
+        log.warning(f"Air quality failed: {e}")
+        speak("I couldn't get the air quality right now.")
+
+
 # ── Weather ───────────────────────────────────────────────────────────────────
 _WMO = {
     0: "clear", 1: "mostly clear", 2: "partly cloudy", 3: "overcast",

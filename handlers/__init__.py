@@ -25,7 +25,7 @@ from handlers.system import (
     handle_party_mode, handle_abort, handle_night_light,
 )
 from handlers.timers import (
-    handle_timer, handle_cancel_timer, handle_reminder,
+    handle_timer, handle_cancel_timer, handle_reminder, handle_alarm, handle_reminder_at,
     handle_open_timer_app, handle_list_timers, handle_stopwatch,
 )
 from handlers.notes import handle_note, handle_read_notes, handle_clear_notes
@@ -37,7 +37,7 @@ from handlers.misc import (
 from handlers.info import (
     handle_weather, handle_weather_web, handle_currency, handle_crypto, handle_stock,
     handle_f1_next, handle_f1_results, handle_f1_standings, handle_translate,
-    handle_briefing,
+    handle_briefing, handle_sun, handle_air_quality,
 )
 from handlers.ai_handler import ask_ai, ask_wolfram
 from handlers.hud import handle_hud
@@ -111,6 +111,10 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "timer":           handle_timer(args[0])
     elif intent == "cancel_timer":    handle_cancel_timer()
     elif intent == "reminder":        handle_reminder(args[0], args[1])
+    elif intent == "reminder_at":     handle_reminder_at(args[0], args[1])
+    elif intent == "alarm":           handle_alarm(args[0])
+    elif intent == "sun":             handle_sun(args[0], args[1], args[2])
+    elif intent == "air_quality":     handle_air_quality(args[0])
     elif intent == "open_timer_app":  handle_open_timer_app()
     elif intent == "list_timers":     handle_list_timers()
     elif intent == "stopwatch":       handle_stopwatch(args[0])

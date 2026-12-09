@@ -62,6 +62,8 @@ CATEGORIES = [
         ("what's the weather",            "Now, feels-like, high/low, rain chance", "weather"),
         ("weather tomorrow",              "Tomorrow's forecast — or 'this week'", "weather"),
         ("weather in [city]",             "Any city in the world", "weather"),
+        ("when is sunset",                "Sunrise / sunset + daylight (any city)", "sun"),
+        ("what's the air quality",        "Air quality index (any city)", "air_quality"),
         ("convert 50 us dollars to euros", "Live exchange rates", "currency"),
         ("price of bitcoin",              "Crypto price + 24h change", "crypto"),
         ("how's [company] stock doing",   "Stock price + today's move", "stock"),
@@ -80,6 +82,9 @@ CATEGORIES = [
     ("Timers & Notes", "#00e0b0", "◷", [
         ("set a timer for 10 minutes",    "Countdown in the timer app", "timer"),
         ("remind me in 20 minutes to [task]", "Reminder with a message", "reminder"),
+        ("remind me to [task] in 20 minutes", "Same, either word order", "reminder"),
+        ("remind me at 5:30 pm to [task]", "Reminder at a clock time", "reminder_at"),
+        ("set an alarm for 7 am",         "Alarm (also: wake me up at 7)", "alarm"),
         ("list timers",                   "What's running", "list_timers"),
         ("cancel timer",                  "Stop the timer", "cancel_timer"),
         ("start stopwatch",               "Also stop / check / reset stopwatch", "stopwatch"),

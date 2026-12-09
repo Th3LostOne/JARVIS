@@ -319,6 +319,13 @@
     "remind me in 10 minutes to check the oven"
     "remind me in 2 hours to submit the assignment"
     "remind me in 30 seconds to stretch"
+    "remind me to stretch in 20 minutes"      (either word order)
+
+  Clock-time reminders & alarms:
+    "remind me at 5:30 pm to call mom"
+    "remind me to take the pizza out at 7"    (no am/pm = the next 7 o'clock)
+    "set an alarm for 7 am"
+    "wake me up at 6:30 tomorrow"
 
   Supports:  seconds, minutes, hours  (combinable)
   Multiple timers can run at the same time.
@@ -370,6 +377,11 @@
   "weather tomorrow"            Tomorrow's forecast
   "weather this week"           7-day range + wettest day
   "weather in tokyo"            Any city worldwide
+  "when is sunset"              Sunrise / sunset + hours of daylight
+  "what time is sunrise tomorrow"
+  "sunset in tokyo"             Any city
+  "what's the air quality"      Air quality index (US AQI) + advice
+  "air quality in delhi"        Any city
   "will it rain tomorrow"       ↑ forecast
   "open the weather radar"      Opens wttr.in in Brave
                                 (location from your IP — set HOME_CITY in
