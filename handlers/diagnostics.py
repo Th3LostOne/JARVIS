@@ -353,6 +353,16 @@ def _check_services(rep: Report) -> None:
         if os.path.exists(SPOTIFY_TOKEN_CACHE):
             age = (time.time() - os.path.getmtime(SPOTIFY_TOKEN_CACHE)) / 86400
             rep.add(OK, "Spotify", f"credentials set, authorised (token refreshed {age:.0f}d ago)")
+            try:
+                from handlers.media import _get_spotify_client, _spotify_needs_reauth
+                sp = _get_spotify_client()          # builds the client only, no network
+                if sp is not None and _spotify_needs_reauth(sp):
+                    rep.add(WARN, "Spotify playback", "not approved yet",
+                            "Say “play <any song>” once and approve the Spotify page")
+                elif sp is not None:
+                    rep.add(OK, "Spotify playback", "approved")
+            except Exception as e:
+                rep.add(INFO, "Spotify playback", f"couldn't check ({type(e).__name__})")
         else:
             rep.add(WARN, "Spotify", "credentials set but never authorised",
                     "Say “set up spotify”")

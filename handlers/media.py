@@ -1,6 +1,7 @@
 """Media control, audio recognition, Spotify, and Discord handlers."""
 import os
 import re
+import difflib
 import sys
 import json
 import wave
@@ -325,6 +326,23 @@ def _recognize_audio(duration: int = 6) -> dict | None:
 
 
 # ── Spotify client / playlist ─────────────────────────────────────────────────
+# One login covers playlist saving and playback. Adding scopes means an existing
+# token must be re-approved once — _spotify_needs_reauth() detects that so JARVIS
+# can say so before the browser pops up.
+_SPOTIFY_SCOPE = ("playlist-modify-public playlist-modify-private playlist-read-private "
+                  "user-modify-playback-state user-read-playback-state")
+
+
+def _spotify_needs_reauth(sp) -> bool:
+    try:
+        cached = sp.auth_manager.cache_handler.get_cached_token()
+    except Exception:
+        return True
+    if not cached:
+        return True
+    return not set(_SPOTIFY_SCOPE.split()) <= set((cached.get("scope") or "").split())
+
+
 def _get_spotify_client():
     if not SPOTIFY_CLIENT_ID or not SPOTIFY_CLIENT_SECRET:
         return None
@@ -337,7 +355,7 @@ def _get_spotify_client():
             client_id=SPOTIFY_CLIENT_ID,
             client_secret=SPOTIFY_CLIENT_SECRET,
             redirect_uri=SPOTIFY_REDIRECT_URI,
-            scope="playlist-modify-public playlist-modify-private",
+            scope=_SPOTIFY_SCOPE,
             cache_handler=CacheFileHandler(cache_path=SPOTIFY_TOKEN_CACHE),
             open_browser=True,
         )
@@ -722,6 +740,153 @@ def handle_anime_ost() -> None:
     else:
         speak("No match.")
         log.info("Anime OST: no match from Shazam.")
+
+
+# ── Spotify playback (Premium) ────────────────────────────────────────────────
+def _spotify_device(sp) -> str | None:
+    """Active device, else this PC's Spotify app (launched if needed)."""
+    devs = sp.devices().get("devices", [])
+    if not devs and APP_MAP.get("spotify"):
+        log.info("Spotify: no devices — launching the desktop app.")
+        os.startfile(APP_MAP["spotify"])
+        for _ in range(15):
+            time.sleep(1)
+            devs = sp.devices().get("devices", [])
+            if devs:
+                break
+    if not devs:
+        return None
+    pick = (next((d for d in devs if d.get("is_active")), None)
+            or next((d for d in devs if d.get("type") == "Computer"), None)
+            or devs[0])
+    return pick["id"]
+
+
+_STOP = {"the", "a", "an", "by", "of", "and", "to", "my", "on", "in", "feat", "ft"}
+
+
+def _query_words(text: str) -> set:
+    return {w for w in re.findall(r"[a-z0-9']+", text.lower()) if w not in _STOP}
+
+
+def _relevant(item: dict, words: set) -> bool:
+    """At least half the query's words appear in the result's name / artists / owner."""
+    if not words:
+        return True
+    hay = " ".join([item.get("name") or ""]
+                   + [a.get("name", "") for a in item.get("artists") or []]
+                   + [(item.get("owner") or {}).get("display_name") or ""]).lower()
+    found = _query_words(hay)
+    # Fuzzy per word: speech-to-text hears "the weeknd" as "the weekend".
+    hits = sum(1 for w in words
+               if w in found or any(f.startswith(w) or
+                                    difflib.SequenceMatcher(None, w, f).ratio() >= 0.8
+                                    for f in found))
+    return hits * 2 >= len(words)
+
+
+def _spotify_find(sp, kind: str, query: str) -> dict | None:
+    """Best match as {'uri', 'name', 'by', 'album_uri'} — or None."""
+    if kind == "playlist":
+        key = _normalize_playlist_name(query)
+        if key in SPOTIFY_PLAYLISTS:
+            return {"uri": f"spotify:playlist:{SPOTIFY_PLAYLISTS[key]}",
+                    "name": f"your {key} playlist", "by": ""}
+        q = query.lower()
+        try:
+            for pl in sp.current_user_playlists(limit=50).get("items", []):
+                if pl and q in (pl.get("name") or "").lower():
+                    return {"uri": pl["uri"], "name": f"your {pl['name']} playlist", "by": ""}
+        except Exception as e:
+            log.warning(f"Spotify: couldn't list your playlists: {e}")
+    q = query
+    if kind == "track":
+        by = re.fullmatch(r"(.+?)\s+by\s+(.+)", query)
+        if by:
+            q = f"track:{by.group(1)} artist:{by.group(2)}"
+        else:
+            # "play drake" — an exact artist name beats a song that happens to share it.
+            arts = sp.search(q=query, type="artist", limit=1).get("artists", {}).get("items", [])
+            if arts and arts[0] and arts[0]["name"].lower() == query.lower():
+                return {"uri": arts[0]["uri"], "name": arts[0]["name"], "by": ""}
+    elif kind == "album":
+        by = re.fullmatch(r"(.+?)\s+by\s+(.+)", query)
+        if by:
+            q = f"album:{by.group(1)} artist:{by.group(2)}"
+    # limit>1: Spotify returns null entries for some (editorial) playlists, and the
+    # top hit isn't always relevant — Spotify never says "no results" to nonsense.
+    items = sp.search(q=q, type=kind, limit=5).get(f"{kind}s", {}).get("items", [])
+    words = _query_words(query)
+    relevant = [i for i in items if i and _relevant(i, words)]
+    if not relevant:
+        return None
+    # Originals over covers / namesakes: most popular relevant hit (playlists have
+    # no popularity, so they keep Spotify's order).
+    it = max(relevant, key=lambda i: i.get("popularity") or 0)
+    by = ", ".join(a["name"] for a in it.get("artists", [])[:2]) if kind in ("track", "album") else ""
+    if kind == "playlist":
+        by = ""
+    return {"uri": it["uri"], "name": it["name"], "by": by,
+            "album_uri": (it.get("album") or {}).get("uri")}
+
+
+def handle_spotify_play(kind: str, query: str, mode: str = "play") -> None:
+    if not SPOTIFY_CLIENT_ID or not SPOTIFY_CLIENT_SECRET:
+        # No API credentials: still useful — open the search in the app.
+        os.startfile(f"spotify:search:{query}")
+        speak(f"I've searched Spotify for {query}.")
+        return
+    sp = _get_spotify_client()
+    if sp is None:
+        speak("I couldn't connect to Spotify.")
+        return
+    if _spotify_needs_reauth(sp):
+        speak("I need your OK in Spotify to control playback. Opening the approval page — "
+              "this is a one-time thing.")
+    try:
+        import spotipy
+        hit = _spotify_find(sp, kind, query)
+        if not hit:
+            speak(f"I couldn't find {query} on Spotify.")
+            return
+        device = _spotify_device(sp)
+        if not device:
+            speak("Spotify isn't open on any device.")
+            return
+        spoken = hit["name"] + (f" by {hit['by']}" if hit["by"] else "")
+        if mode == "queue":
+            sp.add_to_queue(hit["uri"], device_id=device)
+            speak(f"Queued {spoken}.")
+        else:
+            if kind == "track":
+                # Play inside its album so music keeps going after the song.
+                if hit.get("album_uri"):
+                    sp.start_playback(device_id=device, context_uri=hit["album_uri"],
+                                      offset={"uri": hit["uri"]})
+                else:
+                    sp.start_playback(device_id=device, uris=[hit["uri"]])
+            else:
+                sp.start_playback(device_id=device, context_uri=hit["uri"])
+            try:
+                sp.shuffle(mode == "shuffle", device_id=device)
+            except Exception:
+                pass
+            speak(f"{'Shuffling' if mode == 'shuffle' else 'Playing'} {spoken}.")
+        log.info(f"Spotify {mode}: {kind} {query!r} → {hit['uri']}")
+    except spotipy.SpotifyException as e:
+        reason = (getattr(e, "reason", "") or "") + " " + str(e)
+        log.warning(f"Spotify playback error: {e}")
+        if "PREMIUM_REQUIRED" in reason:
+            speak("Spotify says playback control needs Premium on this account.")
+        elif e.http_status == 404:
+            speak("Spotify couldn't find an active player. Open Spotify and try again.")
+        elif e.http_status in (401, 403):
+            speak("Spotify refused that. Say set up spotify to sign in again.")
+        else:
+            speak("Spotify had a problem with that.")
+    except Exception as e:
+        log.error(f"Spotify playback error: {e}")
+        speak("Spotify playback failed.")
 
 
 def handle_spotify_auth() -> None:

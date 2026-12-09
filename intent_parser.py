@@ -22,6 +22,55 @@ _CLOSE_VERBS = (
     "shut", "terminate", "end", "force quit", "shut down",
 )
 
+# ── Spotify "play <something>" ───────────────────────────────────────────────
+# Bare/generic objects keep meaning "resume" (handled by the media block).
+_PLAY_GENERIC = re.compile(
+    r"(?:some\s+|my\s+|the\s+)?(?:music|songs?|tunes|something|anything|it|that|this|"
+    r"pause|spotify|a song|something else|it again|that again|music again)")
+_PLAY_NOT_MUSIC = re.compile(r"(?:a\s+game|games?|chess|cards|with\s+.+|along|dead|nice|fair|"
+                             r"a\s+video|the\s+video|video|youtube|the\s+next\b.*|next\b.*|"
+                             r"(?:the\s+)?(?:previous|last)\s+(?:song|track|one))")
+
+
+def _spotify_request(t: str):
+    """'play X' / 'shuffle my racing playlist' / 'queue X' → ('spotify_play', kind, query, mode)."""
+    t = re.sub(r"^(?:can you|could you|would you|please)\s+", "", t)
+    t = re.sub(r"\s+(?:please|for me)$", "", t)
+    m = (re.fullmatch(r"(?:queue(?:\s+up)?|add)\s+(.+?)\s+(?:to|on|in)\s+(?:the|my)\s+queue", t)
+         or re.fullmatch(r"queue(?:\s+up)?\s+(.+)", t))
+    if m:
+        return ("spotify_play", "track", m.group(1).strip(), "queue")
+    m = re.fullmatch(r"(play|shuffle|blast|throw on)\s+(.+?)(?:\s+(?:on|from|in|using)\s+spotify)?", t)
+    if not m:
+        return None
+    verb, q = m.group(1), m.group(2).strip()
+    if re.fullmatch(r"(?:the\s+)?next(?:\s+(?:song|track|one))?", q):
+        return ("media", "next")
+    if re.fullmatch(r"(?:the\s+)?(?:previous|last)(?:\s+(?:song|track|one))?", q):
+        return ("media", "prev")
+    if _PLAY_GENERIC.fullmatch(q) or _PLAY_NOT_MUSIC.fullmatch(q):
+        return None
+    if q in APP_NAMES and q != "spotify":                  # "play rocket league" → the game
+        return ("open_app", q, APP_MAP.get(q))
+    mode = "shuffle" if verb == "shuffle" else "play"
+    for rx, kind in (
+            (r"(?:my|the)\s+(.+?)\s+playlist", "playlist"),
+            (r"(?:the\s+)?playlist\s+(?:called\s+)?(.+)", "playlist"),
+            (r"(.+?)\s+playlist", "playlist"),
+            (r"(?:the\s+)?album\s+(.+)", "album"),
+            (r"(?:the\s+)?(.+?)\s+album", "album"),
+            (r"(?:some\s+)?(?:songs|music|tracks|stuff)\s+(?:by|from)\s+(.+)", "artist"),
+            (r"(?:the\s+)?artist\s+(.+)", "artist"),
+            (r"(?:some\s+)?(.+?)\s+(?:songs|music|tracks)", "artist"),
+            (r"(?:some\s+)?(.+?)\s+radio", "artist")):
+        mk = re.fullmatch(rx, q)
+        if mk:
+            return ("spotify_play", kind, mk.group(1).strip(), mode)
+    if mode == "shuffle":                                   # "shuffle drake" → the artist
+        return ("spotify_play", "artist", q, mode)
+    return ("spotify_play", "track", q, mode)
+
+
 _SITE_OPEN_VERBS = ("open", "go to", "launch", "show", "load", "take me to",
                     "navigate to", "pull up", "bring up")
 
@@ -143,6 +192,7 @@ _FUZZY_CANONICAL_COMMANDS = (
     "who won the last race", "unmute", "show commands", "close commands",
     "run diagnostics", "repair jarvis", "when is sunset", "air quality",
     "next holiday", "top processes", "summarize my clipboard",
+    "play my hype playlist", "shuffle my racing playlist",
 )
 
 
@@ -266,6 +316,11 @@ def parse_intent(text: str) -> tuple:
                                "what's the song"])
             or re.fullmatch(r"what's on(?:\s+spotify)?", t)):
         return ("now_playing", None)
+
+    # ── Spotify: play a specific song / artist / album / playlist ────────────
+    _sp_req = _spotify_request(t)
+    if _sp_req:
+        return _sp_req
 
     # ── Media play / pause ────────────────────────────────────────────────────
     _PLAY_PHRASES  = ["play music", "pause music", "play pause"]

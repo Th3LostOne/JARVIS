@@ -219,6 +219,28 @@
              shazamio        (pip install shazamio)
 
 ════════════════════════════════════════════════════════════════════
+  SPOTIFY PLAYBACK  —  play anything by name (Spotify Premium)
+════════════════════════════════════════════════════════════════════
+
+  "play blinding lights"        Plays the song (then the rest of its album)
+  "play numb by linkin park"    Exact song by an artist
+  "play drake"                  An exact artist name plays the artist
+  "play songs by eminem"        Artist  (also "play some eminem songs")
+  "play the album after hours"  Album   (also "play after hours album")
+  "play my hype playlist"       Your SPOTIFY_PLAYLISTS names, then your
+                                own playlists, then public ones
+  "play lofi beats playlist"    Any public playlist
+  "shuffle my racing playlist"  Shuffle on   ("shuffle drake" = artist)
+  "queue sicko mode"            Adds to the queue ("add X to the queue")
+  "play" / "play it"            Resume — generic phrases still play/pause
+  "play the next song"          Skip  ("play the last song" = previous)
+  "play rocket league"          Opens the game, not a song
+
+  Plays on whatever device is active, else this PC (opens Spotify if
+  closed). First time: JARVIS asks you to approve playback in a browser
+  page — one click, then it's remembered.
+
+════════════════════════════════════════════════════════════════════
   SPOTIFY PLAYLIST  —  save identified songs directly to a playlist
 ════════════════════════════════════════════════════════════════════
 

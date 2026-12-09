@@ -54,6 +54,12 @@ CATEGORIES = [
         ("mute",                          "Mute / unmute toggle", "volume"),
         ("what song is this",             "Shazam whatever is playing", "identify_music"),
         ("what's the ost",                "Strip voices, identify background music", "anime_ost"),
+        ("play [song]",                   "Play any song on Spotify (Premium)", "spotify_play"),
+        ("play [song] by [artist]",       "Exact song by an artist", "spotify_play"),
+        ("play my hype playlist",         "Your playlists, or any public one", "spotify_play"),
+        ("shuffle my racing playlist",    "Shuffle a playlist or artist", "spotify_play"),
+        ("play songs by [artist]",        "An artist (also: play the album [name])", "spotify_play"),
+        ("queue [song]",                  "Add to the play queue", "spotify_play"),
         ("add this to my [playlist] playlist", "Save the identified song — hype, racing, japan", "add_to_playlist"),
         ("switch audio",                  "Cycle output device (SoundSwitch)", "audio_switch"),
         ("join [channel] on discord",     "Join a Discord voice channel", "discord_join"),
@@ -144,7 +150,7 @@ SLOT_EXAMPLES = {
     "[word]": "serendipity", "[playlist]": "hype", "[channel]": "gaming",
     "[city]": "tokyo", "[company]": "nvidia", "[phrase]": "good morning",
     "[task]": "stretch", "[text]": "buy milk", "[any question]": "why is the sky blue",
-    "[command]": "open spotify",
+    "[command]": "open spotify", "[song]": "blinding lights", "[artist]": "the weeknd",
 }
 
 

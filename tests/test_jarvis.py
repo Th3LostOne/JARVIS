@@ -62,6 +62,21 @@ class Routing(unittest.TestCase):
         ("repair jarvis", ("diagnostics", True)),
         ("show commands", ("hud", "open")),
         ("what is 12 times 7", ("calculate", "12 * 7")),
+        ("play blinding lights", ("spotify_play", "track", "blinding lights", "play")),
+        ("can you play numb by linkin park please",
+         ("spotify_play", "track", "numb by linkin park", "play")),
+        ("play my hype playlist", ("spotify_play", "playlist", "hype", "play")),
+        ("shuffle my racing playlist", ("spotify_play", "playlist", "racing", "shuffle")),
+        ("play the album after hours", ("spotify_play", "album", "after hours", "play")),
+        ("play some drake songs", ("spotify_play", "artist", "drake", "play")),
+        ("queue numb by linkin park", ("spotify_play", "track", "numb by linkin park", "queue")),
+        ("add this to my hype playlist", ("add_to_playlist", "hype")),
+        ("play", ("media", "playpause")),
+        ("play some music", ("media", "playpause")),
+        ("play it", ("media", "playpause")),
+        ("play the next song", ("media", "next")),
+        ("play previous song", ("media", "prev")),
+        ("put on a timer for 5 minutes", ("timer", "put on a timer for 5 minutes")),
     ]
     # Things that must fall through to the AI rather than hijack a command.
     TO_AI = ["what's wrong with my code", "explain quantum physics", "lapse of judgement",
@@ -77,6 +92,17 @@ class Routing(unittest.TestCase):
         for phrase in self.TO_AI:
             with self.subTest(phrase=phrase):
                 self.assertEqual(parse_intent(phrase)[0], "ai")
+
+
+class SpotifyRelevance(unittest.TestCase):
+    def test_relevance_filter(self):
+        from handlers.media import _relevant, _query_words
+        weeknd = {"name": "The Weeknd", "artists": []}
+        self.assertTrue(_relevant(weeknd, _query_words("the weekend")))       # STT spelling
+        song = {"name": "Numb", "artists": [{"name": "Linkin Park"}]}
+        self.assertTrue(_relevant(song, _query_words("numb by linkin park")))
+        self.assertFalse(_relevant({"name": "Woodstock", "artists": [{"name": "Vagabond Mafia"}]},
+                                   _query_words("zzqxjv nonexistent song")))
 
 
 class Catalog(unittest.TestCase):

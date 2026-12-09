@@ -54,7 +54,9 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 
 ### Media
 
-- Spotify play/pause, skip, previous and stop; launches Spotify if needed.
+- "Play blinding lights", "play my hype playlist", "shuffle drake", "queue numb":
+  any song, artist, album or playlist on Spotify (Premium), on whichever device is active.
+- Play/pause, skip, previous and stop; launches Spotify if needed.
 - "Add this to my hype playlist": saves the current song to a named playlist.
 - Volume up/down, set an exact level, mute/unmute; switch audio output via SoundSwitch.
 - "What song is this": recognises music playing on your PC (Shazam).
@@ -159,7 +161,7 @@ flowchart TD
 | MyMemory | Translation | No |
 | ipinfo.io | Home location | No |
 | Wolfram\|Alpha | Factual answers (optional) | Free App ID |
-| Spotify Web API | Saving songs to playlists (optional) | Free developer app |
+| Spotify Web API | Playback and saving songs to playlists (optional) | Free developer app; playback needs Premium |
 | Discord RPC | Joining voice channels (optional) | Free developer app |
 
 ## Installation

@@ -15,7 +15,7 @@ from handlers.apps import (
 from handlers.media import (
     handle_media, handle_volume, handle_now_playing,
     handle_identify_music, handle_anime_ost, handle_spotify_auth,
-    handle_add_to_playlist, handle_discord_join,
+    handle_add_to_playlist, handle_discord_join, handle_spotify_play,
 )
 from handlers.system import (
     handle_shutdown, handle_restart_jarvis, handle_restart, handle_sleep, handle_lock,
@@ -116,6 +116,7 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "sun":             handle_sun(args[0], args[1], args[2])
     elif intent == "air_quality":     handle_air_quality(args[0])
     elif intent == "holiday":         handle_holiday(args[0], args[1])
+    elif intent == "spotify_play":    handle_spotify_play(args[0], args[1], args[2])
     elif intent == "top_processes":   handle_top_processes(args[0])
     elif intent == "clipboard_ai":    handle_clipboard_ai(args[0])
     elif intent == "open_timer_app":  handle_open_timer_app()
