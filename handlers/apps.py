@@ -315,3 +315,48 @@ def handle_steam_game(name: str, appid: str) -> None:
     except OSError as e:
         log.error(f"Steam launch failed for {name}: {e}")
         speak("Steam didn't respond.")
+
+
+# ── Latest download ───────────────────────────────────────────────────────────
+_PARTIAL = (".crdownload", ".part", ".tmp", ".partial", ".download")
+
+
+def _downloads_dir() -> str:
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders") as k:
+            return winreg.QueryValueEx(k, "{374DE290-123F-4565-9164-39C4925E467B}")[0]
+    except OSError:
+        return FOLDER_MAP.get("downloads", os.path.expanduser("~/Downloads"))
+
+
+def latest_download() -> str | None:
+    d = _downloads_dir()
+    try:
+        entries = [os.path.join(d, n) for n in os.listdir(d)
+                   if not n.lower().endswith(_PARTIAL) and n.lower() != "desktop.ini"]
+    except OSError:
+        return None
+    entries = [e for e in entries if os.path.isfile(e) or os.path.isdir(e)]
+    return max(entries, key=os.path.getmtime) if entries else None
+
+
+def handle_latest_download(action: str = "open") -> None:
+    path = latest_download()
+    if not path:
+        speak("Your downloads folder is empty.")
+        return
+    name = os.path.basename(path)
+    spoken = os.path.splitext(name)[0].replace("_", " ").replace("-", " ")
+    if action == "say":
+        speak(f"Your latest download is {spoken}.")
+        return
+    if name.lower().endswith((".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".scr")):
+        # Never auto-run an installer/script — show it instead.
+        speak(f"That's a program, {spoken}. I'll show it rather than run it.")
+        subprocess.Popen(["explorer", "/select,", path])
+        return
+    speak(f"Opening {spoken}.")
+    os.startfile(path)
+    log.info(f"Opened latest download: {name}")

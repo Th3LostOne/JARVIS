@@ -756,6 +756,103 @@ def handle_monitors_off() -> None:
     log.info("Monitors off.")
 
 
+# ── Typing into the focused window (SendInput, Unicode — no clipboard) ──────
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong),
+                ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _INPUT(ctypes.Structure):
+    class _U(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT), ("pad", ctypes.c_byte * 32)]
+    _anonymous_ = ("u",)
+    _fields_ = [("type", ctypes.c_ulong), ("u", _U)]
+
+
+_KEYEVENTF_UNICODE = 0x0004
+_NAMED_KEYS = {"enter": 0x0D, "return": 0x0D, "escape": 0x1B, "space": 0x20, "tab": 0x09,
+               "backspace": 0x08, "delete": 0x2E}
+
+
+def _send_unicode(text: str) -> None:
+    inputs = []
+    for ch in text:
+        code = ord(ch)
+        for flags in (_KEYEVENTF_UNICODE, _KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
+            inp = _INPUT(type=1)
+            inp.ki = _KEYBDINPUT(0, code, flags, 0, 0)
+            inputs.append(inp)
+    arr = (_INPUT * len(inputs))(*inputs)
+    ctypes.windll.user32.SendInput(len(inputs), arr, ctypes.sizeof(_INPUT))
+
+
+def _spoken_punctuation(text: str) -> str:
+    """Dictation words → symbols ("comma", "question mark", "new line")."""
+    for word, sym in ((r"\s*\bnew (?:line|paragraph)\b\s*", "\n"), (r"\s*\bcomma\b", ","),
+                      (r"\s*\b(?:period|full stop)\b", "."), (r"\s*\bquestion mark\b", "?"),
+                      (r"\s*\bexclamation (?:mark|point)\b", "!"), (r"\s*\bcolon\b", ":")):
+        text = re.sub(word, sym, text, flags=re.I)
+    return text
+
+
+def handle_type_text(text: str) -> None:
+    out = _spoken_punctuation(text)
+    out = out[:1].upper() + out[1:]
+    # No spoken confirmation: the window you're typing in already shows it,
+    # and speech would duck your audio for nothing.
+    _send_unicode(out)
+    log.info(f"Typed {len(out)} chars.")
+
+
+def handle_press_key(name: str) -> None:
+    vk = _NAMED_KEYS.get(name)
+    if vk:
+        _press(vk)
+        log.info(f"Pressed {name}.")
+
+
+# ── Start with Windows (HKCU Run key — no admin, no shortcut files) ─────────
+_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_RUN_NAME = "JARVIS"
+
+
+def _autostart_command() -> str:
+    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    return f'"{pyw}" "{os.path.join(BASE_DIR, "jarvis.py")}"'
+
+
+def autostart_enabled() -> bool:
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as k:
+            return bool(winreg.QueryValueEx(k, _RUN_NAME)[0])
+    except OSError:
+        return False
+
+
+def handle_autostart(action: str) -> None:
+    import winreg
+    on = autostart_enabled()
+    if action == "status":
+        speak("Yes, I start with Windows." if on else "No, I don't start with Windows yet.")
+        return
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if action == "on":
+                winreg.SetValueEx(k, _RUN_NAME, 0, winreg.REG_SZ, _autostart_command())
+                speak("Done. I'll start whenever you log in." if not on else
+                      "I already start with Windows.")
+            else:
+                if on:
+                    winreg.DeleteValue(k, _RUN_NAME)
+                speak("Okay, I won't start with Windows." if on else
+                      "I wasn't set to start with Windows.")
+        log.info(f"Autostart {action}.")
+    except OSError as e:
+        log.error(f"Autostart change failed: {e}")
+        speak("Windows wouldn't let me change that.")
+
+
 def handle_open_clips() -> None:
     folder = captures_dir()
     if not os.path.isdir(folder):

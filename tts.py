@@ -18,6 +18,7 @@ from config import (
 )
 import state
 import hud_bridge
+import ducking
 
 # ── Edge TTS + pygame ─────────────────────────────────────────────────────────
 _USE_EDGE_TTS     = False
@@ -192,6 +193,7 @@ def _tts_worker() -> None:
         try:
             state.jarvis_speaking = True
             hud_bridge.publish(speaking=True, reply=text)
+            ducking.duck()
             if _USE_EDGE_TTS and time.time() >= _edge_down_until:
                 _speak_edge(text)
             else:
@@ -201,6 +203,9 @@ def _tts_worker() -> None:
         finally:
             state.jarvis_speaking   = False
             hud_bridge.publish(speaking=False)
+            if _tts_queue.qsize() == 0:
+                ducking.unduck_soon(still_speaking=lambda: state.jarvis_speaking
+                                    or _tts_queue.qsize() > 0)
             state.jarvis_spoke_time = time.time()
             with state.convo_lock:
                 if state.convo_active:

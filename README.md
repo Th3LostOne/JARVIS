@@ -57,7 +57,8 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 
 - "Play blinding lights", "play my hype playlist", "shuffle drake", "queue numb":
   any song, artist, album or playlist on Spotify (Premium), on whichever device is active.
-- Play/pause, skip, previous and stop; launches Spotify if needed.
+- Play/pause, skip, previous and stop; launches Spotify if needed. "Play my liked songs".
+- Music and videos dip while JARVIS talks and come back afterwards (Discord is never lowered).
 - "Add this to my hype playlist": saves the current song to a named playlist.
 - Volume up/down, set an exact level, mute/unmute; switch audio output via SoundSwitch.
 - Per-app volume: "turn down discord", "set spotify to 30 percent", "mute the game".
@@ -99,6 +100,8 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
   recording) and confirms the clip by game name. "Screenshot the game", "start/stop recording".
 - "Goodnight": pauses music, tells you your alarm and tomorrow's weather, locks the PC.
 - "Turn off my monitors".
+- "Type [text]" into any window (spoken punctuation), "press enter", "open my latest download",
+  "start jarvis with windows".
 - "What's using my CPU / RAM": the top apps, grouped (all of Chrome counts as one).
 - Party mode: follow-up listening switches off automatically during Discord calls.
 

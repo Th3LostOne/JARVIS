@@ -40,6 +40,7 @@ Jarvis/
 ├── tts.py                 # speak(), _stop_tts(), TTS worker thread, quip lists, cache
 ├── intent_parser.py       # parse_intent(text) → (intent, *args) — pure function
 ├── hud_bridge.py          # JARVIS ↔ Command Center IPC: open/close HUD, publish live status
+├── ducking.py             # lower other apps' volume while JARVIS speaks; crash-safe journal
 ├── command_catalog.py     # Voice-command list shown in the HUD (data + selftest vs parser)
 ├── presence.py             # Auto party mode: polls Windows mic-usage registry to detect
 │                            # live Discord calls, toggles state.party_mode on edge changes
@@ -85,6 +86,7 @@ Jarvis/
 ├── crash_reports/         # crash_*.txt — every CRITICAL-with-traceback (incl. thread crashes)
 ├── diagnostics/           # diag_*.txt reports (last 20)
 ├── .session_active        # present while running; left behind = last exit was a crash
+├── .duck_state.json       # apps currently ducked; left behind = restored at next start
 └── discord_utils.log      # Discord-specific log
 ```
 
@@ -108,7 +110,8 @@ logging_config  ← (nothing)
 config          ← logging_config
 state           ← config, logging_config
 hud_bridge      ← config, logging_config
-tts             ← config, state, logging_config, hud_bridge
+ducking         ← config
+tts             ← config, state, logging_config, hud_bridge, ducking
 command_catalog ← (nothing; selftest() lazily imports intent_parser)
 intent_parser   ← config
 presence        ← state, logging_config

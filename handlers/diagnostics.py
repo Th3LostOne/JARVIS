@@ -473,6 +473,24 @@ def _check_system(rep: Report) -> None:
         pass
     rep.add(INFO, "Timer app", "running" if timer_alive else "closed")
     try:
+        import ducking
+        if os.path.exists(ducking._STATE_FILE) and not ducking._ducked:
+            rep.add(WARN, "App volumes", "some apps were left quieter by an interrupted reply",
+                    "“repair jarvis” puts them back")
+            rep.fix("Restore app volumes lowered while speaking",
+                    lambda: (ducking.restore_leftovers(), "restored")[1])
+        else:
+            from config import DUCKING
+            rep.add(OK, "Music lowering while speaking", "on" if DUCKING else "off (config.DUCKING)")
+    except Exception as e:
+        rep.add(INFO, "App volumes", f"couldn't check ({type(e).__name__})")
+    try:
+        from handlers.system import autostart_enabled
+        rep.add(INFO, "Starts with Windows", "yes" if autostart_enabled() else
+                "no — say “start jarvis with windows”")
+    except Exception:
+        pass
+    try:
         from handlers.system import game_bar_replay, captures_dir
         gb = game_bar_replay()
         if gb["enabled"]:

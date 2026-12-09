@@ -112,9 +112,19 @@ class Routing(unittest.TestCase):
         ("i'm going to bed", ("goodnight", None)),
         ("go to sleep", ("sleep", None)),
         ("play numb", ("spotify_play", "track", "numb", "play")),
+        ("play my liked songs", ("spotify_play", "liked", None, "play")),
+        ("shuffle my liked songs", ("spotify_play", "liked", None, "shuffle")),
+        ("type out see you at 5", ("type_text", "see you at 5")),
+        ("press enter", ("press_key", "enter")),
+        ("open my latest download", ("latest_download", "open")),
+        ("what did i just download", ("latest_download", "say")),
+        ("open downloads", ("open_folder", "downloads")),
+        ("start jarvis with windows", ("autostart", "on")),
+        ("stop launching on startup", ("autostart", "off")),
+        ("does jarvis start with windows", ("autostart", "status")),
     ]
     # Things that must fall through to the AI rather than hijack a command.
-    TO_AI = ["what's wrong with my code", "explain quantum physics", "lapse of judgement",
+    TO_AI = ["what type of music is this", "what's wrong with my code", "explain quantum physics", "lapse of judgement",
              "how long until it's done", "is something wrong with the car",
              "how many days till the weekend"]
 
@@ -171,6 +181,20 @@ class SteamMatching(unittest.TestCase):
     def test_launch_phrase(self):
         self.assertEqual(parse_intent("launch subnautica two"),
                          ("steam_game", "Subnautica 2", "1962700"))
+
+
+class Typing(unittest.TestCase):
+    def test_spoken_punctuation(self):
+        from handlers.system import _spoken_punctuation
+        self.assertEqual(_spoken_punctuation("hi comma how are you question mark"),
+                         "hi, how are you?")
+        self.assertEqual(_spoken_punctuation("line one new line line two period"),
+                         "line one\nline two.")
+
+    def test_sendinput_struct_size(self):
+        import ctypes
+        from handlers.system import _INPUT
+        self.assertEqual(ctypes.sizeof(_INPUT), 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)
 
 
 class Clips(unittest.TestCase):

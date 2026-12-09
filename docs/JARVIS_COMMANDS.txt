@@ -219,6 +219,22 @@
              shazamio        (pip install shazamio)
 
 ════════════════════════════════════════════════════════════════════
+  TYPING, FILES & STARTUP
+════════════════════════════════════════════════════════════════════
+
+  "type [text]"                 Types it into whatever window is focused
+                                Say "comma", "period", "question mark",
+                                "new line" for punctuation
+  "press enter"                 Also escape / tab / space / backspace
+  "open my latest download"     Opens the newest file in Downloads
+                                (programs/installers are only shown)
+  "what did i just download"    Says its name
+  "start jarvis with windows"   Launch on login ("don't start with windows")
+
+  While JARVIS talks, music and videos drop to 30% and come back after.
+  Discord is never lowered. Turn off: DUCKING = False in config.py.
+
+════════════════════════════════════════════════════════════════════
   BEDTIME & SCREENS
 ════════════════════════════════════════════════════════════════════
 
@@ -266,6 +282,7 @@
   "play lofi beats playlist"    Any public playlist
   "shuffle my racing playlist"  Shuffle on   ("shuffle drake" = artist)
   "queue sicko mode"            Adds to the queue ("add X to the queue")
+  "play my liked songs"         Your Liked Songs ("shuffle my liked songs")
   "like this song"              Saves what's playing to Liked Songs
                                 ("unlike this song" removes it)
   "repeat this song"            Also "repeat the playlist", "repeat off"

@@ -908,7 +908,12 @@ def handle_spotify_play(kind: str, query: str, mode: str = "play") -> None:
               "this is a one-time thing.")
     try:
         import spotipy
-        hit = _spotify_find(sp, kind, query)
+        if kind == "liked":
+            # Liked Songs has no playlist id; the user's "collection" context plays it.
+            hit = {"uri": f"spotify:user:{sp.me()['id']}:collection",
+                   "name": "your liked songs", "by": ""}
+        else:
+            hit = _spotify_find(sp, kind, query)
         if not hit:
             speak(f"I couldn't find {query} on Spotify.")
             return

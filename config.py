@@ -482,6 +482,13 @@ except Exception as _e:
     log.warning(f"Could not set priority: {_e}")
 
 
+# ── Voice ducking: lower other apps while JARVIS speaks ──────────────────────
+DUCKING      = True
+DUCK_LEVEL   = 0.3                    # others play at 30% of their volume while JARVIS talks
+DUCK_EXCLUDE = ("discord",             # never duck: friends on a call
+                "python")              # JARVIS's own family: timer alarms, HUD
+
+
 # ── Steam games (installed, from every Steam library) ────────────────────────
 # {name: appid}. Read once at import — a few small text files, a couple of ms.
 _STEAM_SKIP = re.compile(r"redistributable|proton|steam linux runtime|steamvr|"

@@ -152,6 +152,9 @@ def _spotify_request(t: str):
     m = re.fullmatch(r"(play|shuffle|blast|throw on)\s+(.+?)(?:\s+(?:on|from|in|using)\s+spotify)?", t)
     if not m:
         return None
+    if re.fullmatch(r"(?:my|the)\s+(?:liked|saved|favou?rite)\s+(?:songs|tracks|music)|my\s+(?:likes|favou?rites)"
+                    r"|(?:my\s+)?liked\s+songs(?:\s+playlist)?", m.group(2)):
+        return ("spotify_play", "liked", None, "shuffle" if m.group(1) == "shuffle" else "play")
     verb, q = m.group(1), m.group(2).strip()
     if re.fullmatch(r"(?:the\s+)?next(?:\s+(?:song|track|one))?", q):
         return ("media", "next")
@@ -304,7 +307,7 @@ _FUZZY_CANONICAL_COMMANDS = (
     "play my hype playlist", "shuffle my racing playlist",
     "like this song", "speed test", "what's my ping", "how much storage",
     "clip that", "open my clips", "goodnight", "turn off my monitors",
-    "start recording", "stop recording",
+    "start recording", "stop recording", "play my liked songs", "open my latest download",
 )
 
 
@@ -439,6 +442,30 @@ def parse_intent(text: str) -> tuple:
         return ("game_capture", "record_start")
     if re.fullmatch(r"(?:stop|end|finish)\s+(?:the\s+)?(?:game\s+|screen\s+)?recording", t):
         return ("game_capture", "record_stop")
+
+    # ── Typing / keys into the focused window ────────────────────────────────
+    _ty = re.fullmatch(r"(?:type\s+out|write\s+out|type)\s+(.+)", t)
+    if _ty and not re.fullmatch(r"(?:of|in|it|that|this)\b.*", _ty.group(1)):
+        return ("type_text", _ty.group(1))
+    _key = re.fullmatch(r"(?:press|hit|push)\s+(?:the\s+)?(enter|return|escape|space|tab|backspace|delete)"
+                        r"(?:\s+key)?", t)
+    if _key:
+        return ("press_key", _key.group(1))
+
+    # ── Latest download / startup toggle ─────────────────────────────────────
+    if re.search(r"\b(?:open|show|run)\s+(?:me\s+)?(?:my|the)\s+(?:latest|last|newest|most recent|recent)\s+download\b"
+                 r"|\bopen\s+(?:the\s+)?(?:last\s+)?(?:thing|file)\s+i\s+(?:just\s+)?downloaded\b", t):
+        return ("latest_download", "open")
+    if re.search(r"\bwhat\s+did\s+i\s+(?:just\s+)?download\b|\b(?:latest|last)\s+download\b", t):
+        return ("latest_download", "say")
+    if (_has_any(t, ("with windows", "on startup", "at startup", "when i log in", "when my pc starts",
+                     "when the computer starts", "on boot", "at boot", "automatically on login"))
+            and re.search(r"\b(?:jarvis|start(?:ing)?|launch(?:ing)?|run(?:ning)?|open(?:ing)?|load(?:ing)?)\b", t)):
+        if _has_any(t, ("don't", "do not", "stop", "disable", "turn off", "remove", "never")):
+            return ("autostart", "off")
+        if t.startswith(("is ", "does ", "will ", "do ")):
+            return ("autostart", "status")
+        return ("autostart", "on")
 
     # ── Monitors off / goodnight ─────────────────────────────────────────────
     if re.search(r"\b(?:turn|switch|shut)\s+off\s+(?:my\s+|the\s+|both\s+|all\s+)*"

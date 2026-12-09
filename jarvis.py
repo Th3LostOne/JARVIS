@@ -45,6 +45,11 @@ if __name__ == "__main__":
     log.info("JARVIS — LINKS Mark II starting up")
     log.info("═" * 50)
     _prev = begin_session()
+    try:
+        import ducking
+        ducking.restore_leftovers()          # a crash mid-sentence left apps quiet
+    except Exception:
+        pass
     if _prev == "unclean":
         log.warning("Previous session ended unexpectedly (crash or killed) — "
                     "say 'run diagnostics' for a full report.")
