@@ -330,7 +330,8 @@ def _recognize_audio(duration: int = 6) -> dict | None:
 # token must be re-approved once — _spotify_needs_reauth() detects that so JARVIS
 # can say so before the browser pops up.
 _SPOTIFY_SCOPE = ("playlist-modify-public playlist-modify-private playlist-read-private "
-                  "user-modify-playback-state user-read-playback-state")
+                  "user-modify-playback-state user-read-playback-state "
+                  "user-library-modify user-library-read")
 
 
 def _spotify_needs_reauth(sp) -> bool:
@@ -568,7 +569,7 @@ def _volume_nircmd(d: str, level: int | None) -> None:
         args = ["setsysvolume", str(int(level / 100 * 65535))]
     else:
         args = {"up": ["changesysvolume", "6553"], "down": ["changesysvolume", "-6553"],
-                "mute": ["mutesysvolume", "2"]}[d]
+                "mute": ["mutesysvolume", "2"], "unmute": ["mutesysvolume", "0"]}[d]
     subprocess.run(["nircmd.exe", *args], creationflags=_NO_WINDOW, check=False)
 
 
@@ -588,8 +589,9 @@ def handle_volume(d: str, level: int | None) -> None:
             ev.SetMute(0, None)
             ev.SetMasterVolumeLevelScalar(level / 100, None)
             speak(f"Volume at {level}%.")
-        elif d == "mute":
-            muted = not ev.GetMute()
+        elif d in ("mute", "unmute"):
+            # "unmute" must never mute; bare "mute" toggles (say it again to undo).
+            muted = False if d == "unmute" else not ev.GetMute()
             ev.SetMute(int(muted), None)
             speak("Muted." if muted else "Unmuted.")
         else:
@@ -606,6 +608,67 @@ def handle_volume(d: str, level: int | None) -> None:
     except Exception as e:
         speak("Volume change failed.")
         log.error(f"Volume error: {e}")
+
+
+# ── Per-app volume (Windows audio sessions) ──────────────────────────────────
+_APP_AUDIO_ALIASES = {
+    "music": ["spotify"], "browser": ["brave", "chrome", "msedge", "firefox", "opera"],
+    "youtube": ["brave", "chrome", "msedge", "firefox", "opera"],
+    "netflix": ["brave", "chrome", "msedge", "firefox"], "twitch": ["brave", "chrome", "msedge", "firefox"],
+    "edge": ["msedge"], "vs code": ["code"], "iracing": ["iracingsim"], "assetto corsa": ["acs", "acc"],
+    "rocket league": ["rocketleague"], "league of legends": ["league of legends", "leagueclient"],
+    "riot client": ["riotclient"], "steam": ["steam", "steamwebhelper"], "vlc": ["vlc"],
+    "wallpaper engine": ["wallpaper"], "crew chief": ["crewchief"],
+}
+_GAME_PROCS = ["iracingsim", "acs", "acc", "rocketleague", "league of legends", "valorant",
+               "cs2", "fortnite", "eldenring", "r5apex"]
+
+
+def _app_sessions(app: str) -> list:
+    import comtypes
+    from pycaw.pycaw import AudioUtilities
+    comtypes.CoInitialize()
+    keys = (_GAME_PROCS if app in ("game", "the game")
+            else _APP_AUDIO_ALIASES.get(app, [app.replace(" ", "")]))
+    out = []
+    for s in AudioUtilities.GetAllSessions():
+        try:
+            if s.Process is None:
+                continue
+            pname = s.Process.name().lower().removesuffix(".exe")
+        except Exception:
+            continue
+        if any(pname.startswith(k) for k in keys):
+            out.append(s)
+    return out
+
+
+def handle_app_volume(app: str, action: str, level: int | None = None) -> None:
+    try:
+        sessions = _app_sessions(app)
+    except Exception as e:
+        log.error(f"App volume error: {e}")
+        speak("I couldn't reach the Windows mixer.")
+        return
+    label = "The game" if app in ("game", "the game") else app.title() if len(app) > 3 else app.upper()
+    if not sessions:
+        speak(f"{label} isn't playing any audio right now.")
+        return
+    vols = [s.SimpleAudioVolume for s in sessions]
+    if action in ("mute", "unmute"):
+        for v in vols:
+            v.SetMute(1 if action == "mute" else 0, None)
+        speak(f"{label} {'muted' if action == 'mute' else 'unmuted'}.")
+    else:
+        cur = max(v.GetMasterVolume() for v in vols)
+        new = (level / 100 if action == "set" else
+               min(1.0, cur + 0.2) if action == "up" else max(0.0, cur - 0.2))
+        for v in vols:
+            v.SetMasterVolume(float(new), None)
+            if new > 0:
+                v.SetMute(0, None)
+        speak(f"{label} at {round(new * 100)} percent.")
+    log.info(f"App volume: {app} {action} {level} ({len(sessions)} sessions)")
 
 
 def handle_now_playing() -> None:
@@ -887,6 +950,58 @@ def handle_spotify_play(kind: str, query: str, mode: str = "play") -> None:
     except Exception as e:
         log.error(f"Spotify playback error: {e}")
         speak("Spotify playback failed.")
+
+
+_CTL_SAID = {
+    "repeat_track": "Repeating this song.", "repeat_context": "Repeating the playlist.",
+    "repeat_off": "Repeat off.", "shuffle_on": "Shuffle on.", "shuffle_off": "Shuffle off.",
+}
+
+
+def handle_spotify_control(action: str) -> None:
+    """like / unlike / repeat_* / shuffle_* on what's playing now."""
+    if not SPOTIFY_CLIENT_ID or not SPOTIFY_CLIENT_SECRET:
+        speak("Spotify isn't set up.")
+        return
+    sp = _get_spotify_client()
+    if sp is None:
+        speak("I couldn't connect to Spotify.")
+        return
+    if _spotify_needs_reauth(sp):
+        speak("I need your OK in Spotify first. Opening the approval page — one time only.")
+    try:
+        import spotipy
+        if action in ("like", "unlike"):
+            cur = sp.current_playback() or {}
+            item = cur.get("item")
+            if not item or item.get("type") != "track":
+                speak("Nothing's playing on Spotify.")
+                return
+            name = f"{item['name']} by {item['artists'][0]['name']}"
+            if action == "like":
+                if sp.current_user_saved_tracks_contains([item["id"]])[0]:
+                    speak(f"{name} is already in your liked songs.")
+                    return
+                sp.current_user_saved_tracks_add([item["id"]])
+                speak(f"Liked {name}.")
+            else:
+                sp.current_user_saved_tracks_delete([item["id"]])
+                speak(f"Removed {name} from your liked songs.")
+        elif action.startswith("repeat_"):
+            sp.repeat({"repeat_track": "track", "repeat_context": "context",
+                       "repeat_off": "off"}[action])
+            speak(_CTL_SAID[action])
+        elif action.startswith("shuffle_"):
+            sp.shuffle(action == "shuffle_on")
+            speak(_CTL_SAID[action])
+        log.info(f"Spotify control: {action}")
+    except spotipy.SpotifyException as e:
+        log.warning(f"Spotify control error: {e}")
+        speak("Nothing's playing on Spotify." if e.http_status == 404 else
+              "Spotify refused that.")
+    except Exception as e:
+        log.error(f"Spotify control error: {e}")
+        speak("Spotify didn't respond.")
 
 
 def handle_spotify_auth() -> None:

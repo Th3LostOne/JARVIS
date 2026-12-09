@@ -32,6 +32,68 @@ _PLAY_NOT_MUSIC = re.compile(r"(?:a\s+game|games?|chess|cards|with\s+.+|along|de
                              r"(?:the\s+)?(?:previous|last)\s+(?:song|track|one))")
 
 
+# Apps whose volume can be set on their own ("turn down discord").
+_AUDIO_APP_WORDS = ("chrome", "edge", "firefox", "browser", "youtube", "music", "game",
+                    "the game", "netflix", "twitch")
+
+
+def _app_volume_request(t: str):
+    """'turn down discord' / 'set spotify to 30 percent' / 'mute chrome' →
+    ('app_volume', app, action, level)."""
+    def ok(app: str) -> bool:
+        app = re.sub(r"^(?:the|my)\s+", "", app)
+        return app in APP_NAMES or app in _AUDIO_APP_WORDS
+
+    def clean(app: str) -> str:
+        return re.sub(r"^(?:the|my)\s+", "", app.strip())
+
+    for rx, act in ((r"turn\s+(up|down)\s+(.+?)(?:'s)?(?:\s+volume)?", None),
+                    (r"turn\s+(.+?)(?:'s)?(?:\s+volume)?\s+(up|down)", None),
+                    (r"(?:make|set)\s+(.+?)\s+(louder|quieter|softer)", None)):
+        m = re.fullmatch(rx, t)
+        if m:
+            g1, g2 = m.groups()
+            direction, app = (g1, g2) if g1 in ("up", "down") else (g2, g1)
+            direction = {"louder": "up", "quieter": "down", "softer": "down"}.get(direction, direction)
+            if ok(app):
+                return ("app_volume", clean(app), direction, None)
+    m = re.fullmatch(r"(?:set|put|turn)\s+(?:the\s+)?(?:volume\s+(?:of|for|on)\s+)?(.+?)(?:'s)?"
+                     r"(?:\s+volume)?\s+(?:to|at)\s+(\d{1,3})\s*(?:percent|%)?", t)
+    if m and ok(m.group(1)):
+        return ("app_volume", clean(m.group(1)), "set", min(int(m.group(2)), 100))
+    m = re.fullmatch(r"(mute|unmute|silence)\s+(.+)", t)
+    if m and ok(m.group(2)):
+        return ("app_volume", clean(m.group(2)), "unmute" if m.group(1) == "unmute" else "mute", None)
+    return None
+
+
+def _spotify_control(t: str):
+    """Like / repeat / shuffle toggles for what's playing on Spotify."""
+    if re.fullmatch(r"(?:un-?like|unsave|unheart)\s+(?:this|that|the)(?:\s+(?:song|track))?"
+                    r"|remove\s+(?:this|that)(?:\s+(?:song|track))?\s+from\s+(?:my\s+)?liked\s+songs", t):
+        return ("spotify_ctl", "unlike")
+    if (re.fullmatch(r"(?:like|save|love|heart)\s+(?:this|that|the)(?:\s+(?:song|track|tune))?(?:\s+on spotify)?"
+                     r"|(?:add|save|put)\s+(?:this|that)(?:\s+(?:song|track))?\s+(?:to|in)\s+"
+                     r"(?:my\s+)?(?:liked songs|likes|favorites|favourites|library)", t)
+            or t in ("i like this song", "i love this song", "i love this", "i like this")):
+        return ("spotify_ctl", "like")
+    if re.search(r"\b(?:turn\s+off\s+repeat|repeat\s+off|stop\s+repeating|no\s+repeat|"
+                 r"stop\s+looping|loop\s+off|turn\s+off\s+loop)\b", t):
+        return ("spotify_ctl", "repeat_off")
+    # "repeat that" / "repeat this" = say it again (repeat_last), so a song word is required.
+    if re.fullmatch(r"(?:put\s+)?(?:this|that)(?:\s+song)?\s+on\s+repeat|(?:repeat|loop)\s+(?:this|that)"
+                    r"\s+(?:song|track|one)|loop\s+(?:this|that)|(?:repeat|loop)\s+(?:the\s+)?(?:song|track)"
+                    r"|turn on repeat|repeat on", t):
+        return ("spotify_ctl", "repeat_track")
+    if re.fullmatch(r"(?:repeat|loop)\s+(?:this|the)\s+(?:playlist|album)", t):
+        return ("spotify_ctl", "repeat_context")
+    if re.fullmatch(r"(?:turn\s+)?shuffle\s+(on|off)|turn\s+(on|off)\s+shuffle|stop\s+shuffling|"
+                    r"(?:enable|disable)\s+shuffle", t):
+        on = ("on" in t.split() and "off" not in t.split()) or t.startswith("enable")
+        return ("spotify_ctl", "shuffle_on" if on else "shuffle_off")
+    return None
+
+
 def _spotify_request(t: str):
     """'play X' / 'shuffle my racing playlist' / 'queue X' → ('spotify_play', kind, query, mode)."""
     t = re.sub(r"^(?:can you|could you|would you|please)\s+", "", t)
@@ -193,6 +255,7 @@ _FUZZY_CANONICAL_COMMANDS = (
     "run diagnostics", "repair jarvis", "when is sunset", "air quality",
     "next holiday", "top processes", "summarize my clipboard",
     "play my hype playlist", "shuffle my racing playlist",
+    "like this song", "speed test", "what's my ping", "how much storage",
 )
 
 
@@ -317,6 +380,14 @@ def parse_intent(text: str) -> tuple:
             or re.fullmatch(r"what's on(?:\s+spotify)?", t)):
         return ("now_playing", None)
 
+    # ── Per-app volume, Spotify toggles (before the general volume / play) ──
+    _av = _app_volume_request(t)
+    if _av:
+        return _av
+    _sc = _spotify_control(t)
+    if _sc:
+        return _sc
+
     # ── Spotify: play a specific song / artist / album / playlist ────────────
     _sp_req = _spotify_request(t)
     if _sp_req:
@@ -349,19 +420,21 @@ def parse_intent(text: str) -> tuple:
     if _vol_match:
         return ("volume", "set", int(_vol_match.group(1)))
 
-    if (re.search(r'\b(volume up|louder|crank\s+(?:it\s+)?up|turn\s+(?:it|the\s+volume)\s+up'
+    if (re.search(r'\b(volume up|louder|crank\s+(?:it\s+)?up|turn\s+(?:it|the\s+volume)\s+up|turn\s+up\s+(?:the\s+)?(?:volume|sound|audio)'
                   r'|make\s+(?:it\s+)?louder|raise\s+(?:the\s+)?volume'
                   r'|increase\s+(?:the\s+)?volume)\b', t)
             or "volume up" in t):
         return ("volume", "up", None)
 
-    if (re.search(r'\b(volume down|quieter|softer|turn\s+(?:it|the\s+volume)\s+down'
+    if (re.search(r'\b(volume down|quieter|softer|turn\s+(?:it|the\s+volume)\s+down|turn\s+down\s+(?:the\s+)?(?:volume|sound|audio)'
                   r'|make\s+(?:it\s+)?quieter|lower\s+(?:the\s+)?volume'
                   r'|decrease\s+(?:the\s+)?volume|make\s+(?:it\s+)?softer)\b', t)
             or "volume down" in t):
         return ("volume", "down", None)
 
-    if re.search(r"\b(?:un)?mute\b", t):
+    if re.search(r"\bunmute\b", t):
+        return ("volume", "unmute", None)
+    if re.search(r"\bmute\b", t):
         return ("volume", "mute", None)
 
     # ── F1 data (before time/date: "what day is the next race") ──────────────
@@ -657,6 +730,16 @@ def parse_intent(text: str) -> tuple:
             "this", "the", "current", "active", "other", "all", "every"):
         return ("tab_close_named", _tab_m.group(1).strip())
 
+    _mv = re.search(r"\b(?:move|throw|send|put|push)\s+(?:this|the|that|my)?\s*(?:window|app|this)?\s*"
+                    r"(?:to|onto|on)\s+(?:the\s+)?(other|left|right|next|second|main|primary|hp|msi)\s+"
+                    r"(?:monitor|screen|display)\b", t)
+    if _mv:
+        _side = _mv.group(1)
+        return ("window_move", "left" if _side in ("left", "main", "primary", "msi") else "right")
+    _snap = re.fullmatch(r"snap\s+(?:this|the)?\s*(?:window\s+)?(?:to\s+the\s+)?(left|right)", t)
+    if _snap:
+        return ("window", "snap_" + _snap.group(1))
+
     if any(w in t for w in ["minimize window", "minimise window",
                               "minimize this", "minimise this"]):
         return ("window", "minimize")
@@ -675,6 +758,21 @@ def parse_intent(text: str) -> tuple:
         return ("ip_address", "public")
     if any(w in t for w in ["what's my ip", "my ip", "local ip", "ip address"]):
         return ("ip_address", "local")
+
+    # ── Network speed / ping, storage ────────────────────────────────────────
+    if _has_any(t, ("speed test", "speedtest", "internet speed", "how fast is my internet",
+                    "how fast is the internet", "download speed", "upload speed",
+                    "bandwidth test", "test my internet", "test my connection")):
+        return ("speed_test", None)
+    if (_has_any(t, ("my ping", "check ping", "check my ping", "ping test", "test my ping",
+                     "what's the ping", "packet loss", "jitter", "my latency", "network latency"))
+            or re.fullmatch(r"ping", t)):
+        return ("ping_test", None)
+    if (_has_any(t, ("how much storage", "disk space", "free space", "storage left", "space left",
+                     "how much space", "drive space", "storage space", "hard drive space",
+                     "how full is my", "running out of space"))
+            and not _has_any(t, ("open", "settings"))):
+        return ("storage", None)
 
     if any(w in t for w in ["check my internet", "am i connected", "internet connection",
                               "check connection", "check network", "is the internet working",
@@ -695,6 +793,12 @@ def parse_intent(text: str) -> tuple:
         return ("brightness", "down")
     if "brightness down" in t or "decrease brightness" in t or "lower brightness" in t:
         return ("brightness", "down")
+    _brd = re.search(r"\b(?:turn|bring|put)\s+(up|down)\s+(?:the\s+|my\s+)?(?:screen\s+)?brightness\b"
+                     r"|\b(?:turn|bring|put)\s+(?:the\s+|my\s+)?(?:screen\s+)?brightness\s+(up|down)\b"
+                     r"|\b(raise|increase|lower|decrease|reduce)\s+(?:the\s+|my\s+)?(?:screen\s+)?brightness\b", t)
+    if _brd:
+        w = next(g for g in _brd.groups() if g)
+        return ("brightness", "up" if w in ("up", "raise", "increase") else "down")
 
     # ── Night light (blue-light filter, all monitors) — before theme so
     # "night mode" can't drift into dark mode handling.

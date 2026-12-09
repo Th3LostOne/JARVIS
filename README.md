@@ -59,6 +59,8 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 - Play/pause, skip, previous and stop; launches Spotify if needed.
 - "Add this to my hype playlist": saves the current song to a named playlist.
 - Volume up/down, set an exact level, mute/unmute; switch audio output via SoundSwitch.
+- Per-app volume: "turn down discord", "set spotify to 30 percent", "mute the game".
+- "Like this song", "repeat this song", "shuffle off" for what's playing on Spotify.
 - "What song is this": recognises music playing on your PC (Shazam).
 - Join a Discord voice channel by voice.
 
@@ -90,6 +92,8 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 - Window minimise/maximise/close, lock, sleep, hibernate.
 - Shutdown and restart with a 10-second countdown you can cancel by saying "abort".
 - System status, internet check, local and public IP.
+- Internet speed test, ping/jitter/packet loss with a gaming verdict, free space on every drive.
+- "Move this window to the other monitor", "snap window left".
 - "What's using my CPU / RAM": the top apps, grouped (all of Chrome counts as one).
 - Party mode: follow-up listening switches off automatically during Discord calls.
 
@@ -158,6 +162,7 @@ flowchart TD
 | Yahoo Finance (unofficial) | Stocks and indexes | No |
 | Jolpica | Formula 1 data | No |
 | Nager.Date | Public holidays | No |
+| Cloudflare speed test | Internet speed test | No |
 | MyMemory | Translation | No |
 | ipinfo.io | Home location | No |
 | Wolfram\|Alpha | Factual answers (optional) | Free App ID |

@@ -232,6 +232,10 @@
   "play lofi beats playlist"    Any public playlist
   "shuffle my racing playlist"  Shuffle on   ("shuffle drake" = artist)
   "queue sicko mode"            Adds to the queue ("add X to the queue")
+  "like this song"              Saves what's playing to Liked Songs
+                                ("unlike this song" removes it)
+  "repeat this song"            Also "repeat the playlist", "repeat off"
+  "shuffle on" / "shuffle off"
   "play" / "play it"            Resume — generic phrases still play/pause
   "play the next song"          Skip  ("play the last song" = previous)
   "play rocket league"          Opens the game, not a song
@@ -319,12 +323,19 @@
 
   "volume up"                   Increase volume  (stepped)
   "volume down"                 Decrease volume  (stepped)
-  "mute" / "unmute"             Toggle mute
+  "mute" / "unmute"             "mute" toggles; "unmute" always unmutes
   "set volume to 50"            Set exact level  (0 – 100)
   "volume 30"                   ↑ same, short form
 
   Native Windows audio (pycaw) — no nircmd needed. Steps are 10%.
   "set volume to 75 percent"    Same with percent keyword
+
+  Per-app volume  (Windows mixer — leaves everything else alone)
+  "turn down discord"           -20%   ("turn up spotify" +20%)
+  "set spotify to 30 percent"   Exact level for one app
+  "mute discord" / "unmute discord"
+  App words: any app name, plus "music" (Spotify), "browser" / "youtube"
+  (Brave, Chrome, Edge, Firefox) and "the game" (iRacing, AC, Rocket League…)
 
 ════════════════════════════════════════════════════════════════════
   TIMERS & REMINDERS
@@ -392,6 +403,10 @@
   "system status"               Speaks CPU % and RAM %
   "what's using my cpu"         Top 3 apps by CPU (grouped, e.g. all Chrome)
   "what's eating my ram"        Top 3 apps by memory
+  "run a speed test"            Download / upload / ping (~15 s, Cloudflare)
+  "what's my ping"              Ping, jitter, packet loss + gaming verdict
+  "how much storage do i have"  Free space on every drive
+  "move this window to the other monitor"   Also "snap window left/right"
   "why is my pc slow"           ↑ CPU version
   "cpu"  /  "ram usage"         ↑ same
   "battery"  /  "battery level" Speaks battery % and charge state

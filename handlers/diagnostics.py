@@ -70,6 +70,7 @@ _WEB_APIS = [
     ("CoinGecko (crypto)", "https://api.coingecko.com/api/v3/ping", INFO_UA),
     ("Yahoo Finance (stocks)", "https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC?range=1d&interval=1d", INFO_UA),
     ("Jolpica (F1)", "https://api.jolpi.ca/ergast/f1/current.json?limit=1", {"User-Agent": "JARVIS/2.0"}),
+    ("Cloudflare (speed test)", "https://speed.cloudflare.com/__down?bytes=1000", None),
     ("Nager.Date (holidays)", "https://date.nager.at/api/v3/AvailableCountries", None),
     ("MyMemory (translate)", "https://api.mymemory.translated.net/get?q=hi&langpair=en|fr", None),
     ("ipinfo (location)", "https://ipinfo.io/json", None),

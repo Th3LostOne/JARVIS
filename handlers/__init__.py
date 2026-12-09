@@ -16,6 +16,7 @@ from handlers.media import (
     handle_media, handle_volume, handle_now_playing,
     handle_identify_music, handle_anime_ost, handle_spotify_auth,
     handle_add_to_playlist, handle_discord_join, handle_spotify_play,
+    handle_spotify_control, handle_app_volume,
 )
 from handlers.system import (
     handle_shutdown, handle_restart_jarvis, handle_restart, handle_sleep, handle_lock,
@@ -23,6 +24,7 @@ from handlers.system import (
     handle_brightness, handle_theme, handle_open_settings, handle_recycle_bin,
     handle_window, handle_ip_address, handle_internet_check, handle_audio_switch,
     handle_party_mode, handle_abort, handle_night_light, handle_top_processes,
+    handle_speed_test, handle_ping_test, handle_storage, handle_window_move,
 )
 from handlers.timers import (
     handle_timer, handle_cancel_timer, handle_reminder, handle_alarm, handle_reminder_at,
@@ -117,6 +119,12 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "air_quality":     handle_air_quality(args[0])
     elif intent == "holiday":         handle_holiday(args[0], args[1])
     elif intent == "spotify_play":    handle_spotify_play(args[0], args[1], args[2])
+    elif intent == "spotify_ctl":     handle_spotify_control(args[0])
+    elif intent == "app_volume":      handle_app_volume(args[0], args[1], args[2])
+    elif intent == "speed_test":      handle_speed_test()
+    elif intent == "ping_test":       handle_ping_test()
+    elif intent == "storage":         handle_storage()
+    elif intent == "window_move":     handle_window_move(args[0])
     elif intent == "top_processes":   handle_top_processes(args[0])
     elif intent == "clipboard_ai":    handle_clipboard_ai(args[0])
     elif intent == "open_timer_app":  handle_open_timer_app()

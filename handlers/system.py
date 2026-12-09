@@ -1,5 +1,6 @@
 """OS, window, battery, screenshot, brightness, theme, and system handlers."""
 import os
+import re
 import sys
 import ctypes
 import logging
@@ -13,7 +14,7 @@ import requests
 
 from config import (
     FOLDER_MAP, BASE_DIR,
-    VK_WIN, VK_DOWN, VK_UP, VK_F4, VK_ALT, VK_F11,
+    VK_WIN, VK_DOWN, VK_UP, VK_F4, VK_ALT, VK_F11, VK_LEFT, VK_RIGHT, VK_SHIFT,
     KEYEVENTF_KEYDOWN, KEYEVENTF_KEYUP,
 )
 from logging_config import _NO_WINDOW, end_session
@@ -401,6 +402,13 @@ def handle_window(action: str) -> None:
         user32.keybd_event(VK_UP,  0, KEYEVENTF_KEYDOWN, 0)
         user32.keybd_event(VK_UP,  0, KEYEVENTF_KEYUP,   0)
         user32.keybd_event(VK_WIN, 0, KEYEVENTF_KEYUP,   0)
+    elif action in ("snap_left", "snap_right"):
+        vk = VK_LEFT if action == "snap_left" else VK_RIGHT
+        speak("Snapping.")
+        user32.keybd_event(VK_WIN, 0, KEYEVENTF_KEYDOWN, 0)
+        user32.keybd_event(vk,     0, KEYEVENTF_KEYDOWN, 0)
+        user32.keybd_event(vk,     0, KEYEVENTF_KEYUP,   0)
+        user32.keybd_event(VK_WIN, 0, KEYEVENTF_KEYUP,   0)
     elif action == "close":
         speak("Closing the window.")
         user32.keybd_event(VK_ALT, 0, KEYEVENTF_KEYDOWN, 0)
@@ -446,6 +454,138 @@ def handle_internet_check() -> None:
     except OSError:
         speak("No connection.")
         log.warning("Internet check: offline.")
+
+
+_CF = "https://speed.cloudflare.com"
+
+
+def _ping_stats(host: str = "1.1.1.1", count: int = 10) -> dict | None:
+    out = subprocess.run(["ping", "-n", str(count), "-w", "1000", host], capture_output=True,
+                         text=True, timeout=count * 2 + 5, creationflags=_NO_WINDOW).stdout
+    times = [1 if m.group(1) == "<" else int(m.group(2))
+             for m in re.finditer(r"time([=<])(\d+)\s*ms", out, re.I)]
+    sent = count
+    if not times:
+        return {"loss": 100}
+    jitter = (sum(abs(a - b) for a, b in zip(times, times[1:])) / (len(times) - 1)
+              if len(times) > 1 else 0)
+    return {"avg": sum(times) / len(times), "jitter": jitter,
+            "loss": round(100 * (sent - len(times)) / sent)}
+
+
+def handle_ping_test() -> None:
+    speak("Pinging.")
+    try:
+        st = _ping_stats()
+    except Exception as e:
+        log.warning(f"Ping failed: {e}")
+        speak("Ping failed.")
+        return
+    if st["loss"] == 100:
+        speak("No replies at all. You look offline.")
+        return
+    verdict = ("Great for gaming." if st["avg"] < 30 and st["jitter"] < 5 and not st["loss"] else
+               "Fine." if st["avg"] < 70 and st["loss"] < 2 else "That'll feel laggy.")
+    loss = "no packet loss" if not st["loss"] else f"{st['loss']} percent packet loss"
+    speak(f"Ping {st['avg']:.0f} milliseconds, jitter {st['jitter']:.0f}, {loss}. {verdict}")
+    log.info(f"Ping: {st}")
+
+
+def _download_mbps(seconds: float = 6.0) -> float:
+    """One keep-alive connection, back-to-back 25 MB downloads (Cloudflare caps a
+    single request at ~100 MB and throttles bursts of parallel ones)."""
+    total = 0
+    t0 = time.perf_counter()
+    deadline = t0 + seconds
+    with requests.Session() as sess:
+        while time.perf_counter() < deadline:
+            try:
+                with sess.get(f"{_CF}/__down?bytes=25000000", stream=True, timeout=10) as r:
+                    if r.status_code != 200:
+                        break
+                    for chunk in r.iter_content(262144):
+                        total += len(chunk)
+                        if time.perf_counter() > deadline:
+                            break
+            except requests.RequestException:
+                break
+    el = min(time.perf_counter(), deadline) - t0
+    return total * 8 / el / 1e6 if el > 0 else 0.0
+
+
+def _upload_mbps(seconds: float = 5.0) -> float | None:
+    """None if no upload completed (Cloudflare throttles repeated tests)."""
+    payload = b"0" * 2**20                 # 1 MB posts until time runs out
+    sent, t0 = 0, time.perf_counter()
+    with requests.Session() as sess:
+        while time.perf_counter() - t0 < seconds:
+            try:
+                r = sess.post(f"{_CF}/__up", data=payload, timeout=(5, 8))
+                if r.status_code != 200:
+                    break
+            except requests.RequestException:
+                break
+            sent += len(payload)
+    el = time.perf_counter() - t0
+    return sent * 8 / el / 1e6 if sent and el else None
+
+
+def handle_speed_test() -> None:
+    speak("Running a speed test. About fifteen seconds.")
+    try:
+        ping = _ping_stats("1.1.1.1", 5)
+        down = _download_mbps()
+        up = _upload_mbps()
+    except Exception as e:
+        log.warning(f"Speed test failed: {e}")
+        speak("The speed test failed.")
+        return
+    if down < 0.1:
+        speak("I couldn't reach the speed test server.")
+        return
+    ping_txt = f", ping {ping['avg']:.0f} milliseconds" if ping and ping.get("avg") else ""
+    up_txt = f", upload {up:.0f}" if up is not None else ""
+    speak(f"Download {down:.0f} megabits{up_txt}{ping_txt}."
+          + ("" if up is not None else " Upload couldn't be measured this time."))
+    log.info(f"Speed test: down {down:.1f} Mbps, up {up} Mbps, ping {ping}")
+
+
+def handle_storage() -> None:
+    import psutil
+    parts = []
+    for p in psutil.disk_partitions(all=False):
+        if "cdrom" in p.opts or not p.fstype:
+            continue
+        try:
+            u = psutil.disk_usage(p.mountpoint)
+        except OSError:
+            continue
+        drive = p.device.rstrip("\\").rstrip(":")
+        parts.append((drive, u.free / 2**30, u.total / 2**30, u.percent))
+    if not parts:
+        speak("I couldn't read your drives.")
+        return
+    def gb(x):
+        return f"{x / 1024:.1f} terabytes" if x >= 1000 else f"{x:.0f} gigs"
+    said = [f"{d} drive, {gb(free)} free of {gb(total)}" for d, free, total, _ in parts]
+    msg = ". ".join(said) + "."
+    full = [d for d, free, total, pct in parts if pct >= 90]
+    if full:
+        msg += f" {' and '.join(full)} {'is' if len(full) == 1 else 'are'} nearly full."
+    speak(msg)
+    log.info(f"Storage: {parts}")
+
+
+def handle_window_move(direction: str = "right") -> None:
+    """Win+Shift+Arrow: move the focused window to the neighbouring monitor."""
+    user32 = ctypes.windll.user32
+    vk = VK_LEFT if direction == "left" else VK_RIGHT
+    speak("Moving it.")
+    for key in (VK_WIN, VK_SHIFT, vk):
+        user32.keybd_event(key, 0, KEYEVENTF_KEYDOWN, 0)
+    for key in (vk, VK_SHIFT, VK_WIN):
+        user32.keybd_event(key, 0, KEYEVENTF_KEYUP, 0)
+    log.info(f"Window moved {direction}.")
 
 
 def handle_audio_switch(device: str | None = None) -> None:
