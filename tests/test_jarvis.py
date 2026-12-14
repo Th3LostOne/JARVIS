@@ -473,7 +473,7 @@ class DiscordJoin(unittest.TestCase):
         self.assertEqual(switcher_query("#off topic"), ("#off-topic", "off-topic"))
 
     def test_channel_matching(self):
-        from handlers.media import _match_voice_channel as m
+        from handlers.discord_voice import _match_voice_channel as m
         self.assertEqual(m("vibin", self.CHANS)[2], "20")          # emoji stripped
         self.assertEqual(m("lounge chat", self.CHANS)[2], "30")    # "chat" ignored
         self.assertEqual(m("gaming on other", self.CHANS)[2], "40")  # server named

@@ -51,7 +51,8 @@ Jarvis/
 │   ├── __init__.py        # process_command() dispatcher — sole public API of package
 │   ├── ai_handler.py      # ask_ai(), _ensure_ollama(), Ollama HTTP client
 │   ├── apps.py            # open/close apps, sequences, web search, folders
-│   ├── media.py           # Spotify, volume (pycaw), Shazam, Demucs OST, Discord voice
+│   ├── media.py           # Spotify, volume (pycaw), Shazam, Demucs OST
+│   ├── discord_voice.py   # "join X on discord": RPC (pypresence), OAuth token, fuzzy channel match
 │   ├── system.py          # shutdown/restart/sleep, screenshot, brightness, theme, etc.
 │   ├── hud.py             # "show commands" / "close commands" → hud_bridge
 │   ├── diagnostics.py     # "run diagnostics" / "repair jarvis": ~40 checks, report, safe fixes

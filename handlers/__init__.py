@@ -18,7 +18,7 @@ from handlers.apps import (
 from handlers.media import (
     handle_media, handle_volume, handle_now_playing,
     handle_identify_music, handle_anime_ost, handle_spotify_auth,
-    handle_add_to_playlist, handle_discord_join, handle_spotify_play,
+    handle_add_to_playlist, handle_spotify_play,
     handle_spotify_control, handle_app_volume,
 )
 from handlers.system import (
@@ -59,6 +59,7 @@ from handlers.routines import handle_goodnight
 from handlers.agenda import handle_calendar
 from handlers.transit import handle_bus, handle_bus_leave
 from handlers.whatsapp import handle_whatsapp_message, handle_send_pending
+from handlers.discord_voice import handle_discord_join
 from handlers.discord_msg import handle_discord_message, handle_discord_send_pending
 from handlers.memory import (
     handle_remember_fact, handle_recall_fact, handle_forget_fact, handle_list_facts,
