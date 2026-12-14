@@ -33,10 +33,13 @@ except ImportError:
 #  PATHS
 # ─────────────────────────────────────────────────────────────────────────────
 _DIR        = os.path.dirname(os.path.abspath(__file__))
-QUEUE_FILE  = os.path.join(_DIR, ".timer_queue.json")
-REMIND_FILE = os.path.join(_DIR, ".reminders.json")
-STATE_FILE  = os.path.join(_DIR, ".timer_state.json")
-PID_FILE    = os.path.join(_DIR, ".timer_pid")
+if _DIR not in sys.path:
+    sys.path.insert(0, _DIR)
+from paths import data  # noqa: E402
+QUEUE_FILE  = data(".timer_queue.json")
+REMIND_FILE = data(".reminders.json")
+STATE_FILE  = data(".timer_state.json")
+PID_FILE    = data(".timer_pid")
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  THEME

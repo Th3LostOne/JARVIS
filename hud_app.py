@@ -37,9 +37,10 @@ if _DIR not in sys.path:
     sys.path.insert(0, _DIR)
 import command_catalog as catalog  # noqa: E402  (pure data, no side effects)
 
-PID_FILE    = os.path.join(_DIR, ".hud_pid")
-SIGNAL_FILE = os.path.join(_DIR, ".hud_signal")
-STATUS_FILE = os.path.join(_DIR, ".hud_status.json")
+from paths import data  # noqa: E402
+PID_FILE    = data(".hud_pid")
+SIGNAL_FILE = data(".hud_signal")
+STATUS_FILE = data(".hud_status.json")
 ICON_FILE   = os.path.join(_DIR, "assets", "jarvis.ico")
 TITLE       = "JARVIS — Command Center"
 

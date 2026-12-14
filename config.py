@@ -8,6 +8,7 @@ import subprocess
 import threading
 
 from logging_config import log, _NO_WINDOW
+from paths import data
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -100,7 +101,7 @@ SPOTIFY_PLAYLISTS     = {
     "ost":   "40NTnlrxLi56cs4NkAAyZl",
     "japanese": "40NTnlrxLi56cs4NkAAyZl",
 }  # several names may point at one playlist; the first is used when JARVIS lists them
-SPOTIFY_TOKEN_CACHE   = os.path.join(BASE_DIR, ".spotify_token_cache")
+SPOTIFY_TOKEN_CACHE   = data(".spotify_token_cache")
 
 # ── Discord ───────────────────────────────────────────────────────────────────
 DISCORD_CLIENT_ID      = _secret("DISCORD_CLIENT_ID")
@@ -110,7 +111,7 @@ DISCORD_GUILD_ID       = "763225156167663646"
 # Voice-channel shortcuts. Any channel in any of your servers already works by name
 # ("join lounge", "join gaming in hell"); add a nickname here -> a channel ID or name.
 DISCORD_VOICE_CHANNELS = {"gaming": "763225156167663652"}
-DISCORD_TOKEN_CACHE    = os.path.join(BASE_DIR, ".discord_token_cache")
+DISCORD_TOKEN_CACHE    = data(".discord_token_cache")
 
 # ── Optional API keys (free tiers) ───────────────────────────────────────────
 # Each feature works without its key. Wolfram answers factual questions
@@ -203,9 +204,9 @@ TRANSLATE_LANGS = {
 
 # ── Timer IPC paths ───────────────────────────────────────────────────────────
 _TIMER_APP   = os.path.join(BASE_DIR, "timer_app.py")
-_TIMER_QUEUE = os.path.join(BASE_DIR, ".timer_queue.json")
-_TIMER_STATE = os.path.join(BASE_DIR, ".timer_state.json")
-_TIMER_PID   = os.path.join(BASE_DIR, ".timer_pid")
+_TIMER_QUEUE = data(".timer_queue.json")
+_TIMER_STATE = data(".timer_state.json")
+_TIMER_PID   = data(".timer_pid")
 
 # ── Windows API constants ─────────────────────────────────────────────────────
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000

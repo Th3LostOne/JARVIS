@@ -84,7 +84,18 @@ Jarvis/
 ├── assets/
 │   └── jarvis.ico          # Tray icon fallback
 │
-# ── Runtime-generated (never edit) ──────────────────────────────────────────
+├── paths.py               # DATA_DIR = %LOCALAPPDATA%\JARVIS + data(name); moves old repo copies once
+│
+# ── User data (in the repo, so OneDrive backs it up) ────────────────────────
+├── .jarvis_memory.json    # personal facts (user data, gitignored — don't read)
+└── jarvis_notes.txt       # notes
+```
+
+Runtime files live in `%LOCALAPPDATA%\JARVIS` (via `paths.data()`), **not** the
+OneDrive-synced repo — never build a runtime path from `BASE_DIR`:
+
+```
+%LOCALAPPDATA%\JARVIS\
 ├── .tts_cache/            # MD5-keyed edge-tts MP3 cache (max 300 files)
 ├── .spotify_token_cache   # Spotify OAuth token (JSON)
 ├── .discord_token_cache   # Discord OAuth token (JSON)
@@ -93,8 +104,7 @@ Jarvis/
 ├── diagnostics/           # diag_*.txt reports (last 20)
 ├── .session_active        # present while running; left behind = last exit was a crash
 ├── .duck_state.json       # apps currently ducked; left behind = restored at next start
-├── .jarvis_memory.json    # personal facts (user data, gitignored — don't read)
-└── discord_utils.log      # Discord-specific log
+├── .timer_*.json, .reminders.json, .hud_*   # IPC with timer_app.py / hud_app.py
 ```
 
 ---
@@ -113,7 +123,8 @@ Read these first when starting a new task:
 ## Import Dependency Chain (strictly one-way, no cycles)
 
 ```
-logging_config  ← (nothing)
+paths           ← (nothing)
+logging_config  ← paths
 config          ← logging_config
 state           ← config, logging_config
 hud_bridge      ← config, logging_config
@@ -163,7 +174,7 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 
 ## Off-Limits Paths
 
-Never read or modify these — they are runtime-generated:
+Never read or modify these — they are runtime-generated (in `%LOCALAPPDATA%\JARVIS`):
 
 - `.tts_cache/` — auto-managed MP3 cache
 - `.spotify_token_cache` — OAuth tokens (sensitive)

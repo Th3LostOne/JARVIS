@@ -6,15 +6,15 @@ import queue
 import hashlib
 import asyncio
 import tempfile
-import logging
 import random
 import threading
 import subprocess
 
 from logging_config import log, _NO_WINDOW
+from paths import data
 from config import (
     TTS_VOICE, TTS_BACKUP_VOICE, TTS_EDGE_RATE, TTS_RATE, TTS_VOLUME,
-    BASE_DIR, CONVO_TIMEOUT,
+    CONVO_TIMEOUT,
 )
 import state
 import hud_bridge
@@ -72,7 +72,7 @@ _interrupt_event = threading.Event()
 _ai_cancelled    = threading.Event()
 
 # ── On-disk TTS cache ─────────────────────────────────────────────────────────
-_TTS_CACHE_DIR = os.path.join(BASE_DIR, ".tts_cache")
+_TTS_CACHE_DIR = data(".tts_cache")
 os.makedirs(_TTS_CACHE_DIR, exist_ok=True)
 _audio_cache: dict = {}
 _TTS_CACHE_MAX = 300

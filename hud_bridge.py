@@ -19,11 +19,12 @@ import time
 
 from config import BASE_DIR, PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE
 from logging_config import log
+from paths import data
 
 HUD_APP    = os.path.join(BASE_DIR, "hud_app.py")
-HUD_PID    = os.path.join(BASE_DIR, ".hud_pid")
-HUD_SIGNAL = os.path.join(BASE_DIR, ".hud_signal")
-HUD_STATUS = os.path.join(BASE_DIR, ".hud_status.json")
+HUD_PID    = data(".hud_pid")
+HUD_SIGNAL = data(".hud_signal")
+HUD_STATUS = data(".hud_status.json")
 
 _lock = threading.Lock()
 _status: dict = {"speaking": False, "listening": False, "heard": "", "reply": "", "intent": ""}

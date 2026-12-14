@@ -5,7 +5,9 @@ import time
 import logging
 import subprocess
 
-_LOG_FILE  = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jarvis.log")
+from paths import data   # runtime files live in %LOCALAPPDATA%\JARVIS
+
+_LOG_FILE  = data("jarvis.log")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
 
@@ -41,8 +43,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("JARVIS")
 
-_BASE = os.path.dirname(os.path.abspath(__file__))
-CRASH_DIR = os.path.join(_BASE, "crash_reports")
+CRASH_DIR = data("crash_reports")
 _MAX_CRASH_REPORTS = 30
 
 
@@ -134,7 +135,7 @@ _threading.excepthook = _thread_exc_hook
 
 
 # ── Session marker — detects a crash / kill since the last clean exit ────────
-SESSION_FILE = os.path.join(_BASE, ".session_active")
+SESSION_FILE = data(".session_active")
 last_session = "first"     # "clean" | "unclean" | "reboot" | "first" — set by begin_session()
 
 
@@ -153,7 +154,7 @@ def begin_session() -> str:
                 rebooted = False
             last_session = "reboot" if rebooted else "unclean"
         else:
-            last_session = "clean" if os.path.exists(os.path.join(_BASE, "jarvis.log")) else "first"
+            last_session = "clean" if os.path.exists(_LOG_FILE) else "first"
         with open(SESSION_FILE, "w", encoding="utf-8") as f:
             f.write(f"{os.getpid()} {time.time():.0f}")
     except OSError:

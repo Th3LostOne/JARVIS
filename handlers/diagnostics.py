@@ -32,12 +32,13 @@ from config import (
 )
 import logging_config
 from logging_config import _NO_WINDOW
+from paths import data
 
 log = logging.getLogger("JARVIS")
 
 OK, WARN, FAIL, INFO = "OK", "WARN", "FAIL", "INFO"
 _ICON = {OK: "✓", WARN: "!", FAIL: "✗", INFO: "·"}
-REPORT_DIR = os.path.join(BASE_DIR, "diagnostics")
+REPORT_DIR = data("diagnostics")
 _KEEP_REPORTS = 20
 
 _REQUIRED_PKGS = [
@@ -313,7 +314,7 @@ def _check_voice(rep: Report) -> None:
                 rep.add(OK, "TTS engine", "edge-tts (neural voice)")
         else:
             rep.add(WARN, "TTS engine", "pyttsx3 fallback (edge-tts unavailable)")
-        cache = os.path.join(BASE_DIR, ".tts_cache")
+        cache = data(".tts_cache")
         n = len(os.listdir(cache)) if os.path.isdir(cache) else 0
         rep.add(INFO, "TTS cache", f"{n} clips")
 
