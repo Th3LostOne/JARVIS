@@ -62,6 +62,7 @@ _OPTIONAL_PKGS = [
     ("pypresence", "pypresence", "Discord voice join"),
     ("icalendar", "icalendar", "calendar"),
     ("recurring_ical_events", "recurring-ical-events", "calendar (repeating events)"),
+    ("msal", "msal", "Outlook mail"),
     ("demucs", "demucs", "anime OST vocal removal"),
     ("torch", "torch", "anime OST vocal removal"),
 ]
@@ -392,6 +393,34 @@ def _check_services(rep: Report) -> None:
             rep.add(INFO, "Calendar", "not connected (optional — CALENDAR_ICS_URL)")
     except Exception as e:
         rep.add(WARN, "Calendar", f"check failed ({type(e).__name__})")
+    try:
+        from config import TRANSIT_API_KEY, GOOGLE_MAPS_API_KEY, BUS_HOME
+        srcs = [n for n, k in (("Transit app", TRANSIT_API_KEY), ("Google Maps", GOOGLE_MAPS_API_KEY)) if k]
+        if srcs and not BUS_HOME:
+            rep.add(WARN, "Bus times", f"{' + '.join(srcs)} key set but no BUS_HOME",
+                    "Set BUS_HOME (your stop as \"lat,lon\") in local_secrets.py")
+        else:
+            rep.add(OK if srcs else INFO, "Bus times",
+                    f"{' + '.join(srcs)}" if srcs else "no key — opens Google Maps (optional — TRANSIT_API_KEY)")
+    except Exception as e:
+        rep.add(WARN, "Bus times", f"check failed ({type(e).__name__})")
+    try:
+        from handlers import outlook
+        if not outlook.configured():
+            rep.add(INFO, "Outlook", "not connected (optional — OUTLOOK_CLIENT_ID)")
+        elif outlook.signed_in():
+            rep.add(OK, "Outlook", "signed in (Mail.Read)")
+        else:
+            rep.add(WARN, "Outlook", "client ID set but not signed in", "Say “set up outlook”")
+    except Exception as e:
+        rep.add(WARN, "Outlook", f"check failed ({type(e).__name__})")
+    try:
+        from config import WHATSAPP_CONTACTS, APP_MAP as _AM
+        rep.add(OK if "whatsapp" in _AM else INFO, "WhatsApp",
+                ("desktop app found" if "whatsapp" in _AM else "desktop app not found")
+                + f", {len(WHATSAPP_CONTACTS)} contact(s) in local_secrets.py")
+    except Exception as e:
+        rep.add(WARN, "WhatsApp", f"check failed ({type(e).__name__})")
     rep.add(OK if DISCORD_CLIENT_ID else WARN, "Discord",
             ("credentials set" + (", authorised" if os.path.exists(DISCORD_TOKEN_CACHE) else
                                   ", not yet authorised")) if DISCORD_CLIENT_ID

@@ -33,17 +33,18 @@ OLLAMA_HOST     = "http://127.0.0.1:11434"
 OLLAMA_URL      = f"{OLLAMA_HOST}/api/generate"
 OLLAMA_CHAT_URL = f"{OLLAMA_HOST}/api/chat"
 OLLAMA_MODEL    = "llama3"
-OLLAMA_KEEP_ALIVE = "30m"
+OLLAMA_KEEP_ALIVE = "2h"     # cold load is ~6 s; startup warm-up loads it early
 
 # ── Wake word / TTS ───────────────────────────────────────────────────────────
 WAKE_WORD     = "jarvis"
 # How Google speech sometimes hears "Jarvis" — also accepted as the wake word.
 WAKE_ALIASES  = ("jarvis", "jarvis's", "jervis", "javis", "jarvas", "jarves", "jarvus",
                  "jarvise", "jarbis", "garvis", "charvis", "jarviss")
-TTS_RATE      = 175
+TTS_RATE      = 160
 TTS_VOLUME    = 1.0
 TTS_VOICE     = "en-GB-RyanNeural"
-TTS_EDGE_RATE = "+30%"
+TTS_BACKUP_VOICE = "en-GB-ThomasNeural"   # if the main voice returns no audio
+TTS_EDGE_RATE = "+8%"     # a touch quick; past ~+15% neural voices start to warble
 
 # ── Conversational mode ───────────────────────────────────────────────────────
 CONVO_TIMEOUT     = 20
@@ -101,6 +102,8 @@ DISCORD_CLIENT_ID      = _secret("DISCORD_CLIENT_ID")
 DISCORD_CLIENT_SECRET  = _secret("DISCORD_CLIENT_SECRET")
 DISCORD_REDIRECT_URI   = "http://localhost:8888/callback"
 DISCORD_GUILD_ID       = "763225156167663646"
+# Voice-channel shortcuts. Any channel in any of your servers already works by name
+# ("join lounge", "join gaming in hell"); add a nickname here -> a channel ID or name.
 DISCORD_VOICE_CHANNELS = {"gaming": "763225156167663652"}
 DISCORD_TOKEN_CACHE    = os.path.join(BASE_DIR, ".discord_token_cache")
 
@@ -111,6 +114,25 @@ WOLFRAM_APP_ID = _secret("WOLFRAM_APP_ID", optional=True)
 # Private iCal link(s) — Google: Settings → your calendar → "Secret address in iCal format".
 # Several calendars: separate with spaces.
 CALENDAR_ICS_URLS = (_secret("CALENDAR_ICS_URL", optional=True) or "").split()
+
+# Bus times ("when's the bus coming"). Transit app API key (free, personal use) gives
+# live departures at your stop; a Google Maps key gives "next bus to <place>". With
+# neither, JARVIS opens Google Maps transit directions in the browser.
+TRANSIT_API_KEY     = _secret("TRANSIT_API_KEY", optional=True)
+GOOGLE_MAPS_API_KEY = _secret("GOOGLE_MAPS_API_KEY", optional=True)
+BUS_HOME            = _secret("BUS_HOME", optional=True)         # "45.38,-75.70" or an address
+BUS_DESTINATION     = _secret("BUS_DESTINATION", optional=True)  # default "to" for Google, e.g. "Carleton University"
+BUS_ROUTES          = (_secret("BUS_ROUTES", optional=True) or "").split()  # only these routes, e.g. "88 57"
+BUS_STOP_RADIUS     = 400                                         # metres around BUS_HOME to look for stops
+BUS_WALK_MINUTES    = 5                                           # door → stop, for "tell me when to leave"
+
+# Outlook mail via Microsoft Graph — needs your own (free) app registration's client ID.
+OUTLOOK_CLIENT_ID   = _secret("OUTLOOK_CLIENT_ID", optional=True)
+OUTLOOK_TOKEN_CACHE = os.path.join(BASE_DIR, ".outlook_token_cache")
+
+# WhatsApp contacts for "message mom on whatsapp saying ...": {"mom": "+16135551234"}
+WHATSAPP_CONTACTS = {k.lower(): v for k, v in
+                     (getattr(_local_secrets, "WHATSAPP_CONTACTS", None) or {}).items()}
 
 # ── Live-info APIs (all free, no key) ─────────────────────────────────────────
 # Weather: Open-Meteo · Currency: Frankfurter (ECB rates) · Crypto: CoinGecko
@@ -310,6 +332,7 @@ APP_NAMES = [
     "garage 61", "crew chief", "moza", "riot client",
     "proton vpn", "steelseries", "wireshark", "vmware", "packet tracer",
     "xampp", "malwarebytes", "revo uninstaller",
+    "outlook", "whatsapp",
 ]
 
 APP_EXTRA_CANDIDATES = {
@@ -374,6 +397,9 @@ APP_SHELL_ALIAS = {
     "explorer":     "explorer.exe",
     "task manager": "taskmgr.exe",
     "paint":        "mspaint.exe",
+    # Store apps — launched by AppUserModelID
+    "outlook":      r"shell:AppsFolder\Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows",
+    "whatsapp":     r"shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
 }
 
 SEQUENCES = {

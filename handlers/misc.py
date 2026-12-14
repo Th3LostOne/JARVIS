@@ -155,11 +155,6 @@ def _get_time_in_city(city: str) -> str | None:
 def handle_f1_news() -> None:
     from handlers.ai_handler import ask_ai
     from handlers.apps import open_in_brave
-    speak(random.choice([
-        "Checking the paddock feeds.",
-        "Pulling the latest from the pit lane.",
-        "Scanning the grid.",
-    ]))
     headlines = _fetch_f1_headlines()
     if not headlines:
         speak("F1 feeds unavailable.")
@@ -180,11 +175,6 @@ def handle_f1_news() -> None:
 def handle_world_news() -> None:
     from handlers.ai_handler import ask_ai
     from handlers.apps import open_in_brave
-    speak(random.choice([
-        "Scanning the feeds.",
-        "Pulling the latest headlines.",
-        "Checking global activity.",
-    ]))
     headlines = _fetch_headlines()
     if not headlines:
         speak("News feeds unavailable.")
@@ -260,7 +250,7 @@ def handle_define(word: str) -> None:
                 if defn:
                     speak(f"{word.capitalize()}, {part}: {defn}")
                 else:
-                    speak(f"No clean definition found.")
+                    speak("No clean definition found.")
             else:
                 speak(f"No definition for {word}.")
         else:

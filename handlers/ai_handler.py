@@ -20,14 +20,82 @@ log = logging.getLogger("JARVIS")
 
 _SYSTEM_PROMPT_BASE = (
     "You are JARVIS, a helpful voice assistant. Reply in 1-2 sentences maximum. "
-    "No markdown, no bullet points, no lists. Voice interface — be brief and direct."
+    "No markdown, no bullet points, no lists. Voice interface — be brief and direct. "
+    "You are a real assistant on the user's Windows PC, not a fictional character: "
+    "never role-play, never mention Tony Stark, Iron Man, Marvel, the Avengers or any "
+    "movie lore, and never call the user Mr. Stark or Tony."
 )
 
+# llama3 hears "JARVIS" and drifts into Marvel role-play despite the prompt, so
+# replies are scrubbed too — unless the user actually asked about that stuff.
+_LORE_RE = re.compile(
+    r"\b(?:(?:tony|howard|mr\.?|mister)\s+stark|stark\s+(?:industries|tower|expo)|tony|iron\s*-?\s*man|marvel|mcu|avengers?|arc\s+reactor|pepper\s+potts"
+    r"|ultron|rhodey|happy\s+hogan|thanos|infinity\s+stones?)\b",
+    re.IGNORECASE,
+)
+_LORE_ADDRESS_RE = re.compile(r",?\s*\b(?:mr\.?|mister|master)\s+stark\b,?|,\s*tony\b", re.IGNORECASE)
 
-def _system_prompt() -> str:
+
+def _strip_lore(reply: str, prompt: str) -> str:
+    if _LORE_RE.search(prompt):
+        return reply                        # the user asked about it — leave the answer alone
+    reply = _LORE_ADDRESS_RE.sub("", reply)
+    sentences = re.split(r"(?<=[.!?])\s+", reply)
+    kept = [s for s in sentences if not _LORE_RE.search(s)]
+    out = " ".join(kept).strip()
+    if out != reply.strip():
+        log.info("Removed Marvel role-play from the AI reply.")
+    return out
+
+
+# ── Command routing ───────────────────────────────────────────────────────────
+# Phrases the parser didn't recognise reach the AI. It also sees every known
+# command, so "crank the music" comes back as "CMD: volume up" and gets run as
+# that command — same single request, no extra round-trip.
+# Never reachable this way: anything that powers off, reboots or deletes.
+ROUTE_BLOCKED = {"shutdown", "restart", "sleep", "restart_jarvis", "recycle_bin",
+                 "clear_notes", "send_pending", "ai"}
+
+
+def _command_list() -> str:
+    import command_catalog
+    lines = []
+    for *_, phrase, desc, intent in command_catalog.iter_commands():
+        if intent and intent not in ROUTE_BLOCKED:
+            lines.append(f"- {phrase} ({desc})")
+    return "\n".join(lines)
+
+
+_ROUTER_PROMPT = (
+    "\n\nYou also control the user's PC. These are the commands you can run "
+    "([brackets] are slots to fill in):\n" + _command_list() + "\n\n"
+    "If the user wants you to DO something one of these commands does — even if they "
+    "word it differently — reply with ONLY one line: CMD: <the command, worded exactly "
+    "as listed, with [slots] replaced by what the user said>. Examples: "
+    "'crank it up' -> CMD: volume up; 'fire up discord' -> CMD: open discord; "
+    "'is it gonna be cold tomorrow' -> CMD: weather tomorrow. "
+    "If it is a question or chat rather than a command, just answer it normally "
+    "and never write CMD."
+)
+
+_CMD_RE = re.compile(r"^\s*CMD:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
+
+
+def command_from_reply(reply: str) -> str | None:
+    """The command phrase if the AI chose to run a command, else None."""
+    m = _CMD_RE.search(reply or "")
+    if not m:
+        return None
+    cmd = m.group(1).strip().strip("'\"`.").lower()
+    return None if "[" in cmd else cmd     # an unfilled slot is useless
+
+
+def _system_prompt(route: bool = False) -> str:
     # The model has no clock — without this it guesses the date from its training cutoff.
+    # Date goes last: everything before it is identical between calls, so Ollama
+    # reuses its cached prompt and the long command list costs nothing after the first.
     now = datetime.datetime.now()
-    return (f"{_SYSTEM_PROMPT_BASE} Current date and time: "
+    return (f"{_SYSTEM_PROMPT_BASE}{_ROUTER_PROMPT if route else ''} Current date and time: "
             f"{now.strftime('%A, %B')} {now.day}, {now.year}, {now.strftime('%I:%M %p')}.")
 
 
@@ -133,13 +201,13 @@ def _ensure_ollama_model() -> bool:
     return False
 
 
-def _ask_ollama(prompt: str, history: list | None = None) -> str | None:
+def _ask_ollama(prompt: str, history: list | None = None, route: bool = False) -> str | None:
     if not _ensure_ollama():
         return None
     _ensure_ollama_model()
     try:
         if history:
-            messages = [{"role": "system", "content": _system_prompt()}]
+            messages = [{"role": "system", "content": _system_prompt(route)}]
             messages.extend(history)
             messages.append({"role": "user", "content": prompt})
             data = {"model": OLLAMA_MODEL, "messages": messages, "stream": True,
@@ -168,7 +236,7 @@ def _ask_ollama(prompt: str, history: list | None = None) -> str | None:
                 log.warning("Ollama chat returned an empty response.")
         else:
             data = {"model": OLLAMA_MODEL, "prompt": prompt, "stream": True,
-                    "system": _system_prompt(), "keep_alive": OLLAMA_KEEP_ALIVE}
+                    "system": _system_prompt(route), "keep_alive": OLLAMA_KEEP_ALIVE}
             with requests.post(OLLAMA_URL, json=data, timeout=180, stream=True) as r:
                 if r.status_code != 200:
                     log.error(f"Ollama HTTP {r.status_code}: {r.text[:200]}")
@@ -204,9 +272,14 @@ def _ask_ollama(prompt: str, history: list | None = None) -> str | None:
     return None
 
 
-def ask_ai(prompt: str, history: list | None = None) -> str:
-    reply = _ask_ollama(prompt, history=history)
+def ask_ai(prompt: str, history: list | None = None, route: bool = False) -> str:
+    reply = _ask_ollama(prompt, history=history, route=route)
     if reply:
+        if route and command_from_reply(reply):
+            return reply                    # dispatcher runs it
+        reply = _strip_lore(reply, prompt)
+        if not reply:
+            return "I'm not sure about that one."
         log.info("AI answered via Ollama.")
         return reply
     if _ai_cancelled.is_set():
@@ -215,12 +288,26 @@ def ask_ai(prompt: str, history: list | None = None) -> str:
     return "AI is offline right now. Make sure Ollama is running."
 
 
+def _warm_up() -> None:
+    """Load the model into VRAM and cache the router prompt now, so the first
+    question doesn't wait ~6 s for a cold load."""
+    t0 = time.perf_counter()
+    try:
+        requests.post(OLLAMA_URL, timeout=120, json={
+            "model": OLLAMA_MODEL, "prompt": "hi", "system": _system_prompt(route=True),
+            "stream": False, "keep_alive": OLLAMA_KEEP_ALIVE, "options": {"num_predict": 1}})
+        log.info(f"  ✓ AI warmed up in {time.perf_counter() - t0:.1f}s.")
+    except Exception as e:
+        log.warning(f"AI warm-up failed: {e}")
+
+
 def _check_ollama_startup() -> None:
     try:
         if _ollama_is_running():
             log.info("  \u2713 Ollama is running.")
             if _ollama_model_available(OLLAMA_MODEL):
                 log.info(f"  \u2713 Model '{OLLAMA_MODEL}' is ready.")
+                _warm_up()
             else:
                 log.warning(f"  \u2717 Model '{OLLAMA_MODEL}' not pulled yet — will auto-pull on first AI query.")
         else:

@@ -7,7 +7,6 @@ plus a morning briefing that combines them.
 import datetime
 import html
 import logging
-import random
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -706,18 +705,27 @@ def handle_briefing() -> None:
             return None
 
     from handlers.agenda import agenda_sentence
+    from handlers.outlook import unread_sentence
+    from handlers.transit import bus_sentence
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         weather = pool.submit(_safe, get_weather_sentence, None, "now")
         f1      = pool.submit(_safe, get_f1_next_sentence, 7)
         news    = pool.submit(_safe, _fetch_headlines, 1)
         agenda  = pool.submit(_safe, agenda_sentence, 0)
+        mail    = pool.submit(_safe, unread_sentence)
+        bus     = pool.submit(_safe, bus_sentence)
         weather, f1, news, agenda = weather.result(), f1.result(), news.result(), agenda.result()
+        mail, bus = mail.result(), bus.result()
 
     if weather:
         speak(weather)
     if agenda:
         speak(agenda)
+    if mail:
+        speak(mail)
+    if bus:
+        speak(bus)
     if f1:
         speak(f1)
     notes = _note_count()
@@ -725,7 +733,6 @@ def handle_briefing() -> None:
         speak(f"You have {notes} note{'s' if notes != 1 else ''} saved.")
     if news:
         speak("Top headlines: " + ". ".join(t for t, _ in news[:3]) + ".")
-    speak(random.choice(["That's the rundown.", "That's everything.", "All caught up."]))
     log.info("Briefing delivered.")
 
 

@@ -7,6 +7,7 @@ import logging
 import datetime
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -15,7 +16,7 @@ import requests
 from config import (
     FOLDER_MAP, BASE_DIR,
     VK_WIN, VK_DOWN, VK_UP, VK_F4, VK_ALT, VK_F11, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_G,
-    VK_R, VK_SNAPSHOT,
+    VK_R, VK_SNAPSHOT, VK_CTRL,
     KEYEVENTF_KEYDOWN, KEYEVENTF_KEYUP,
 )
 from logging_config import _NO_WINDOW, end_session
@@ -49,7 +50,7 @@ def _find_folder(name: str) -> str | None:
     return None
 
 
-# ── Handlers ──────────────────────────────────────────────────────────────────
+# â”€â”€ Handlers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 def _power_countdown(label: str, cmd: list, seconds: int = 10) -> None:
     """Announce a power action and run it unless "abort"/"cancel" is heard first.
     While pending, voice_listener accepts abort phrases without the wake word."""
@@ -60,7 +61,7 @@ def _power_countdown(label: str, cmd: list, seconds: int = 10) -> None:
     def _do():
         try:
             if not state.shutdown_flag.wait(timeout=seconds + 3):  # +3: let the warning finish
-                log.info(f"{label} proceeding — no abort received.")
+                log.info(f"{label} proceeding â€” no abort received.")
                 subprocess.run(cmd, creationflags=_NO_WINDOW)
             else:
                 speak("Aborted.")
@@ -75,7 +76,7 @@ def handle_abort() -> None:
     if state.power_pending:
         state.shutdown_flag.set()
     else:
-        _stop_tts()  # bare "stop"/"cancel" — just go quiet
+        _stop_tts()  # bare "stop"/"cancel" â€” just go quiet
 
 
 def handle_shutdown() -> None:
@@ -85,7 +86,7 @@ def handle_shutdown() -> None:
 def handle_restart_jarvis() -> None:
     speak("Restarting JARVIS. Back in a moment.")
     log.info("Self-restart initiated.")
-    end_session()                      # deliberate — not a crash
+    end_session()                      # deliberate â€” not a crash
     subprocess.Popen(
         [sys.executable, os.path.join(BASE_DIR, "jarvis.py")],
         creationflags=_NO_WINDOW,
@@ -188,7 +189,7 @@ def _friendly_proc(name: str) -> str:
 
 
 def top_processes(kind: str = "cpu", n: int = 3) -> list:
-    """[(friendly name, value)] — value is % of total CPU, or MB of RAM.
+    """[(friendly name, value)] â€” value is % of total CPU, or MB of RAM.
     Grouped by app, so Chrome's 30 helper processes count as one."""
     import psutil
     totals: dict = {}
@@ -340,7 +341,7 @@ def _varint(n: int) -> bytes:
 
 def handle_night_light(mode: str) -> None:
     """Night Light applies to every connected monitor. Strength (how little blue
-    is left) is the slider in Settings → Display → Night light; 100% is warmest."""
+    is left) is the slider in Settings â†’ Display â†’ Night light; 100% is warmest."""
     try:
         import winreg
         key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _NIGHT_LIGHT_KEY,
@@ -386,7 +387,7 @@ def handle_recycle_bin() -> None:
         log.info("Recycle bin emptied.")
     else:
         speak("Cancelled.")
-        log.info("Recycle bin empty — cancelled by user.")
+        log.info("Recycle bin empty â€” cancelled by user.")
 
 
 def handle_window(action: str) -> None:
@@ -422,7 +423,7 @@ def handle_window(action: str) -> None:
 def handle_ip_address(mode: str) -> None:
     if mode == "local":
         try:
-            # UDP "connect" sends nothing — it just asks the OS which adapter
+            # UDP "connect" sends nothing â€” it just asks the OS which adapter
             # would route to the internet. gethostbyname(hostname) often
             # returns a virtual adapter (VMware, VPN, WSL) instead.
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -514,7 +515,7 @@ def _download_mbps(seconds: float = 6.0) -> float:
                         if active >= seconds:
                             break
             except requests.RequestException:
-                continue                                  # stalled — try a fresh request
+                continue                                  # stalled â€” try a fresh request
     return total * 8 / active / 1e6 if active > 0.5 else 0.0
 
 
@@ -531,7 +532,7 @@ def _upload_mbps(seconds: float = 5.0) -> float | None:
                 r = sess.post(f"{_CF}/__up", data=payload, timeout=(4, 6))
             except requests.RequestException:
                 if not sent:
-                    continue                      # stalled before any success — retry
+                    continue                      # stalled before any success â€” retry
                 break
             if r.status_code != 200:
                 break
@@ -598,7 +599,7 @@ def handle_window_move(direction: str = "right") -> None:
     log.info(f"Window moved {direction}.")
 
 
-# ── Game clips (Windows Game Bar "Record what happened") ─────────────────────
+# â”€â”€ Game clips (Windows Game Bar "Record what happened") â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 _GAMEDVR_KEY = r"Software\Microsoft\Windows\CurrentVersion\GameDVR"
 _clip_lock = threading.Lock()
 
@@ -738,7 +739,7 @@ def handle_game_capture(action: str) -> None:
         return
     # record_stop
     if not _recording["on"]:
-        # We may not know (started by hand) — Win+Alt+R would START one, so don't guess.
+        # We may not know (started by hand) â€” Win+Alt+R would START one, so don't guess.
         speak("I didn't start a recording. Press Windows, Alt, R to stop one you started.")
         return
     _press(VK_WIN, VK_ALT, VK_R)
@@ -765,7 +766,7 @@ def handle_monitors_off() -> None:
     log.info("Monitors off.")
 
 
-# ── Typing into the focused window (SendInput, Unicode — no clipboard) ──────
+# â”€â”€ Typing into the focused window (SendInput, Unicode â€” no clipboard) â”€â”€â”€â”€â”€â”€
 class _KEYBDINPUT(ctypes.Structure):
     _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong),
                 ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
@@ -796,7 +797,7 @@ def _send_unicode(text: str) -> None:
 
 
 def _spoken_punctuation(text: str) -> str:
-    """Dictation words → symbols ("comma", "question mark", "new line")."""
+    """Dictation words â†’ symbols ("comma", "question mark", "new line")."""
     for word, sym in ((r"\s*\bnew (?:line|paragraph)\b\s*", "\n"), (r"\s*\bcomma\b", ","),
                       (r"\s*\b(?:period|full stop)\b", "."), (r"\s*\bquestion mark\b", "?"),
                       (r"\s*\bexclamation (?:mark|point)\b", "!"), (r"\s*\bcolon\b", ":")):
@@ -813,6 +814,61 @@ def handle_type_text(text: str) -> None:
     log.info(f"Typed {len(out)} chars.")
 
 
+def handle_read_selection() -> None:
+    """Copy whatever is selected in the focused window and read it aloud.
+    The previous clipboard contents are put back afterwards."""
+    import pyperclip
+    try:
+        previous = pyperclip.paste()
+    except Exception:
+        previous = None
+    sentinel = f"__jarvis_{time.time()}__"
+    try:
+        pyperclip.copy(sentinel)
+        _press(VK_CTRL, ord("C"))
+        text = ""
+        for _ in range(12):                       # up to ~0.6 s for the app to answer
+            time.sleep(0.05)
+            text = pyperclip.paste()
+            if text != sentinel:
+                break
+    finally:
+        if previous is not None:
+            try:
+                pyperclip.copy(previous)
+            except Exception:
+                pass
+    text = " ".join((text or "").split()) if text != sentinel else ""
+    if not text:
+        speak("Select some text first, then ask me again.")
+        return
+    if len(text) > 1500:
+        text = text[:1500].rsplit(" ", 1)[0] + ". That's the first part."
+    speak(text)
+    log.info(f"Read selection aloud ({len(text)} chars).")
+
+
+_HWND_TOPMOST, _HWND_NOTOPMOST = -1, -2
+_SWP_KEEP = 0x0001 | 0x0002 | 0x0010            # NOSIZE | NOMOVE | NOACTIVATE
+
+
+def handle_pin_window(on: bool) -> None:
+    import win32gui
+    hwnd = win32gui.GetForegroundWindow()
+    if not hwnd or win32gui.GetClassName(hwnd) in ("Progman", "WorkerW", "Shell_TrayWnd"):
+        speak("Click the window you want first.")
+        return
+    title = win32gui.GetWindowText(hwnd).rsplit(" - ", 1)[-1].strip() or "that window"
+    try:   # pywin32, not ctypes: HWND_TOPMOST (-1) must be pointer-width on x64
+        win32gui.SetWindowPos(hwnd, _HWND_TOPMOST if on else _HWND_NOTOPMOST, 0, 0, 0, 0, _SWP_KEEP)
+    except Exception as e:
+        log.warning(f"Pin window failed: {e}")
+        speak("Windows wouldn't let me change that one.")   # e.g. an elevated app
+        return
+    speak(f"{title} stays on top." if on else f"{title} is back to normal.")
+    log.info(f"Pin window {'on' if on else 'off'}: {title!r}")
+
+
 def handle_press_key(name: str) -> None:
     vk = _NAMED_KEYS.get(name)
     if vk:
@@ -820,17 +876,61 @@ def handle_press_key(name: str) -> None:
         log.info(f"Pressed {name}.")
 
 
-# ── Start with Windows (HKCU Run key — no admin, no shortcut files) ─────────
+# â”€â”€ Start with Windows â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# A logon scheduled task (no admin needed) starts the moment you log in. The Run
+# key and Startup folder are held back by Explorer's startup delay and queued
+# behind every other startup app, so they're only cleaned up as legacy entries.
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _RUN_NAME = "JARVIS"
+_TASK_NAME = "JARVIS"
+_STARTUP_VBS = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows",
+                            "Start Menu", "Programs", "Startup", "jarvis_startup.vbs")
+
+
+def _pythonw() -> str:
+    return os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
 
 
 def _autostart_command() -> str:
-    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-    return f'"{pyw}" "{os.path.join(BASE_DIR, "jarvis.py")}"'
+    return f'"{_pythonw()}" "{os.path.join(BASE_DIR, "jarvis.py")}"'
 
 
-def autostart_enabled() -> bool:
+def _task_xml() -> str:
+    from xml.sax.saxutils import escape
+    user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}"
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Start JARVIS at logon</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{escape(user)}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{escape(user)}</UserId>
+    <LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author"><Exec>
+    <Command>{escape(_pythonw())}</Command>
+    <Arguments>"{escape(os.path.join(BASE_DIR, "jarvis.py"))}"</Arguments>
+    <WorkingDirectory>{escape(BASE_DIR)}</WorkingDirectory>
+  </Exec></Actions>
+</Task>"""
+
+
+def _schtasks(*args: str) -> bool:
+    r = subprocess.run(["schtasks", *args], capture_output=True, text=True,
+                       creationflags=_NO_WINDOW)
+    return r.returncode == 0
+
+
+def _task_exists() -> bool:
+    return _schtasks("/Query", "/TN", _TASK_NAME)
+
+
+def _run_key_set() -> bool:
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as k:
@@ -839,27 +939,60 @@ def autostart_enabled() -> bool:
         return False
 
 
-def handle_autostart(action: str) -> None:
+def _remove_legacy_autostart() -> None:
     import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, _RUN_NAME)
+    except OSError:
+        pass
+    try:
+        os.remove(_STARTUP_VBS)
+    except OSError:
+        pass
+
+
+def autostart_enabled() -> bool:
+    return _task_exists() or _run_key_set() or os.path.exists(_STARTUP_VBS)
+
+
+def enable_fast_autostart() -> bool:
+    """Register the logon task, then drop the slower Run-key / Startup-folder entries."""
+    xml_path = os.path.join(tempfile.gettempdir(), "jarvis_task.xml")
+    with open(xml_path, "w", encoding="utf-16") as f:
+        f.write(_task_xml())
+    try:
+        ok = _schtasks("/Create", "/TN", _TASK_NAME, "/XML", xml_path, "/F")
+    finally:
+        try:
+            os.remove(xml_path)
+        except OSError:
+            pass
+    if ok:
+        _remove_legacy_autostart()
+    return ok
+
+
+def handle_autostart(action: str) -> None:
     on = autostart_enabled()
     if action == "status":
         speak("Yes, I start with Windows." if on else "No, I don't start with Windows yet.")
         return
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-            if action == "on":
-                winreg.SetValueEx(k, _RUN_NAME, 0, winreg.REG_SZ, _autostart_command())
-                speak("Done. I'll start whenever you log in." if not on else
-                      "I already start with Windows.")
-            else:
-                if on:
-                    winreg.DeleteValue(k, _RUN_NAME)
-                speak("Okay, I won't start with Windows." if on else
-                      "I wasn't set to start with Windows.")
-        log.info(f"Autostart {action}.")
-    except OSError as e:
-        log.error(f"Autostart change failed: {e}")
-        speak("Windows wouldn't let me change that.")
+    if action == "on":
+        if enable_fast_autostart():
+            speak("Done. I'll start the moment you log in." if not on else
+                  "I already start with Windows.")
+            log.info("Autostart on (logon task).")
+        else:
+            log.error("Autostart: could not create the logon task.")
+            speak("Windows wouldn't let me change that.")
+        return
+    if _task_exists():
+        _schtasks("/Delete", "/TN", _TASK_NAME, "/F")
+    _remove_legacy_autostart()
+    speak("Okay, I won't start with Windows." if on else
+          "I wasn't set to start with Windows.")
+    log.info("Autostart off.")
 
 
 def handle_open_clips() -> None:
@@ -872,12 +1005,7 @@ def handle_open_clips() -> None:
 
 
 def handle_audio_switch(device: str | None = None) -> None:
-    import random
-    speak(random.choice([
-        "Switching output.",
-        "Cycling audio.",
-        "Done.",
-    ]))
+    speak("Switching audio.")
     if device:
         log.info(f"Audio switch: specific device '{device}' requested but not supported; cycling instead.")
     user32 = ctypes.windll.user32
@@ -888,7 +1016,7 @@ def handle_audio_switch(device: str | None = None) -> None:
     log.info("Audio switch triggered via Alt+F11 (SoundSwitch hotkey).")
 
 
-# ── Uptime / running apps / last screenshot ───────────────────────────────────
+# â”€â”€ Uptime / running apps / last screenshot â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 def handle_uptime() -> None:
     secs = ctypes.windll.kernel32.GetTickCount64() // 1000
     days, rem = divmod(int(secs), 86400)

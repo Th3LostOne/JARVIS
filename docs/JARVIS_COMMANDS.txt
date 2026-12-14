@@ -437,6 +437,8 @@
   "maximize window"             Win + Up arrow
   "fullscreen"                  ↑ same
   "close window"                Alt + F4
+  "keep this window on top"     Pin the focused window above everything ("unpin" to undo)
+  "read this"                   Reads the selected text aloud (clipboard is restored)
 
   BROWSER TAB MANAGEMENT
   ────────────────────────────────────────────
@@ -493,6 +495,24 @@
   "what's my next meeting"      Also "what do i have next"
   "am i free tomorrow"          Also "do i have anything today"
   The morning briefing includes today's events once it's connected.
+
+  Bus times (Transit app or Google Maps key + BUS_HOME in local_secrets.py):
+  "when's the bus coming"       Live departures at the stops near BUS_HOME
+  "when's the 88 coming"        Just one route
+  "next bus to carleton"        Next trip there + arrival time (Google Maps key)
+  "tell me when to leave for the bus"   Alert timed to your walk (BUS_WALK_MINUTES in config.py)
+  "cancel the bus alert"
+  No key? It opens Google Maps transit directions instead.
+
+  Outlook mail (OUTLOOK_CLIENT_ID in local_secrets.py, then "set up outlook"):
+  "check my email"              Unread count + who the latest are from
+  "read my latest email"        Sender, subject and a preview
+  The morning briefing includes your unread count once it's connected.
+
+  WhatsApp (contacts in WHATSAPP_CONTACTS, or "remember mom's number is …"):
+  "message mom on whatsapp saying i'm on my way"   Drafts it in WhatsApp
+  "send it" / "don't send it"   Nothing is sent until you confirm
+  "open my chat with mom on whatsapp"
   "what time is sunrise tomorrow"
   "sunset in tokyo"             Any city
   "what's the air quality"      Air quality index (US AQI) + advice

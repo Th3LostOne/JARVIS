@@ -13,7 +13,7 @@ import subprocess
 
 from logging_config import log, _NO_WINDOW
 from config import (
-    TTS_VOICE, TTS_EDGE_RATE, TTS_RATE, TTS_VOLUME,
+    TTS_VOICE, TTS_BACKUP_VOICE, TTS_EDGE_RATE, TTS_RATE, TTS_VOLUME,
     BASE_DIR, CONVO_TIMEOUT,
 )
 import state
@@ -37,7 +37,10 @@ def _init_pygame_mixer() -> bool:
             pygame = _pg
         if _pg.mixer.get_init():
             return True
-        _pg.mixer.pre_init(frequency=24000, size=-16, channels=2, buffer=512)
+        # 48 kHz = what Windows mixes at (no extra resample). A 4096-sample buffer
+        # (~85 ms) can't run dry when the PC is busy — JARVIS runs below-normal
+        # priority, and a tiny buffer made speech crackle/stutter under load.
+        _pg.mixer.pre_init(frequency=48000, size=-16, channels=2, buffer=4096)
         _pg.mixer.init()
         log.info("  \u2713 pygame mixer initialised")
         return True
@@ -146,10 +149,26 @@ def _speak_edge(text: str) -> None:
             else:
                 with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
                     audio_path = f.name
-                asyncio.run(
-                    edge_tts.Communicate(text, voice=TTS_VOICE, rate=TTS_EDGE_RATE).save(audio_path)
-                )
                 is_temp = True
+                # The free Edge service now and then returns no audio for a voice
+                # (Andrew especially). Retry at once; last try uses a steady backup
+                # voice — a similar neural voice beats the robotic pyttsx3 fallback.
+                voice = TTS_VOICE if attempt < 2 else TTS_BACKUP_VOICE
+                try:
+                    asyncio.run(edge_tts.Communicate(text, voice=voice, rate=TTS_EDGE_RATE).save(audio_path))
+                except Exception as e:
+                    if type(e).__name__ == "NoAudioReceived":
+                        log.info(f"Edge TTS: no audio from {voice} (try {attempt + 1}/3) — retrying.")
+                        try:
+                            os.unlink(audio_path)
+                        except OSError:
+                            pass
+                        if attempt < 2:
+                            continue
+                        log.warning("Edge TTS returned no audio 3× — using pyttsx3 for this message.")
+                        _speak_pyttsx3(text)
+                        return
+                    raise
 
             pygame.mixer.music.load(audio_path)
             _interrupt_event.clear()
@@ -250,7 +269,7 @@ _QUIPS_SEARCH = [
     "Searching.", "On it.", "Looking it up.",
 ]
 _QUIPS_MEDIA = {
-    "playpause": ["Done.", "Toggling playback.", "On it."],
+    "playpause": ["Done."],
     "next":      ["Next.", "Skipping.", "Done."],
     "prev":      ["Going back.", "Previous.", "Done."],
     "stop":      ["Stopping.", "Done.", "Music off."],

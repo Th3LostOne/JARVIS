@@ -14,9 +14,10 @@ CATEGORIES = [
     ("Essentials", "#00d4ff", "◆", [
         ("jarvis",                        "Wake me — then say a command", None),
         ("jarvis, [command]",             "Wake word + command in one breath", None),
+        ("[command] and [command]",       "Several at once — \"join gaming on discord and open league\"", None),
         ("show commands",                 "Open this Command Center", "hud"),
         ("close commands",                "Close this Command Center", "hud"),
-        ("good morning",                  "Briefing: date, weather, F1, notes, headlines", "briefing"),
+        ("good morning",                  "Briefing: date, weather, calendar, email, F1, notes, headlines", "briefing"),
         ("what time is it",               "Current time", "time"),
         ("what's the date",               "Today's date", "date"),
         ("repeat that",                   "Say the last reply again", "repeat_last"),
@@ -45,7 +46,8 @@ CATEGORIES = [
         ("define [word]",                 "Dictionary definition", "define"),
     ]),
     ("Music & Audio", "#1ed760", "♫", [
-        ("play music",                    "Play / pause Spotify", "media"),
+        ("play music",                    "Resume — or shuffle Liked Songs if nothing's loaded", "media"),
+        ("pause",                         "Pause only ('play' / 'resume' only plays)", "media"),
         ("next song",                     "Skip track", "media"),
         ("previous song",                 "Previous track", "media"),
         ("what's playing",                "Name the current song", "now_playing"),
@@ -67,7 +69,7 @@ CATEGORIES = [
         ("repeat this song",              "Also: repeat off / shuffle on / shuffle off", "spotify_ctl"),
         ("add this to my [playlist] playlist", "Save the identified song — hype, racing, japan", "add_to_playlist"),
         ("switch audio",                  "Cycle output device (SoundSwitch)", "audio_switch"),
-        ("join [channel] on discord",     "Join a Discord voice channel", "discord_join"),
+        ("join [channel] on discord",     "Any voice channel in any server — \"join lounge\", \"join gaming in hell\"", "discord_join"),
     ]),
     ("Live Info", "#ffb020", "☀", [
         ("what's the weather",            "Now, feels-like, high/low, rain chance", "weather"),
@@ -89,6 +91,20 @@ CATEGORIES = [
         ("translate [phrase] to spanish", "Translate + copy to clipboard", "translate"),
         ("world news",                    "Headlines summarised", "world_news"),
         ("what time is it in [city]",     "World clock", "time_in"),
+    ]),
+    ("Messages & Travel", "#25d366", "✉", [
+        ("check my email",                "Unread Outlook mail + who it's from", "email"),
+        ("read my latest email",          "Sender, subject and a preview", "email"),
+        ("set up outlook",                "One-time Microsoft sign-in (code copied for you)", "outlook_auth"),
+        ("message [contact] on whatsapp saying [text]", "Draft a WhatsApp — then 'send it' or 'cancel'", "whatsapp"),
+        ("message [contact] on discord saying [text]", "Discord DM — or \"the general channel\" — then 'send it'", "discord_message"),
+        ("open my chat with [contact] on discord", "Jump to a Discord DM", "discord_message"),
+        ("send it",                       "Send the drafted message (WhatsApp or Discord)", "send_pending"),
+        ("open my chat with [contact] on whatsapp", "Jump to a WhatsApp chat", "whatsapp"),
+        ("when's the next bus",           "Live departures at your stop (Transit app)", "bus"),
+        ("when's the [route] coming",     "Just one route — e.g. 'when's the 88 coming'", "bus"),
+        ("next bus to [place]",           "Next trip there + arrival time (Google Maps)", "bus"),
+        ("tell me when to leave for the bus", "Alert timed to your walk to the stop", "bus_leave"),
     ]),
     ("Formula 1", "#ff2d4a", "⚑", [
         ("when's the next race",          "Next Grand Prix + local start time", "f1_next"),
@@ -140,6 +156,8 @@ CATEGORIES = [
         ("screenshot",                    "Save to Desktop — 'screenshot named [name]'", "screenshot"),
         ("set brightness to 40",          "All monitors — also 'brightness up/down'", "brightness"),
         ("dark mode",                     "Windows dark theme — 'light theme' to undo", "theme"),
+        ("keep this window on top",       "Pin the focused window above others — 'unpin' to undo", "pin_window"),
+        ("read this",                     "Read the selected text aloud", "read_selection"),
         ("night mode",                    "Night light on — 'turn off night mode'", "night_light"),
         ("minimize window",               "Also maximize / close window", "window"),
         ("move this window to the other monitor", "Also: snap window left / right", "window_move"),
@@ -188,6 +206,7 @@ SLOT_EXAMPLES = {
     "[city]": "tokyo", "[company]": "nvidia", "[phrase]": "good morning",
     "[task]": "stretch", "[text]": "buy milk", "[any question]": "why is the sky blue",
     "[command]": "open spotify", "[song]": "blinding lights", "[artist]": "the weeknd",
+    "[contact]": "mom", "[route]": "88", "[place]": "carleton university",
 }
 
 

@@ -17,7 +17,9 @@ Run with: `py -3.10 jarvis.py`
 - **Discord:** `pypresence` (Rich Presence / voice channel join)
 - **System control:** `pycaw` (volume), `screen-brightness-control` (DDC/CI brightness), `pyperclip`; `nircmd` is only a fallback
 - **Free web APIs (no key):** Open-Meteo, Frankfurter, CoinGecko, Yahoo Finance (unofficial), Jolpica F1, MyMemory, ipinfo.io
-- **Optional keyed API:** Wolfram|Alpha (`WOLFRAM_APP_ID`) — factual questions before Ollama
+- **Optional keyed API:** Wolfram|Alpha (`WOLFRAM_APP_ID`) — factual questions before Ollama;
+  Transit app / Google Routes (`TRANSIT_API_KEY`, `GOOGLE_MAPS_API_KEY`, `BUS_HOME`) — bus times;
+  Microsoft Graph (`OUTLOOK_CLIENT_ID`, user's own app registration, `msal`) — Outlook mail
 - **Deps note:** `numpy<2.0` required — PyTorch 2.2.2 crashes on numpy 2.x
 
 ---
@@ -42,8 +44,8 @@ Jarvis/
 ├── hud_bridge.py          # JARVIS ↔ Command Center IPC: open/close HUD, publish live status
 ├── ducking.py             # lower other apps' volume while JARVIS speaks; crash-safe journal
 ├── command_catalog.py     # Voice-command list shown in the HUD (data + selftest vs parser)
-├── presence.py             # Auto party mode: polls Windows mic-usage registry to detect
-│                            # live Discord calls, toggles state.party_mode on edge changes
+├── presence.py             # Auto party mode: polls live microphone audio sessions (pycaw) for
+│                            # Discord; in a call every command needs the wake word, no follow-ups
 │
 # ── Command Handlers ─────────────────────────────────────────────────────────
 ├── handlers/
@@ -59,6 +61,10 @@ Jarvis/
 │   ├── timers.py          # timer, stopwatch, reminder (IPC to timer_app.py via JSON)
 │   ├── routines.py        # multi-step routines ("goodnight"); lazy-imports other handlers
 │   ├── agenda.py          # calendar from private iCal links (CALENDAR_ICS_URL), used by briefing
+│   ├── transit.py         # bus times: Transit app API → Google Routes API → Google Maps in browser
+│   ├── outlook.py         # Outlook mail via Microsoft Graph (msal device-code, Mail.Read only)
+│   ├── whatsapp.py        # WhatsApp Desktop: whatsapp://send draft, sent only on "send it"
+│   ├── discord_msg.py     # Discord DMs/channels via the app's Ctrl+K switcher; draft, sent only on "send it"
 │   ├── memory.py          # personal facts ("remember my X is Y"); recall hooked into the AI fallback
 │   ├── notes.py           # note/read/clear notes (plain text file)
 │   └── misc.py            # math, unit convert, define, Wikipedia, news, jokes, random
@@ -90,6 +96,7 @@ Jarvis/
 ├── .session_active        # present while running; left behind = last exit was a crash
 ├── .duck_state.json       # apps currently ducked; left behind = restored at next start
 ├── .jarvis_memory.json    # personal facts (user data, gitignored — don't read)
+├── .outlook_token_cache   # Microsoft Graph refresh token (sensitive)
 └── discord_utils.log      # Discord-specific log
 ```
 
@@ -142,11 +149,16 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **Jolpica (F1) returns 403** for fake browser User-Agents — send a plain one (`JARVIS/2.0`), not `INFO_UA`.
 - **Intent matching is whole-word**: use `_has_any()` / `_verb_then_app()` in `intent_parser.py`, never bare `"x" in t` for short words (substring matching made "shut down discord" power off the PC). Power intents (`shutdown`/`restart`/`sleep`) must `fullmatch`.
 - **Tests**: run `py -3.10 -m unittest discover tests` after any parser/handler change. Add a case to `tests/test_jarvis.py` for every new intent (and a `TO_AI` case for phrases it must *not* steal).
-- **Command Center catalog**: when adding/renaming a voice command, update `command_catalog.py` too and run `py -3.10 -c "import command_catalog as c; raise SystemExit(c.selftest())"` — it checks every listed phrase routes to its declared intent.
+- **AI command routing**: phrases the parser misses go to Ollama with the whole `command_catalog` in the system prompt; it may answer `CMD: <catalog phrase>`, which is re-parsed and dispatched. Intents in `ai_handler.ROUTE_BLOCKED` (power, recycle bin, send) are never run this way. The AI also scrubs Marvel role-play from replies (`_strip_lore`).
+- **Command Center catalog**: when adding/renaming a voice command, update `command_catalog.py` too (the AI router learns it from there automatically) and run `py -3.10 -c "import command_catalog as c; raise SystemExit(c.selftest())"` — it checks every listed phrase routes to its declared intent.
 - **HUD full screen** is native (strip WS_CAPTION, SetWindowPos to the monitor rect). Tk 8.6's `-fullscreen` always fills the *primary* monitor. Target monitor = EDID code in `hud_app.TARGET_MONITOR_IDS` (HP = `HPN`/`HWP`).
 - **Crash handling** lives in `logging_config.py`: `threading.excepthook` + `sys.excepthook` log CRITICAL with traceback → `_CrashReportHandler` writes `crash_reports/`. `recent_problems()` is an in-memory WARNING+ buffer (diagnostics reads that, never `jarvis.log`). Deliberate exits must call `end_session()` first, or the next start reports a crash.
 - **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`).
 - **Wake word** matching is whole-word over `config.WAKE_ALIASES` (common STT mishearings) via `voice_listener._wake_command()`.
+- **Discord messages** drive the desktop app (no user-account API; never use a user token — against Discord ToS). Send only if the window title still matches the chat the draft was typed into. `send_pending` dispatches on `pending_message["app"]`.
+- **Outgoing messages need confirmation**: WhatsApp drafts go to `state.pending_message`; only "send it" sends, and only after the WhatsApp Desktop window (matched by *process*, `WhatsApp.Root.exe` — a WhatsApp Web tab has the same title) is verified to be in the foreground.
+- **Autostart** is a logon scheduled task named `JARVIS` (`handlers/system.py`, no admin). Turning it on removes the older Run-key value and Startup-folder `jarvis_startup.vbs`, which Explorer delays. Never keep two entries: that starts two instances.
+- **Store apps** (new Outlook, WhatsApp) launch via `shell:AppsFolder\<AUMID>` entries in `APP_SHELL_ALIAS`.
 - **No `eval()`**: `handlers/misc.py` uses a hand-rolled AST evaluator for math; includes DoS guard on exponent size.
 
 ---
@@ -158,12 +170,13 @@ Never read or modify these — they are runtime-generated:
 - `.tts_cache/` — auto-managed MP3 cache
 - `.spotify_token_cache` — OAuth tokens (sensitive)
 - `.discord_token_cache` — OAuth tokens (sensitive)
+- `.outlook_token_cache` — OAuth tokens (sensitive)
 - `jarvis.log`, `discord_utils.log` — live logs
 - `__pycache__/` — bytecode cache
 
 ---
 
-## Currently Installed Apps (APP_NAMES, 38 entries)
+## Currently Installed Apps (APP_NAMES, 40 entries)
 
 `spotify`, `brave`, `chrome`, `edge`, `notepad`, `calculator`, `explorer`,
 `task manager`, `paint`, `word`, `excel`, `powerpoint`, `vs code`, `discord`,
@@ -171,4 +184,5 @@ Never read or modify these — they are runtime-generated:
 `git bash`, `terminal`, `7-zip`, `qbittorrent`,
 `iracing`, `assetto corsa`, `rocket league`, `wallpaper engine`, `garage 61`,
 `crew chief`, `moza`, `riot client`, `proton vpn`, `steelseries`, `wireshark`,
-`vmware`, `packet tracer`, `xampp`, `malwarebytes`, `revo uninstaller`
+`vmware`, `packet tracer`, `xampp`, `malwarebytes`, `revo uninstaller`,
+`outlook`, `whatsapp`

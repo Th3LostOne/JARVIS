@@ -49,3 +49,6 @@ desktop.ini
 .duck_state.json
 .jarvis_memory.json
 .jarvis_memory.json.tmp
+
+# Outlook OAuth token
+.outlook_token_cache

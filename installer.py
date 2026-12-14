@@ -54,6 +54,7 @@ PACKAGES = [
     ("pypresence",        "pypresence         —  Discord voice join"),
     ("icalendar",         "icalendar          —  calendar"),
     ("recurring-ical-events", "recurring-ical-events  —  repeating calendar events"),
+    ("msal",              "msal               —  Outlook mail sign-in"),
 ]
 
 

@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import threading
 import time
+import uuid
 
 import requests
 
@@ -19,7 +20,7 @@ from config import (
     SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, SPOTIFY_REDIRECT_URI,
     SPOTIFY_PLAYLISTS, SPOTIFY_TOKEN_CACHE,
     DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_REDIRECT_URI,
-    DISCORD_VOICE_CHANNELS, DISCORD_TOKEN_CACHE,
+    DISCORD_VOICE_CHANNELS, DISCORD_TOKEN_CACHE, DISCORD_GUILD_ID,
     WM_APPCOMMAND, APPCOMMAND_MEDIA_PLAY_PAUSE, APPCOMMAND_MEDIA_NEXTTRACK,
     APPCOMMAND_MEDIA_PREVTRACK, APPCOMMAND_MEDIA_STOP,
     APP_MAP,
@@ -475,6 +476,7 @@ def _refresh_discord_token(refresh_token: str) -> dict | None:
                 "refresh_token": refresh_token,
             },
             headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=10,
         )
         if resp.status_code == 200:
             return resp.json()
@@ -516,6 +518,7 @@ def _exchange_discord_code(code: str) -> dict | None:
                 "redirect_uri":  DISCORD_REDIRECT_URI,
             },
             headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=10,
         )
         if resp.status_code == 200:
             return resp.json()
@@ -526,7 +529,69 @@ def _exchange_discord_code(code: str) -> dict | None:
 
 
 # ── Handlers ──────────────────────────────────────────────────────────────────
+def _spotify_running() -> bool:
+    try:
+        out = subprocess.check_output(["tasklist", "/fi", "imagename eq Spotify.exe", "/fo", "csv", "/nh"],
+                                      text=True, creationflags=_NO_WINDOW)
+        return "Spotify.exe" in out
+    except Exception:
+        return False
+
+
+def _play_liked_shuffled() -> bool:
+    """Nothing to resume: start Liked Songs on shuffle (Web API). False if unavailable."""
+    if not SPOTIFY_CLIENT_ID or not SPOTIFY_CLIENT_SECRET:
+        return False
+    sp = _get_spotify_client()
+    if sp is None:
+        return False
+    try:
+        device = _spotify_device(sp)
+        if not device:
+            return False
+        sp.start_playback(device_id=device, context_uri=f"spotify:user:{sp.me()['id']}:collection")
+        try:
+            sp.shuffle(True, device_id=device)
+        except Exception:
+            pass
+        return True
+    except Exception as e:
+        log.warning(f"Spotify: couldn't start liked songs: {e}")
+        return False
+
+
 def handle_media(action: str) -> None:
+    """play / pause only ever do that one thing — the Spotify window title says
+    whether it's playing ("Artist - Song") or paused ("Spotify Premium"), so the
+    toggle key is only sent when it moves the right way. play_music also starts
+    something (Liked Songs, shuffled) when there's nothing to resume."""
+    if action in ("play", "pause", "play_music"):
+        playing = _get_spotify_now_playing() is not None
+        if action == "pause":
+            if not playing:
+                speak("Nothing's playing.")
+                return
+            action = "playpause"
+        elif playing:
+            speak("Already playing.")
+            return
+        elif action == "play_music":
+            # Spotify closed, or open with nothing loaded → start liked songs.
+            # Open and paused on a track → just resume it.
+            fresh = not _spotify_running()
+            if not fresh and SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET:
+                sp = _get_spotify_client()
+                try:
+                    fresh = sp is not None and not (sp.current_playback() or {}).get("item")
+                except Exception:
+                    pass
+            if fresh:
+                speak("Playing your liked songs.")
+                if _play_liked_shuffled():
+                    return
+            action = "playpause"
+        else:
+            action = "playpause"
     speak(_q(_QUIPS_MEDIA.get(action, _QUIPS_DONE)))
     try:
         sent = _control_spotify(action)
@@ -1099,13 +1164,68 @@ def handle_discord_join(channel: str) -> None:
     ).start()
 
 
+def _norm_channel(name: str) -> str:
+    """'🚗Vibin'🚗' → 'vibin', 'Study Room 1' → 'study room 1' (how it sounds when said)."""
+    return " ".join(re.sub(r"[^a-z0-9 ]+", " ", name.lower()).split())
+
+
+def _voice_channels(dc) -> list:
+    """[(guild_id, guild_name, channel_id, channel_name)] for every voice/stage channel."""
+    out = []
+    for g in dc.get_guilds()["data"]["guilds"]:
+        try:
+            for c in dc.get_channels(g["id"])["data"]["channels"]:
+                if c.get("type") in (2, 13):            # voice, stage
+                    out.append((g["id"], g["name"], c["id"], c["name"]))
+        except Exception as e:
+            log.debug(f"Discord: channels of {g.get('name')!r} unreadable: {e}")
+    return out
+
+
+def _match_voice_channel(spoken: str, channels: list):
+    """Best (guild_id, guild_name, channel_id, channel_name) for what was said, or None.
+    'gaming in hell' / 'gaming on hell' picks the server too; otherwise the home
+    server (DISCORD_GUILD_ID) wins ties."""
+    import difflib
+    want = _norm_channel(spoken)
+    server = None
+    m = re.match(r"(.+?)\s+(?:in|on|from)\s+(.+)$", want)
+    if m:
+        want, server = m.group(1), m.group(2)
+    tries = [want]
+    stripped = re.sub(r"\s+(?:chat|call|vc|voice|channel|room)$", "", want)
+    if stripped != want:
+        tries.append(stripped)
+
+    def score(entry, w):
+        name = _norm_channel(entry[3])
+        if not name:
+            return 0.0
+        if name == w:
+            s = 1.0
+        elif name.startswith(w) or w.startswith(name):
+            s = 0.9
+        elif re.search(rf"\b{re.escape(w)}\b", name):
+            s = 0.85
+        else:
+            s = difflib.SequenceMatcher(None, w, name).ratio()
+        if server and server in _norm_channel(entry[1]):
+            s += 0.5
+        if entry[0] == DISCORD_GUILD_ID:
+            s += 0.05
+        return s
+
+    best, best_s = None, 0.0
+    for w in tries:
+        for entry in channels:
+            s = score(entry, w)
+            if s > best_s:
+                best, best_s = entry, s
+    return best if best_s >= 0.75 else None
+
+
 def _discord_join_voice_channel(channel_name: str) -> None:
     channel_name = channel_name.lower().strip()
-    channel_id   = DISCORD_VOICE_CHANNELS.get(channel_name)
-    if not channel_id:
-        available = ", ".join(DISCORD_VOICE_CHANNELS.keys())
-        speak(f"No channel called {channel_name}. Options: {available}.")
-        return
     try:
         from pypresence import Client as _DiscordClient
     except ImportError:
@@ -1118,7 +1238,7 @@ def _discord_join_voice_channel(channel_name: str) -> None:
         access_token = _load_discord_token()
         if not access_token:
             log.info("No cached Discord token — starting OAuth2 authorisation flow.")
-            speak("Authorising Discord.")
+            speak("Authorising Discord. Accept the prompt in Discord.")
             auth_resp = dc.authorize(DISCORD_CLIENT_ID, ["rpc", "rpc.voice.write"])
             code       = auth_resp["data"]["code"]
             token_data = _exchange_discord_code(code)
@@ -1128,12 +1248,37 @@ def _discord_join_voice_channel(channel_name: str) -> None:
             _save_discord_token_data(token_data)
             access_token = token_data["access_token"]
         dc.authenticate(access_token)
-        dc.select_voice_channel(channel_id)
-        speak(f"Joining {channel_name}.")
-        log.info(f"Discord RPC: joined voice channel '{channel_name}' ({channel_id}).")
+
+        # Saved shortcuts in config first ("party chat": "<channel id>"), then live lookup.
+        # A shortcut may be an ID or another name ("party chat": "gaming in hell").
+        channel_id, label = DISCORD_VOICE_CHANNELS.get(channel_name), channel_name
+        if channel_id and not str(channel_id).isdigit():
+            channel_name, channel_id = str(channel_id), None
+        if not channel_id:
+            hit = _match_voice_channel(channel_name, _voice_channels(dc))
+            if not hit:
+                speak(f"I couldn't find a voice channel called {channel_name}.")
+                log.info(f"Discord: no voice channel matches {channel_name!r}.")
+                return
+            _, guild_name, channel_id, label = hit
+            log.info(f"Discord: {channel_name!r} → '{label}' in '{guild_name}'.")
+
+        # force=True — without it Discord silently refuses when you're already in a call.
+        dc.send_data(1, {"cmd": "SELECT_VOICE_CHANNEL", "nonce": str(uuid.uuid4()),
+                         "args": {"channel_id": str(channel_id), "force": True, "timeout": 10}})
+        resp = dc.loop.run_until_complete(dc.read_output())
+        if (resp or {}).get("evt") == "ERROR":
+            raise RuntimeError((resp.get("data") or {}).get("message", "unknown error"))
+        state.set_party_mode(True)          # don't wait for the call detector's next poll
+        speak(f"Joining {_norm_channel(label) or 'the channel'}.")
+        log.info(f"Discord RPC: joined voice channel '{label}' ({channel_id}).")
     except Exception as e:
-        log.error(f"Discord RPC error: {e}")
-        speak("Discord error.")
+        log.error(f"Discord RPC error: {type(e).__name__}: {e}")
+        msg = str(e).lower()
+        if "connect" in msg or "pipe" in msg or "could not find discord" in msg:
+            speak("Discord isn't open.")
+        else:
+            speak("Discord wouldn't let me join that channel.")
     finally:
         if dc is not None:
             try:

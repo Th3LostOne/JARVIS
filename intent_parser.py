@@ -5,6 +5,7 @@ import difflib
 from config import (
     APP_NAMES, APP_MAP, SITE_MAP, FOLDER_MAP, SEQUENCES, DISCORD_VOICE_CHANNELS,
     TRANSLATE_LANGS, CURRENCY_NAMES, CRYPTO_IDS, MARKET_INDEXES, STEAM_GAMES, SPORTS_TEAMS, SPORTS_ALIASES, SPORTS_LEAGUE_WORDS,
+    WHATSAPP_CONTACTS,
 )
 
 # ── Action-verb synonym groups ────────────────────────────────────────────────
@@ -386,7 +387,164 @@ _FUZZY_CANONICAL_COMMANDS = (
     "start recording", "stop recording", "play my liked songs", "open my latest download",
     "nhl scores", "pause the timer", "resume the timer", "what's on my calendar today",
     "what do you know about me", "start a pomodoro", "moon phase", "uptime",
+    "check my email", "when's the next bus", "set up outlook",
 )
+
+
+# ── Bus / email / WhatsApp ───────────────────────────────────────────────────
+_ROUTE = r"(\d{1,3}[a-z]?)"
+_BUS_ASK = re.compile(r"\b(?:when|what\s+time|how\s+long|next|times?|schedule|coming|arriving|leaving|due)\b")
+_BUS_VERBS = r"(?:coming|arriving|getting\s+here|here|come|arrive|get\s+here|leaving|leave|due)"
+
+
+def _bus_request(t: str):
+    """("bus", route|None, destination|None) — "when's the next bus", "when's the 88 coming"."""
+    if re.search(r"\b(?:cancel|stop|turn\s+off|clear)\s+(?:the\s+|my\s+)?bus\s+(?:alert|reminder|alarm)\b", t):
+        return ("bus_leave", "cancel", None)
+    m = re.fullmatch(r"(?:(?:tell|let)\s+me\s+(?:know\s+)?|remind\s+me\s+|alert\s+me\s+)?when\s+"
+                     r"(?:to|i\s+should|should\s+i|do\s+i\s+(?:need|have)\s+to|i\s+(?:need|have)\s+to)\s+leave"
+                     rf"\s+(?:for|to\s+catch)\s+(?:the\s+)?(?:next\s+)?(?:(?:bus\s+)?{_ROUTE}(?:\s+bus)?|bus)", t)
+    if m or re.fullmatch(r"(?:set\s+(?:a|the)\s+)?bus\s+(?:alert|reminder)", t):
+        return ("bus_leave", "start", m.group(1) if m else None)
+    if re.search(r"\bbus(?:es)?\b", t) and _BUS_ASK.search(t) and not re.search(r"\bschool\s+bus\b|\bbus\s+driver\b", t):
+        m = (re.search(rf"\b{_ROUTE}\s+bus\b", t)
+             or re.search(rf"\bbus\s+(?:route\s+|number\s+)?{_ROUTE}\b", t))
+        route = m.group(1) if m else None
+        d = re.search(r"\bbus(?:es)?\b.*?\b(?:to|for)\s+(?!be\b|come\b|get\b|arrive\b|leave\b|me\b)(.+)$", t)
+        dest = None
+        if d:
+            dest = re.sub(rf"\s+(?:{_BUS_VERBS}|today|tonight|now|right\s+now)$", "", d.group(1)).strip() or None
+        return ("bus", route, dest)
+    m = re.fullmatch(rf"when(?:'s|\s+is|\s+does|\s+will)\s+(?:the\s+)?(?:next\s+)?(?:route\s+)?{_ROUTE}\s+{_BUS_VERBS}"
+                     r"(?:\s+(?:to|for)\s+(.+))?", t)
+    if m:
+        return ("bus", m.group(1), m.group(2))
+    return None
+
+
+def _email_request(t: str):
+    if re.fullmatch(r"(?:set\s+up|connect|link|sign\s+(?:in|into)(?:\s+to)?|log\s+(?:in|into)(?:\s+to)?)\s+"
+                    r"(?:my\s+)?(?:outlook|e-?mail|hotmail)(?:\s+account)?", t):
+        return ("outlook_auth",)
+    _MAIL = r"(?:e-?mails?|mail|inbox|outlook|hotmail)"
+    if re.search(r"\b(?:read|what(?:'s|\s+is|\s+was)|who\s+sent|open)\s+(?:me\s+)?(?:my\s+|the\s+)?"
+                 r"(?:latest|last|newest|most\s+recent|recent)\s+(?:e-?mail|mail|message\s+in\s+outlook)\b"
+                 r"|\bwho\s+(?:just\s+)?(?:e-?mailed|sent)\s+me\b(?!.*\bwhatsapp\b)", t):
+        return ("email", "latest")
+    if re.search(rf"\b(?:check|read)\s+(?:my\s+)?(?:e-?mails?|mail|inbox|outlook|hotmail)\b"
+                 r"|\b(?:any|new|unread)\s+(?:new\s+|unread\s+)?e-?mails?\b"
+                 r"|\bdo\s+i\s+have\s+(?:any\s+)?(?:new\s+|unread\s+)?(?:e-?mails?|mail)\b"
+                 r"|\bhow\s+many\s+(?:unread\s+|new\s+)?e-?mails?\s+(?:do\s+i\s+have|have\s+i\s+got)\b"
+                 r"|\bdid\s+i\s+get\s+(?:any\s+)?(?:new\s+)?(?:e-?mails?|mail)\b"
+                 r"|\b(?:get|show|pull\s+up|give)\s+(?:me\s+)?my\s+(?:new\s+|unread\s+|latest\s+)?(?:outlook\s+|hotmail\s+)?e-?mails?\b"
+                 rf"|^(?:what's\s+in\s+)?my\s+inbox$|^(?:my\s+)?{_MAIL}$", t):
+        return ("email", "check")
+    return None
+
+
+_WA = r"(?:whatsapp|whats\s*app|what'?s\s+app)"
+_NAME = r"(?:my\s+)?([a-z][a-z' ]{0,28}?)"
+_SAY = r"(?:\s*,?\s+(?:saying|that\s+says|to\s+say|and\s+say|telling\s+(?:him|her|them)|that)\s+(.+))?"
+
+
+def _split_contact(words: str) -> tuple:
+    """"mom i'll be late" → ("mom", "i'll be late"): a known contact prefix, else the first word."""
+    parts = words.split()
+    for n in range(min(3, len(parts) - 1), 0, -1):
+        if " ".join(parts[:n]) in WHATSAPP_CONTACTS:
+            return " ".join(parts[:n]), " ".join(parts[n:])
+    return parts[0], " ".join(parts[1:])
+
+
+def _whatsapp_request(t: str):
+    if re.fullmatch(r"(?:yes\s+|yeah\s+|ok(?:ay)?\s+)?(?:send\s+it|send\s+that|send\s+(?:the\s+)?message|send|yes\s+send(?:\s+it)?)", t):
+        return ("send_pending", True)
+    if re.fullmatch(r"(?:no\s+)?(?:don't|do\s+not)\s+send(?:\s+it|\s+that|\s+the\s+message)?|cancel\s+(?:the\s+)?(?:message|text)", t):
+        return ("send_pending", False)
+    if not re.search(rf"\b{_WA}\b", t):
+        return None
+    m = (re.fullmatch(rf"(?:send\s+(?:a\s+)?{_WA}(?:\s+message)?\s+to|(?:send\s+a\s+)?(?:message|text)|{_WA})\s+"
+                      rf"{_NAME}(?:\s+on\s+{_WA})?{_SAY}", t)
+         or re.fullmatch(rf"(?:send\s+a\s+)?(?:message|text)\s+(?:to\s+)?{_NAME}\s+on\s+{_WA}{_SAY}", t)
+         or re.fullmatch(rf"{_WA}\s+(?:message\s+)?(?:to\s+)?{_NAME}{_SAY}", t)
+         or re.fullmatch(rf"send\s+{_NAME}\s+a\s+{_WA}(?:\s+message)?{_SAY}", t))
+    if m:
+        name, text = m.group(1).strip(), (m.group(2) or "").strip() or None
+        if not text and " " in name:
+            name, text = _split_contact(name)
+        return ("whatsapp", name, text)
+    m = re.fullmatch(rf"(?:open|show|pull\s+up)\s+(?:my\s+)?(?:{_WA}\s+)?(?:chat|messages|conversation)\s+with\s+"
+                     rf"{_NAME}(?:\s+on\s+{_WA})?", t)
+    if m:
+        return ("whatsapp", m.group(1).strip(), None)
+    return None
+
+
+_DC = r"(?:discord|this\s+cord|the\s+cord)"          # common STT mishearings
+_DC_TARGET = r"(?:my\s+)?([a-z#][a-z0-9#' -]{0,38}?)"
+
+
+def _discord_message_request(t: str):
+    """"message alex on discord saying on in 5" → ("discord_message", "alex", "on in 5")."""
+    if not re.search(rf"\b{_DC}\b", t):
+        return None
+    m = (re.fullmatch(rf"(?:send\s+(?:a\s+)?(?:message|text|dm)\s+to|send|message|dm|text|tell|ping)\s+"
+                      rf"{_DC_TARGET}\s+on\s+{_DC}{_SAY}", t)
+         or re.fullmatch(rf"(?:send\s+(?:a\s+)?)?{_DC}\s+(?:message|dm|text)\s+(?:to\s+)?{_DC_TARGET}{_SAY}", t)
+         or re.fullmatch(rf"(?:send\s+(?:a\s+)?)?(?:message|dm|text)\s+(?:to\s+)?{_DC_TARGET}\s+on\s+{_DC}{_SAY}", t)
+         or re.fullmatch(rf"(?:on\s+{_DC}\s*,?\s+)(?:message|dm|text|tell)\s+{_DC_TARGET}{_SAY}", t))
+    if m and m.group(2):
+        return ("discord_message", m.group(1).strip(), m.group(2).strip())
+    m = re.fullmatch(rf"(?:send\s+(?:a\s+)?(?:message|dm)\s+to|message|dm|tell|text)\s+{_DC_TARGET}"
+                     rf"\s+on\s+{_DC}\s*,?\s+(.+)", t)        # no "saying": rest is the message
+    if m:
+        return ("discord_message", m.group(1).strip(), m.group(2).strip())
+    m = re.fullmatch(rf"(?:open|show|pull\s+up)\s+(?:my\s+)?(?:{_DC}\s+)?(?:chat|dms?|messages|conversation)\s+"
+                     rf"with\s+{_DC_TARGET}(?:\s+on\s+{_DC})?", t)
+    if m:
+        return ("discord_message", m.group(1).strip(), None)
+    return None
+
+
+# ── Compound commands: "join gaming on discord and open league of legends" ──
+# Intents whose argument is free text: "and" inside them is part of the text.
+_TEXT_INTENTS = {"discord_message", "whatsapp", "note", "type_text", "translate", "reminder",
+                 "reminder_at", "remember_fact", "web_search", "define", "wikipedia"}
+# Never fired as part of a compound — say these on their own.
+_NO_COMPOUND = {"ai", "shutdown", "restart", "sleep", "restart_jarvis", "recycle_bin",
+                "send_pending", "multi_sequence"}
+_AND_SPLIT = re.compile(r"\s*,?\s+(?:and\s+then|and\s+also|and|then|also|plus)\s+|\s*,\s+(?=\w)")
+_LEAD_VERB = re.compile(r"^(open|close|launch|start|quit|kill|mute|unmute)\s+")
+
+
+def split_compound(text: str) -> list | None:
+    """["join gaming on discord", "open league of legends"] when text is several
+    commands joined by and/then, else None. Every part must parse to a real
+    command, so 'search for salt and pepper' stays one search. 'open spotify and
+    discord' carries the verb over: ['open spotify', 'open discord']."""
+    t = text.lower().strip().rstrip(".!?")
+    if not _AND_SPLIT.search(t):
+        return None
+    whole = parse_intent(t)[0]
+    if whole in _TEXT_INTENTS or whole == "multi_sequence":
+        return None
+    raw = [p.strip() for p in _AND_SPLIT.split(t) if p.strip()]
+    if len(raw) < 2 or len(raw) > 4:
+        return None
+    parts, verb = [], None
+    for p in raw:
+        m = _LEAD_VERB.match(p)
+        if m:
+            verb = m.group(1)
+        intent = parse_intent(p)[0]
+        if intent in ("ai", "open_site") and verb and not m:    # "…and discord" → "open discord"
+            alt = f"{verb} {p}"
+            if parse_intent(alt)[0] not in _NO_COMPOUND:
+                p, intent = alt, parse_intent(alt)[0]
+        if intent in _NO_COMPOUND:
+            return None
+        parts.append(p)
+    return parts
 
 
 def parse_intent(text: str) -> tuple:
@@ -406,6 +564,28 @@ def parse_intent(text: str) -> tuple:
            or re.fullmatch(r"translate\s+(.+?)\s+(?:to|into|in)\s+([a-z]+)", t))
     if _tr and _tr.group(2) in TRANSLATE_LANGS and _tr.group(2) != "english":
         return ("translate", _tr.group(1).strip(" '\""), _tr.group(2))
+
+    # ── Read selection aloud / pin window on top ─────────────────────────────
+    if re.fullmatch(r"read\s+(?:me\s+)?(?:this|that|it|the\s+selected\s+text|the\s+selection|selection"
+                    r"|what\s+i(?:'ve|\s+have)?\s+(?:selected|highlighted)|(?:the\s+)?highlighted\s+text)"
+                    r"(?:\s+(?:out\s+loud|aloud|to\s+me|for\s+me))?", t):
+        return ("read_selection",)
+    if re.fullmatch(r"(?:keep|pin|put|make|set)\s+(?:this\s+|the\s+|my\s+)?(?:window\s+)?(?:it\s+)?(?:always\s+)?(?:on\s+top|stay\s+on\s+top)"
+                    r"|(?:keep|pin|put|make|set)\s+(?:this|the|my|that)\s+(?:window|app)\s+(?:always\s+)?on\s+top"
+                    r"|pin\s+(?:this|the|that)\s+(?:window|app)|always\s+on\s+top", t):
+        return ("pin_window", True)
+    if re.fullmatch(r"unpin\s+(?:this|the|that|it)(?:\s+(?:window|app))?|unpin(?:\s+window)?"
+                    r"|(?:stop|don't)\s+keep(?:ing)?\s+(?:this|it|that|the\s+window)(?:\s+window)?\s+on\s+top"
+                    r"|(?:turn\s+off|disable)\s+(?:always\s+)?on\s+top", t):
+        return ("pin_window", False)
+
+    # ── WhatsApp — early: the message text can contain any command words ─────
+    _wa = _whatsapp_request(t)
+    if _wa:
+        return _wa
+    _dm = _discord_message_request(t)
+    if _dm:
+        return _dm
 
     # ── Briefing ─────────────────────────────────────────────────────────────
     if (re.fullmatch(r"(?:good\s+)?(?:morning|afternoon|evening)(?:\s+(?:sir|buddy|mate))?", t)
@@ -441,6 +621,14 @@ def parse_intent(text: str) -> tuple:
             or re.fullmatch(r"(?:something(?:'s|\s+is)\s+(?:wrong|broken|off)"
                             r"|what's\s+wrong\s+with\s+you|are\s+you\s+(?:ok|okay|broken))", t)):
         return ("diagnostics", False)
+
+    # ── Bus times / email (before app-open: "get my outlook emails") ─────────
+    _bus = _bus_request(t)
+    if _bus:
+        return _bus
+    _mail = _email_request(t)
+    if _mail:
+        return _mail
 
     _MODE_SYNONYMS = ["mode", "time", "session", "setup", "settings", "screen"]
 
@@ -648,15 +836,20 @@ def parse_intent(text: str) -> tuple:
         return _sp_req
 
     # ── Media play / pause ────────────────────────────────────────────────────
-    _PLAY_PHRASES  = ["play music", "pause music", "play pause"]
-    _RESUME_WORDS  = ["resume", "unpause", "continue playing", "start playing",
-                      "play it", "play that"]
+    # "play" resumes, "pause" pauses, "play music" also starts something if
+    # nothing's loaded; only "play pause" is a blind toggle.
     _question_ctx  = re.search(r'\b(?:how|what|when|where|why|who|can|could|should|would)\b', t)
-    if (any(w in t for w in _PLAY_PHRASES)
-            or any(w in t for w in _RESUME_WORDS)
-            or (re.search(r'\bplay\b', t) and not _question_ctx)
-            or re.search(r'\bpause\b', t)):
+    if "play pause" in t or "toggle music" in t:
         return ("media", "playpause")
+    if (re.search(r"\b(?:pause|unplay)\b", t) and not re.search(r"\bunpause\b", t)) \
+            or re.fullmatch(r"(?:stop|hold)\s+(?:the\s+)?music(?:\s+for\s+a\s+(?:sec|second|minute))?", t):
+        return ("media", "pause")
+    if re.search(r"\b(?:play|put\s+on|start|turn\s+on)\s+(?:some\s+|my\s+|the\s+)?(?:music|tunes|songs)\b", t) \
+            or re.fullmatch(r"(?:play\s+)?(?:some\s+)?music(?:\s+please)?", t):
+        return ("media", "play_music")
+    if (re.search(r"\b(?:resume|unpause|continue\s+playing|start\s+playing|play\s+it|play\s+that)\b", t)
+            or (re.search(r'\bplay\b', t) and not _question_ctx)):
+        return ("media", "play")
 
     if any(w in t for w in ["next song", "next track", "skip",
                               "next one", "skip this", "skip song"]):
@@ -1262,11 +1455,13 @@ def parse_intent(text: str) -> tuple:
         return ("wikipedia", _wiki_m.group(1).strip().rstrip("?"))
 
     _disc_m = re.search(
-        r"(?:discord\s+)?(?:join|connect\s+to|go\s+to|enter)\s+(?:the\s+)?([\w][\w ]+?)"
-        r"(?:\s+(?:channel|vc|voice\s+channel))?(?:\s+on\s+discord)?$",
+        r"(?:discord\s+)?(?:join|connect\s+to|go\s+to|enter|hop\s+(?:in|into|on))\s+"
+        r"(?:me\s+(?:on|in|to)\s+)?(?:the\s+|my\s+)?([\w][\w ]+?)"
+        r"(?:\s+(?:channel|vc|voice\s+channel))?(?:\s+(?:on|in)\s+discord)?$",
         t,
     )
     if _disc_m and ("discord" in t or "channel" in t or " vc" in t
+                    or re.search(r"\b(?:chat|call)$", t)
                     or any(ch in t for ch in DISCORD_VOICE_CHANNELS)):
         return ("discord_join", _disc_m.group(1).strip())
 
@@ -1305,7 +1500,7 @@ def parse_intent(text: str) -> tuple:
         # Media: someone asking JARVIS to do something with the music
         if re.search(r'\b(music|song|track|playlist)\b', t) and re.search(
                 r'\b(play|start|resume|put on|turn on)\b', t):
-            return ("media", "playpause")
+            return ("media", "play_music")
 
     # ── Fuzzy phrase recovery ────────────────────────────────────────────────
     # Last resort before treating this as an open-ended AI question: STT can

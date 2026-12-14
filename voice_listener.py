@@ -2,7 +2,6 @@
 import re
 import time
 import logging
-import random
 import threading
 
 import speech_recognition as sr
@@ -79,10 +78,11 @@ def listen_loop() -> None:
             time.sleep(1)
 
         log.info("\U0001f3d9  Calibrating mic...")
-        recognizer.adjust_for_ambient_noise(source, duration=2)
+        recognizer.adjust_for_ambient_noise(source, duration=1)   # 1 s is plenty; dynamic threshold keeps adapting
         log.info(f"✅  Listening for '{WAKE_WORD.upper()}'")
         speak("Online.")
         _tts_queue.join()
+        state.start_startup_window()
         _precache_quips()
 
         while True:
@@ -148,13 +148,13 @@ def listen_loop() -> None:
                 if in_convo:
                     if _said_any(text, _DISMISS_PHRASES):
                         state.convo_end()
-                        speak("Understood.")
+                        speak("Okay.")
                         continue
 
                     command = _wake_command(text)
                     if command is not None:
                         if not command:
-                            speak(random.choice(["Yeah?", "Go ahead.", "What's up?"]))
+                            speak("Yes?")
                             try:
                                 _set_listening(True)
                                 audio2  = recognizer.listen(source, timeout=8, phrase_time_limit=12)
@@ -185,7 +185,7 @@ def listen_loop() -> None:
                         target=process_command, args=(text,), daemon=True
                     ).start()
 
-                elif state.startup_mode:
+                elif state.startup_mode and not state.party_mode:
                     state.startup_mode = False
                     log.info(f"⚡ Startup command: {text}")
                     threading.Thread(
@@ -195,14 +195,14 @@ def listen_loop() -> None:
                 elif _wake_command(text) is not None:
                     command = _wake_command(text)
                     if not command:
-                        speak(random.choice(["Yes?", "Standing by."]))
+                        speak("Yes?")
                         try:
                             _set_listening(True)
                             audio2  = recognizer.listen(source, timeout=8, phrase_time_limit=12)
                             _set_listening(False)
                             command = recognizer.recognize_google(audio2).lower()
                         except (sr.WaitTimeoutError, sr.UnknownValueError):
-                            speak(random.choice(["My apologies.", "No worries."]))
+                            speak("Didn't catch that.")
                             continue
                     log.info(f"⚡ Command: {command}")
                     threading.Thread(

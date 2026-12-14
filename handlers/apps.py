@@ -97,6 +97,7 @@ def handle_close_app(app_name: str) -> None:
         "proton vpn": "ProtonVPN.Client.exe", "steelseries": "SteelSeriesGG.exe",
         "vmware": "vmware.exe", "packet tracer": "PacketTracer.exe",
         "xampp": "xampp-control.exe", "revo uninstaller": "RevoUnin.exe",
+        "outlook": "olk.exe", "whatsapp": "WhatsApp.Root.exe",
     }
     exe = exe_map.get(app_name, app_name.replace(" ", "") + ".exe")
     speak(f"Closing {app_name}.")

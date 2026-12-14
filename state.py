@@ -31,6 +31,9 @@ ai_processing = False
 shutdown_flag = threading.Event()   # set → abort the pending power action
 power_pending: str | None = None    # label of a counting-down shutdown/restart/sleep
 
+# ── A drafted message waiting for "send it" (handlers/whatsapp.py) ──────────
+pending_message: dict | None = None
+
 # ── Startup mode — first utterance needs no wake word ────────────────────────
 startup_mode = True
 
@@ -47,9 +50,12 @@ def _expire_startup_mode():
         log.info("Startup mode expired: 20-second window elapsed with no speech.")
 
 
-_startup_timer = threading.Timer(20, _expire_startup_mode)
-_startup_timer.daemon = True
-_startup_timer.start()
+def start_startup_window(seconds: float = 20) -> None:
+    """Begin the no-wake-word window once JARVIS is actually listening ("Online."),
+    not at import — on a slow boot the import-time timer ran out before the mic was up."""
+    t = threading.Timer(seconds, _expire_startup_mode)
+    t.daemon = True
+    t.start()
 
 
 # ── Conversational mode helpers ───────────────────────────────────────────────

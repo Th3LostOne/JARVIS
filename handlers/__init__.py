@@ -1,10 +1,11 @@
 """Command dispatcher — maps parsed intents to domain handler functions."""
 import time
 import logging
-import random
 
-from intent_parser import parse_intent
-from tts import speak, _ai_cancelled, _tts_queue, _q, _QUIPS_DONE
+import threading
+
+from intent_parser import parse_intent, split_compound
+from tts import speak, _ai_cancelled, _tts_queue
 import state
 
 from handlers.apps import (
@@ -31,6 +32,7 @@ from handlers.system import (
     handle_game_capture, handle_monitors_off,
     handle_type_text, handle_press_key, handle_autostart,
     handle_uptime, handle_is_running, handle_open_screenshot,
+    handle_read_selection, handle_pin_window,
 )
 from handlers.timers import (
     handle_timer, handle_cancel_timer, handle_reminder, handle_alarm, handle_reminder_at,
@@ -50,11 +52,15 @@ from handlers.info import (
     handle_briefing, handle_sun, handle_air_quality, handle_holiday,
     handle_sports,
 )
-from handlers.ai_handler import ask_ai, ask_wolfram
+from handlers.ai_handler import ask_ai, ask_wolfram, command_from_reply, ROUTE_BLOCKED
 from handlers.hud import handle_hud
 from handlers.diagnostics import handle_diagnostics
 from handlers.routines import handle_goodnight
 from handlers.agenda import handle_calendar
+from handlers.transit import handle_bus, handle_bus_leave
+from handlers.outlook import handle_email, handle_outlook_auth
+from handlers.whatsapp import handle_whatsapp_message, handle_send_pending
+from handlers.discord_msg import handle_discord_message, handle_discord_send_pending
 from handlers.memory import (
     handle_remember_fact, handle_recall_fact, handle_forget_fact, handle_list_facts,
     recall_from_question,
@@ -67,6 +73,18 @@ log = logging.getLogger("JARVIS")
 def process_command(text: str) -> None:
     _ai_cancelled.clear()
     log.info(f"\U0001f4e5 {text}")
+    parts = split_compound(text)
+    if parts:
+        # "join gaming on discord and open league of legends" — each part runs on
+        # its own thread, at the same time; speech still comes out one at a time.
+        log.info(f"\U0001f500 Compound: {parts}")
+        threads = [threading.Thread(target=process_command, args=(p,), daemon=True,
+                                    name=f"compound-{i}") for i, p in enumerate(parts)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=180)
+        return
     intent, *args = parse_intent(text)
     log.info(f"\U0001f3af {intent} | {args}")
     hud_bridge.publish(heard=text, intent=intent)
@@ -153,6 +171,20 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "sports":          handle_sports(args[0], args[1], args[2])
     elif intent == "timer_ctl":       handle_timer_control(args[0], args[1])
     elif intent == "calendar":        handle_calendar(args[0])
+    elif intent == "bus":             handle_bus(args[0], args[1])
+    elif intent == "bus_leave":       handle_bus_leave(args[0], args[1])
+    elif intent == "read_selection":  handle_read_selection()
+    elif intent == "pin_window":      handle_pin_window(args[0])
+    elif intent == "email":           handle_email(args[0])
+    elif intent == "outlook_auth":    handle_outlook_auth()
+    elif intent == "whatsapp":        handle_whatsapp_message(args[0], args[1])
+    elif intent == "discord_message": handle_discord_message(args[0], args[1])
+    elif intent == "send_pending":
+        # One "send it" for whichever app drafted the waiting message.
+        if (state.pending_message or {}).get("app") == "discord":
+            handle_discord_send_pending(args[0])
+        else:
+            handle_send_pending(args[0])
     elif intent == "percent":         handle_percent(*args)
     elif intent == "focus":           handle_focus(args[0], args[1])
     elif intent == "moon":            handle_moon()
@@ -208,17 +240,28 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "ai":
         state.ai_processing = True
         try:
-            speak(random.choice([
-                "On it.", "Let me think on that.", "One moment.", "Calculating.",
-            ]))
             _tts_queue.join()
             if _ai_cancelled.is_set():
                 log.info("AI query cancelled — interrupted before Ollama was contacted.")
                 return
             history = state.convo_get_history() or None
-            reply   = ask_wolfram(args[0]) or ask_ai(args[0], history=history)
-            if not _ai_cancelled.is_set() and reply:
+            reply   = ask_wolfram(args[0]) or ask_ai(args[0], history=history, route=True)
+            if _ai_cancelled.is_set() or not reply:
+                return
+            cmd = command_from_reply(reply)
+            if cmd is None:
                 speak(reply)
+            else:
+                routed, *rargs = parse_intent(cmd)
+                if routed in ROUTE_BLOCKED:
+                    log.info(f"AI suggested {cmd!r} → {routed}; not running it.")
+                    speak("Didn't catch that.")
+                else:
+                    log.info(f"\U0001f9ed AI understood {text!r} as {cmd!r} → {routed} | {rargs}")
+                    hud_bridge.publish(heard=text, intent=routed)
+                    state.ai_processing = False
+                    _dispatch(cmd, routed, rargs)
+                    return
         finally:
             state.ai_processing = False
 

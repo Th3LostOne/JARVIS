@@ -71,9 +71,15 @@ class Routing(unittest.TestCase):
         ("play some drake songs", ("spotify_play", "artist", "drake", "play")),
         ("queue numb by linkin park", ("spotify_play", "track", "numb by linkin park", "queue")),
         ("add this to my hype playlist", ("add_to_playlist", "hype")),
-        ("play", ("media", "playpause")),
-        ("play some music", ("media", "playpause")),
-        ("play it", ("media", "playpause")),
+        ("play", ("media", "play")),
+        ("play some music", ("media", "play_music")),
+        ("play music", ("media", "play_music")),
+        ("pause", ("media", "pause")),
+        ("pause the music", ("media", "pause")),
+        ("resume", ("media", "play")),
+        ("unpause", ("media", "play")),
+        ("play pause", ("media", "playpause")),
+        ("play it", ("media", "play")),
         ("play the next song", ("media", "next")),
         ("play previous song", ("media", "prev")),
         ("put on a timer for 5 minutes", ("timer", "put on a timer for 5 minutes")),
@@ -132,6 +138,30 @@ class Routing(unittest.TestCase):
         ("what's on my calendar tomorrow", ("calendar", "tomorrow")),
         ("what's my next meeting", ("calendar", "next")),
         ("am i free today", ("calendar", "today")),
+        ("when's the bus coming", ("bus", None, None)),
+        ("when's the 88 coming", ("bus", "88", None)),
+        ("when is the next 88 bus", ("bus", "88", None)),
+        ("what time is the next bus to carleton university", ("bus", None, "carleton university")),
+        ("bus times", ("bus", None, None)),
+        ("check my email", ("email", "check")),
+        ("do i have any new emails", ("email", "check")),
+        ("get my outlook emails", ("email", "check")),
+        ("read my latest email", ("email", "latest")),
+        ("set up outlook", ("outlook_auth",)),
+        ("message mom on whatsapp saying i'm on my way", ("whatsapp", "mom", "i'm on my way")),
+        ("send a whatsapp to dad saying open spotify", ("whatsapp", "dad", "open spotify")),
+        ("send john a whatsapp saying hi", ("whatsapp", "john", "hi")),
+        ("whatsapp mom i'll be late", ("whatsapp", "mom", "i'll be late")),
+        ("open my chat with mom on whatsapp", ("whatsapp", "mom", None)),
+        ("send it", ("send_pending", True)),
+        ("don't send it", ("send_pending", False)),
+        ("tell me when to leave for the bus", ("bus_leave", "start", None)),
+        ("remind me when to leave for the 88", ("bus_leave", "start", "88")),
+        ("cancel the bus alert", ("bus_leave", "cancel", None)),
+        ("read this", ("read_selection",)),
+        ("read that out loud", ("read_selection",)),
+        ("keep this window on top", ("pin_window", True)),
+        ("unpin this window", ("pin_window", False)),
         ("will it rain in the next hour", ("weather", None, "rain")),
         ("do i need an umbrella", ("weather", None, "rain")),
         ("will it rain tomorrow", ("weather", None, "tomorrow")),
@@ -163,7 +193,9 @@ class Routing(unittest.TestCase):
     # Things that must fall through to the AI rather than hijack a command.
     TO_AI = ["lock", "what day is my birthday", "when is my birthday", "forget everything", "forget it", "did you win", "how did i do", "when do i play next", "what type of music is this", "what's wrong with my code", "explain quantum physics", "lapse of judgement",
              "how long until it's done", "is something wrong with the car",
-             "how many days till the weekend"]
+             "how many days till the weekend", "what is email", "how do i take the bus",
+             "the bus driver was rude", "text mom saying hi", "keep the music on",
+             "read the room", "what's on top of mount everest"]
 
     def test_routes(self):
         for phrase, expected in self.CASES:
@@ -363,6 +395,94 @@ class DateMathTests(unittest.TestCase):
         self.assertLess(min(moon_age(datetime.datetime(2026, 12, 9, 12, tzinfo=utc)),
                             29.53 - moon_age(datetime.datetime(2026, 12, 9, 12, tzinfo=utc))), 1.0)
         self.assertLess(abs(moon_age(datetime.datetime(2026, 12, 24, 12, tzinfo=utc)) - 14.77), 1.2)
+
+
+class LoreFilter(unittest.TestCase):
+    def test_strips_marvel_roleplay(self):
+        from handlers.ai_handler import _strip_lore
+        out = _strip_lore("Of course, Mr. Stark. Paris is the capital of France. "
+                          "Shall I power up the arc reactor?", "what's the capital of france")
+        self.assertEqual(out, "Of course. Paris is the capital of France.")
+
+    def test_keeps_normal_words_and_asked_topics(self):
+        from handlers.ai_handler import _strip_lore
+        self.assertEqual(_strip_lore("See you Friday.", "hi"), "See you Friday.")
+        self.assertEqual(_strip_lore("It's in stark contrast.", "hi"), "It's in stark contrast.")
+        reply = "Iron Man came out in 2008."
+        self.assertEqual(_strip_lore(reply, "when did iron man come out"), reply)
+
+    def test_command_from_reply(self):
+        from handlers.ai_handler import command_from_reply
+        self.assertEqual(command_from_reply("CMD: Volume up."), "volume up")
+        self.assertEqual(command_from_reply("CMD: open [app]"), None)
+        self.assertIsNone(command_from_reply("Canberra is the capital."))
+
+    def test_ai_can_never_route_to_power(self):
+        from handlers.ai_handler import ROUTE_BLOCKED, _command_list
+        for cmd in ("shut down", "shutdown", "restart", "sleep", "empty recycle bin"):
+            self.assertIn(parse_intent(cmd)[0], ROUTE_BLOCKED, cmd)
+        self.assertNotIn("shutdown", _command_list())
+
+
+class Compound(unittest.TestCase):
+    def test_splits_real_commands(self):
+        from intent_parser import split_compound as s
+        self.assertEqual(s("join gaming on discord and open league of legends"),
+                         ["join gaming on discord", "open league of legends"])
+        self.assertEqual(s("open spotify and discord"), ["open spotify", "open discord"])
+        self.assertEqual(s("open discord, spotify and steam"),
+                         ["open discord", "open spotify", "open steam"])
+        self.assertEqual(s("open discord and then play music"), ["open discord", "play music"])
+
+    def test_keeps_text_and_blocks_power(self):
+        from intent_parser import split_compound as s
+        for phrase in ("search for salt and pepper", "message alex on discord saying rock and roll",
+                       "random number between 1 and 50", "what is 5 and 3", "tom and jerry",
+                       "close discord and shut down", "work mode and gaming mode", "open discord"):
+            self.assertIsNone(s(phrase), phrase)
+
+
+class DiscordJoin(unittest.TestCase):
+    CHANS = [("1", "Hell", "10", "Gaming"), ("2", "Last Round", "20", "🚗Vibin'🚗"),
+             ("3", "Volleyball", "30", "Lounge"), ("4", "Other", "40", "Gaming")]
+
+    def test_phrases_route_to_join(self):
+        for phrase, chan in [("join party chat", "party chat"),
+                             ("join me on the party chat", "party chat"),
+                             ("hop in the lounge on discord", "lounge"),
+                             ("join the gaming channel", "gaming")]:
+            self.assertEqual(parse_intent(phrase), ("discord_join", chan), phrase)
+        for phrase in ("party mode on", "join the meeting", "what is a group chat"):
+            self.assertNotEqual(parse_intent(phrase)[0], "discord_join", phrase)
+
+    def test_message_phrases(self):
+        cases = [
+            ("message alex on discord saying on in 5", ("discord_message", "alex", "on in 5")),
+            ("send a discord message to jake saying open spotify", ("discord_message", "jake", "open spotify")),
+            ("dm sam on discord saying gg", ("discord_message", "sam", "gg")),
+            ("message alex on discord hop on", ("discord_message", "alex", "hop on")),
+            ("tell the general channel on discord saying hi all",
+             ("discord_message", "the general channel", "hi all")),
+            ("open my chat with alex on discord", ("discord_message", "alex", None)),
+        ]
+        for phrase, want in cases:
+            self.assertEqual(parse_intent(phrase), want, phrase)
+        for phrase, want in [("open discord", "open_app"), ("join gaming on discord", "discord_join"),
+                             ("message mom on whatsapp saying hi", "whatsapp")]:
+            self.assertEqual(parse_intent(phrase)[0], want, phrase)
+
+    def test_switcher_targets(self):
+        from handlers.discord_msg import switcher_query
+        self.assertEqual(switcher_query("alex"), ("@alex", "alex"))
+        self.assertEqual(switcher_query("the general channel"), ("#general", "general"))
+        self.assertEqual(switcher_query("#off topic"), ("#off-topic", "off-topic"))
+
+    def test_channel_matching(self):
+        from handlers.media import _match_voice_channel as m
+        self.assertEqual(m("vibin", self.CHANS)[2], "20")          # emoji stripped
+        self.assertEqual(m("lounge chat", self.CHANS)[2], "30")    # "chat" ignored
+        self.assertEqual(m("gaming on other", self.CHANS)[2], "40")  # server named
+        self.assertIsNone(m("xyz nonsense", self.CHANS))
 
 
 if __name__ == "__main__":
