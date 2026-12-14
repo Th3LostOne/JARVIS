@@ -8,7 +8,7 @@ Run with: `py -3.10 jarvis.py`
 ## Tech Stack
 
 - **Language:** Python 3.10 (hard requirement — no 3.11+)
-- **Voice input:** `speechrecognition` + Google Speech API
+- **Voice input:** `speechrecognition` (mic + phrase detection) → `faster-whisper` on the CPU (`stt.py`, `STT_MODEL`); Google STT only if the local model can't load
 - **TTS:** `edge-tts` (primary, async) + `pyttsx3` (fallback), played via `pygame`
 - **AI:** Ollama running locally (`llama3` model, `localhost:11434`)
 - **System tray:** `pystray` + `Pillow`
@@ -18,9 +18,7 @@ Run with: `py -3.10 jarvis.py`
 - **System control:** `pycaw` (volume), `screen-brightness-control` (DDC/CI brightness), `pyperclip`; `nircmd` is only a fallback
 - **Free web APIs (no key):** Open-Meteo, Frankfurter, CoinGecko, Yahoo Finance (unofficial), Jolpica F1, MyMemory, ipinfo.io
 - **Optional keyed API:** Wolfram|Alpha (`WOLFRAM_APP_ID`) — factual questions before Ollama;
-  Transit app / Google Routes (`TRANSIT_API_KEY`, `GOOGLE_MAPS_API_KEY`, `BUS_HOME`) — bus times;
-  Microsoft Graph (`OUTLOOK_CLIENT_ID`, user's own app registration, `msal`) — Outlook mail
-- **Deps note:** `numpy<2.0` required — PyTorch 2.2.2 crashes on numpy 2.x
+  Transit app / Google Routes (`TRANSIT_API_KEY`, `GOOGLE_MAPS_API_KEY`, `BUS_HOME`) — bus times- **Deps note:** `numpy<2.0` required — PyTorch 2.2.2 crashes on numpy 2.x
 
 ---
 
@@ -32,7 +30,8 @@ Jarvis/
 # ── Entry & Wiring ──────────────────────────────────────────────────────────
 ├── jarvis.py              # Entry point (~68 lines): dep check, start tray + listener
 ├── tray.py                # pystray icon, menu callbacks (must run on main thread)
-├── voice_listener.py      # listen_loop(): mic → Google STT → process_command()
+├── voice_listener.py      # listen_loop(): mic → stt.transcribe() → process_command()
+├── stt.py                 # local speech-to-text (faster-whisper); output shaped like Google's (lowercase, no punctuation)
 │
 # ── Core Infrastructure ──────────────────────────────────────────────────────
 ├── logging_config.py      # Logging setup, HourlyClearHandler, _NO_WINDOW, log=
@@ -62,7 +61,6 @@ Jarvis/
 │   ├── routines.py        # multi-step routines ("goodnight"); lazy-imports other handlers
 │   ├── agenda.py          # calendar from private iCal links (CALENDAR_ICS_URL), used by briefing
 │   ├── transit.py         # bus times: Transit app API → Google Routes API → Google Maps in browser
-│   ├── outlook.py         # Outlook mail via Microsoft Graph (msal device-code, Mail.Read only)
 │   ├── whatsapp.py        # WhatsApp Desktop: whatsapp://send draft, sent only on "send it"
 │   ├── discord_msg.py     # Discord DMs/channels via the app's Ctrl+K switcher; draft, sent only on "send it"
 │   ├── memory.py          # personal facts ("remember my X is Y"); recall hooked into the AI fallback
@@ -96,7 +94,6 @@ Jarvis/
 ├── .session_active        # present while running; left behind = last exit was a crash
 ├── .duck_state.json       # apps currently ducked; left behind = restored at next start
 ├── .jarvis_memory.json    # personal facts (user data, gitignored — don't read)
-├── .outlook_token_cache   # Microsoft Graph refresh token (sensitive)
 └── discord_utils.log      # Discord-specific log
 ```
 
@@ -127,7 +124,8 @@ intent_parser   ← config
 presence        ← state, logging_config
 handlers/*      ← config, state, tts, logging_config  (never import each other)
 handlers/__init__← all handlers, intent_parser, tts, state
-voice_listener  ← config, state, tts, handlers
+stt             ← config, logging_config
+voice_listener  ← config, state, tts, handlers, stt
 tray            ← config, state, tts, handlers, logging_config
 jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listener, presence
 ```
@@ -170,7 +168,6 @@ Never read or modify these — they are runtime-generated:
 - `.tts_cache/` — auto-managed MP3 cache
 - `.spotify_token_cache` — OAuth tokens (sensitive)
 - `.discord_token_cache` — OAuth tokens (sensitive)
-- `.outlook_token_cache` — OAuth tokens (sensitive)
 - `jarvis.log`, `discord_utils.log` — live logs
 - `__pycache__/` — bytecode cache
 

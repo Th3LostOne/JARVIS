@@ -387,7 +387,7 @@ _FUZZY_CANONICAL_COMMANDS = (
     "start recording", "stop recording", "play my liked songs", "open my latest download",
     "nhl scores", "pause the timer", "resume the timer", "what's on my calendar today",
     "what do you know about me", "start a pomodoro", "moon phase", "uptime",
-    "check my email", "when's the next bus", "set up outlook",
+    "when's the next bus",
 )
 
 
@@ -421,25 +421,6 @@ def _bus_request(t: str):
         return ("bus", m.group(1), m.group(2))
     return None
 
-
-def _email_request(t: str):
-    if re.fullmatch(r"(?:set\s+up|connect|link|sign\s+(?:in|into)(?:\s+to)?|log\s+(?:in|into)(?:\s+to)?)\s+"
-                    r"(?:my\s+)?(?:outlook|e-?mail|hotmail)(?:\s+account)?", t):
-        return ("outlook_auth",)
-    _MAIL = r"(?:e-?mails?|mail|inbox|outlook|hotmail)"
-    if re.search(r"\b(?:read|what(?:'s|\s+is|\s+was)|who\s+sent|open)\s+(?:me\s+)?(?:my\s+|the\s+)?"
-                 r"(?:latest|last|newest|most\s+recent|recent)\s+(?:e-?mail|mail|message\s+in\s+outlook)\b"
-                 r"|\bwho\s+(?:just\s+)?(?:e-?mailed|sent)\s+me\b(?!.*\bwhatsapp\b)", t):
-        return ("email", "latest")
-    if re.search(rf"\b(?:check|read)\s+(?:my\s+)?(?:e-?mails?|mail|inbox|outlook|hotmail)\b"
-                 r"|\b(?:any|new|unread)\s+(?:new\s+|unread\s+)?e-?mails?\b"
-                 r"|\bdo\s+i\s+have\s+(?:any\s+)?(?:new\s+|unread\s+)?(?:e-?mails?|mail)\b"
-                 r"|\bhow\s+many\s+(?:unread\s+|new\s+)?e-?mails?\s+(?:do\s+i\s+have|have\s+i\s+got)\b"
-                 r"|\bdid\s+i\s+get\s+(?:any\s+)?(?:new\s+)?(?:e-?mails?|mail)\b"
-                 r"|\b(?:get|show|pull\s+up|give)\s+(?:me\s+)?my\s+(?:new\s+|unread\s+|latest\s+)?(?:outlook\s+|hotmail\s+)?e-?mails?\b"
-                 rf"|^(?:what's\s+in\s+)?my\s+inbox$|^(?:my\s+)?{_MAIL}$", t):
-        return ("email", "check")
-    return None
 
 
 _WA = r"(?:whatsapp|whats\s*app|what'?s\s+app)"
@@ -622,13 +603,10 @@ def parse_intent(text: str) -> tuple:
                             r"|what's\s+wrong\s+with\s+you|are\s+you\s+(?:ok|okay|broken))", t)):
         return ("diagnostics", False)
 
-    # ── Bus times / email (before app-open: "get my outlook emails") ─────────
+    # ── Bus times ────────────────────────────────────────────────────────────
     _bus = _bus_request(t)
     if _bus:
         return _bus
-    _mail = _email_request(t)
-    if _mail:
-        return _mail
 
     _MODE_SYNONYMS = ["mode", "time", "session", "setup", "settings", "screen"]
 

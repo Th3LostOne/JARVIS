@@ -58,7 +58,6 @@ from handlers.diagnostics import handle_diagnostics
 from handlers.routines import handle_goodnight
 from handlers.agenda import handle_calendar
 from handlers.transit import handle_bus, handle_bus_leave
-from handlers.outlook import handle_email, handle_outlook_auth
 from handlers.whatsapp import handle_whatsapp_message, handle_send_pending
 from handlers.discord_msg import handle_discord_message, handle_discord_send_pending
 from handlers.memory import (
@@ -175,8 +174,6 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "bus_leave":       handle_bus_leave(args[0], args[1])
     elif intent == "read_selection":  handle_read_selection()
     elif intent == "pin_window":      handle_pin_window(args[0])
-    elif intent == "email":           handle_email(args[0])
-    elif intent == "outlook_auth":    handle_outlook_auth()
     elif intent == "whatsapp":        handle_whatsapp_message(args[0], args[1])
     elif intent == "discord_message": handle_discord_message(args[0], args[1])
     elif intent == "send_pending":
@@ -245,10 +242,20 @@ def _dispatch(text: str, intent: str, args: list) -> None:
                 log.info("AI query cancelled — interrupted before Ollama was contacted.")
                 return
             history = state.convo_get_history() or None
-            reply   = ask_wolfram(args[0]) or ask_ai(args[0], history=history, route=True)
+            # Wolfram (facts) runs alongside Ollama (which may recognise a reworded
+            # command). A recognised command wins; otherwise Wolfram's answer beats
+            # Ollama's. Running Wolfram first sent commands to it as questions.
+            wolf: dict = {}
+            wt = threading.Thread(target=lambda: wolf.update(r=ask_wolfram(args[0])),
+                                  daemon=True, name="wolfram")
+            wt.start()
+            reply = ask_ai(args[0], history=history, route=True)
+            cmd = command_from_reply(reply) if reply else None
+            if cmd is None:
+                wt.join(timeout=8)
+                reply = wolf.get("r") or reply
             if _ai_cancelled.is_set() or not reply:
                 return
-            cmd = command_from_reply(reply)
             if cmd is None:
                 speak(reply)
             else:

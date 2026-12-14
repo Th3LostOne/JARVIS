@@ -17,7 +17,7 @@ CATEGORIES = [
         ("[command] and [command]",       "Several at once — \"join gaming on discord and open league\"", None),
         ("show commands",                 "Open this Command Center", "hud"),
         ("close commands",                "Close this Command Center", "hud"),
-        ("good morning",                  "Briefing: date, weather, calendar, email, F1, notes, headlines", "briefing"),
+        ("good morning",                  "Briefing: date, weather, calendar, bus, F1, notes, headlines", "briefing"),
         ("what time is it",               "Current time", "time"),
         ("what's the date",               "Today's date", "date"),
         ("repeat that",                   "Say the last reply again", "repeat_last"),
@@ -93,9 +93,6 @@ CATEGORIES = [
         ("what time is it in [city]",     "World clock", "time_in"),
     ]),
     ("Messages & Travel", "#25d366", "✉", [
-        ("check my email",                "Unread Outlook mail + who it's from", "email"),
-        ("read my latest email",          "Sender, subject and a preview", "email"),
-        ("set up outlook",                "One-time Microsoft sign-in (code copied for you)", "outlook_auth"),
         ("message [contact] on whatsapp saying [text]", "Draft a WhatsApp — then 'send it' or 'cancel'", "whatsapp"),
         ("message [contact] on discord saying [text]", "Discord DM — or \"the general channel\" — then 'send it'", "discord_message"),
         ("open my chat with [contact] on discord", "Jump to a Discord DM", "discord_message"),

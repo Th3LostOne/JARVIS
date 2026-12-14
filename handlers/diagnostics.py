@@ -60,9 +60,9 @@ _OPTIONAL_PKGS = [
     ("shazamio", "shazamio", "song recognition"),
     ("pyaudiowpatch", "PyAudioWPatch", "system-audio capture"),
     ("pypresence", "pypresence", "Discord voice join"),
+    ("faster_whisper", "faster-whisper", "speech recognition on this PC"),
     ("icalendar", "icalendar", "calendar"),
     ("recurring_ical_events", "recurring-ical-events", "calendar (repeating events)"),
-    ("msal", "msal", "Outlook mail"),
     ("demucs", "demucs", "anime OST vocal removal"),
     ("torch", "torch", "anime OST vocal removal"),
 ]
@@ -275,16 +275,23 @@ def _check_voice(rep: Report) -> None:
         rep.add(OK, "Internet", f"connected ({int((time.perf_counter() - t0) * 1000)} ms)")
     except OSError:
         rep.add(FAIL, "Internet", "no connection",
-                "Speech recognition, voice and all live info need the internet")
+                "The voice and all live info need the internet")
         return
     try:
         socket.getaddrinfo("www.google.com", 443)
         rep.add(OK, "DNS", "resolving")
     except OSError:
         rep.add(FAIL, "DNS", "can't resolve names", "Check DNS / VPN (Proton VPN?)")
-    ok, d = _http_ok("https://www.google.com/generate_204")
-    rep.add(OK if ok else FAIL, "Google speech service", d,
-            "" if ok else "Speech recognition uses Google — check firewall/VPN")
+    try:
+        import stt
+        from config import STT_MODEL
+        eng = stt.engine()
+        rep.add(OK if eng == "local" else WARN, "Speech recognition",
+                f"on this PC ({STT_MODEL})" if eng == "local" else
+                f"{eng} — local model not loaded, using Google",
+                "" if eng == "local" else "pip install faster-whisper, then restart JARVIS")
+    except Exception as e:
+        rep.add(WARN, "Speech recognition", f"check failed ({type(e).__name__})")
     try:
         socket.getaddrinfo("speech.platform.bing.com", 443)
         rep.add(OK, "Edge TTS service", "reachable")
@@ -404,16 +411,6 @@ def _check_services(rep: Report) -> None:
                     f"{' + '.join(srcs)}" if srcs else "no key — opens Google Maps (optional — TRANSIT_API_KEY)")
     except Exception as e:
         rep.add(WARN, "Bus times", f"check failed ({type(e).__name__})")
-    try:
-        from handlers import outlook
-        if not outlook.configured():
-            rep.add(INFO, "Outlook", "not connected (optional — OUTLOOK_CLIENT_ID)")
-        elif outlook.signed_in():
-            rep.add(OK, "Outlook", "signed in (Mail.Read)")
-        else:
-            rep.add(WARN, "Outlook", "client ID set but not signed in", "Say “set up outlook”")
-    except Exception as e:
-        rep.add(WARN, "Outlook", f"check failed ({type(e).__name__})")
     try:
         from config import WHATSAPP_CONTACTS, APP_MAP as _AM
         rep.add(OK if "whatsapp" in _AM else INFO, "WhatsApp",

@@ -52,9 +52,9 @@ PACKAGES = [
     ("shazamio",          "shazamio           —  song recognition"),
     ("pyaudiowpatch",     "PyAudioWPatch      —  system-audio capture"),
     ("pypresence",        "pypresence         —  Discord voice join"),
+    ("faster-whisper",    "faster-whisper     —  speech recognition on this PC"),
     ("icalendar",         "icalendar          —  calendar"),
     ("recurring-ical-events", "recurring-ical-events  —  repeating calendar events"),
-    ("msal",              "msal               —  Outlook mail sign-in"),
 ]
 
 

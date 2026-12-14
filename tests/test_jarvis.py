@@ -143,11 +143,6 @@ class Routing(unittest.TestCase):
         ("when is the next 88 bus", ("bus", "88", None)),
         ("what time is the next bus to carleton university", ("bus", None, "carleton university")),
         ("bus times", ("bus", None, None)),
-        ("check my email", ("email", "check")),
-        ("do i have any new emails", ("email", "check")),
-        ("get my outlook emails", ("email", "check")),
-        ("read my latest email", ("email", "latest")),
-        ("set up outlook", ("outlook_auth",)),
         ("message mom on whatsapp saying i'm on my way", ("whatsapp", "mom", "i'm on my way")),
         ("send a whatsapp to dad saying open spotify", ("whatsapp", "dad", "open spotify")),
         ("send john a whatsapp saying hi", ("whatsapp", "john", "hi")),
@@ -483,6 +478,27 @@ class DiscordJoin(unittest.TestCase):
         self.assertEqual(m("lounge chat", self.CHANS)[2], "30")    # "chat" ignored
         self.assertEqual(m("gaming on other", self.CHANS)[2], "40")  # server named
         self.assertIsNone(m("xyz nonsense", self.CHANS))
+
+
+class LocalSpeechText(unittest.TestCase):
+    """Whisper writes "Jarvis, open Spotify." — the parser was built on Google's bare text."""
+
+    def test_clean_matches_google_style(self):
+        from stt import _clean
+        cases = {
+            "Jarvis, open Spotify.": "jarvis open spotify",
+            "Set a timer for 2.5 minutes!": "set a timer for 2.5 minutes",
+            "Remind me at 12:30 to eat.": "remind me at 12:30 to eat",
+            "What's the weather?": "what's the weather",
+            "Note: buy milk": "note buy milk",
+        }
+        for raw, want in cases.items():
+            self.assertEqual(_clean(raw), want)
+
+    def test_cleaned_text_routes(self):
+        from stt import _clean
+        self.assertEqual(parse_intent(_clean("Jarvis, open Spotify."))[0], "open_app")
+        self.assertEqual(parse_intent(_clean("What time is it?"))[0], "time")
 
 
 if __name__ == "__main__":

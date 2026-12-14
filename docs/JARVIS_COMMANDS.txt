@@ -504,11 +504,6 @@
   "cancel the bus alert"
   No key? It opens Google Maps transit directions instead.
 
-  Outlook mail (OUTLOOK_CLIENT_ID in local_secrets.py, then "set up outlook"):
-  "check my email"              Unread count + who the latest are from
-  "read my latest email"        Sender, subject and a preview
-  The morning briefing includes your unread count once it's connected.
-
   WhatsApp (contacts in WHATSAPP_CONTACTS, or "remember mom's number is …"):
   "message mom on whatsapp saying i'm on my way"   Drafts it in WhatsApp
   "send it" / "don't send it"   Nothing is sent until you confirm

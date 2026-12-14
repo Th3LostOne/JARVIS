@@ -46,6 +46,11 @@ TTS_VOICE     = "en-GB-RyanNeural"
 TTS_BACKUP_VOICE = "en-GB-ThomasNeural"   # if the main voice returns no audio
 TTS_EDGE_RATE = "+8%"     # a touch quick; past ~+15% neural voices start to warble
 
+# Speech recognition runs on this PC (stt.py, faster-whisper). "small.en" ≈ 0.9 s a
+# phrase and the most accurate; "base.en" ≈ 0.3 s but slips more on names/songs.
+STT_MODEL   = "small.en"
+STT_THREADS = 8
+
 # ── Conversational mode ───────────────────────────────────────────────────────
 CONVO_TIMEOUT     = 20
 CONVO_HISTORY_MAX = 10
@@ -126,9 +131,6 @@ BUS_ROUTES          = (_secret("BUS_ROUTES", optional=True) or "").split()  # on
 BUS_STOP_RADIUS     = 400                                         # metres around BUS_HOME to look for stops
 BUS_WALK_MINUTES    = 5                                           # door → stop, for "tell me when to leave"
 
-# Outlook mail via Microsoft Graph — needs your own (free) app registration's client ID.
-OUTLOOK_CLIENT_ID   = _secret("OUTLOOK_CLIENT_ID", optional=True)
-OUTLOOK_TOKEN_CACHE = os.path.join(BASE_DIR, ".outlook_token_cache")
 
 # WhatsApp contacts for "message mom on whatsapp saying ...": {"mom": "+16135551234"}
 WHATSAPP_CONTACTS = {k.lower(): v for k, v in

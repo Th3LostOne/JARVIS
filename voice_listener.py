@@ -11,6 +11,7 @@ from tts import speak, _stop_tts, _tts_queue, _init_pygame_mixer, _precache_quip
 from handlers import process_command
 import state
 import hud_bridge
+import stt
 
 log = logging.getLogger("JARVIS")
 
@@ -46,9 +47,11 @@ def _wake_command(text: str):
 
 def listen_loop() -> None:
     log.info("Voice listener thread started.")
+    stt.load_async()                  # loads while the mic is set up and calibrated
     recognizer = sr.Recognizer()
     recognizer.dynamic_energy_threshold = True
-    recognizer.pause_threshold          = 1.2
+    recognizer.pause_threshold          = 0.8   # silence that ends a phrase; was 1.2 (slow)
+    recognizer.non_speaking_duration    = 0.4
     recognizer.energy_threshold         = 300
 
     mic_list = sr.Microphone.list_microphone_names()
@@ -79,7 +82,8 @@ def listen_loop() -> None:
 
         log.info("\U0001f3d9  Calibrating mic...")
         recognizer.adjust_for_ambient_noise(source, duration=1)   # 1 s is plenty; dynamic threshold keeps adapting
-        log.info(f"✅  Listening for '{WAKE_WORD.upper()}'")
+        stt.wait_ready(60)            # "Online." only once it can actually understand you
+        log.info(f"✅  Listening for '{WAKE_WORD.upper()}' (speech: {stt.engine()})")
         speak("Online.")
         _tts_queue.join()
         state.start_startup_window()
@@ -105,7 +109,7 @@ def listen_loop() -> None:
                 _set_listening(bool(in_convo and not still_speaking))
                 listen_timeout = remaining if in_convo else None
                 audio = recognizer.listen(source, timeout=listen_timeout, phrase_time_limit=12)
-                text  = recognizer.recognize_google(audio).lower()
+                text  = stt.transcribe(recognizer, audio).lower()
                 log.info(f"\U0001f3a4 {text}")
 
                 # ── Pending shutdown/restart/sleep: abort needs no wake word ──
@@ -130,7 +134,7 @@ def listen_loop() -> None:
                             _set_listening(True)
                             audio_fix  = recognizer.listen(source, timeout=8, phrase_time_limit=12)
                             _set_listening(False)
-                            correction = recognizer.recognize_google(audio_fix).lower()
+                            correction = stt.transcribe(recognizer, audio_fix).lower()
                             log.info(f"⚡ Correction: {correction}")
                             threading.Thread(
                                 target=process_command, args=(correction,), daemon=True
@@ -159,7 +163,7 @@ def listen_loop() -> None:
                                 _set_listening(True)
                                 audio2  = recognizer.listen(source, timeout=8, phrase_time_limit=12)
                                 _set_listening(False)
-                                command = recognizer.recognize_google(audio2).lower()
+                                command = stt.transcribe(recognizer, audio2).lower()
                             except (sr.WaitTimeoutError, sr.UnknownValueError):
                                 speak("No worries.")
                                 continue
@@ -200,7 +204,7 @@ def listen_loop() -> None:
                             _set_listening(True)
                             audio2  = recognizer.listen(source, timeout=8, phrase_time_limit=12)
                             _set_listening(False)
-                            command = recognizer.recognize_google(audio2).lower()
+                            command = stt.transcribe(recognizer, audio2).lower()
                         except (sr.WaitTimeoutError, sr.UnknownValueError):
                             speak("Didn't catch that.")
                             continue

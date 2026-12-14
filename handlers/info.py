@@ -705,25 +705,21 @@ def handle_briefing() -> None:
             return None
 
     from handlers.agenda import agenda_sentence
-    from handlers.outlook import unread_sentence
     from handlers.transit import bus_sentence
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         weather = pool.submit(_safe, get_weather_sentence, None, "now")
         f1      = pool.submit(_safe, get_f1_next_sentence, 7)
         news    = pool.submit(_safe, _fetch_headlines, 1)
         agenda  = pool.submit(_safe, agenda_sentence, 0)
-        mail    = pool.submit(_safe, unread_sentence)
         bus     = pool.submit(_safe, bus_sentence)
         weather, f1, news, agenda = weather.result(), f1.result(), news.result(), agenda.result()
-        mail, bus = mail.result(), bus.result()
+        bus = bus.result()
 
     if weather:
         speak(weather)
     if agenda:
         speak(agenda)
-    if mail:
-        speak(mail)
     if bus:
         speak(bus)
     if f1:

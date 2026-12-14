@@ -50,5 +50,6 @@ desktop.ini
 .jarvis_memory.json
 .jarvis_memory.json.tmp
 
-# Outlook OAuth token
-.outlook_token_cache
+
+# spotipy's default token file (JARVIS uses .spotify_token_cache)
+.cache
