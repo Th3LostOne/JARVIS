@@ -15,6 +15,7 @@ import re
 import time
 
 import state
+import winfocus
 from tts import speak
 
 log = logging.getLogger("JARVIS")
@@ -46,22 +47,6 @@ def _discord_window() -> int | None:
             pass
     win32gui.EnumWindows(_cb, None)
     return found[0] if found else None
-
-
-def _focus(hwnd: int) -> bool:
-    import win32con
-    import win32gui
-    user32 = ctypes.windll.user32
-    if win32gui.IsIconic(hwnd):
-        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-    user32.keybd_event(_VK_MENU, 0, 0, 0)          # lifts the foreground lock
-    user32.keybd_event(_VK_MENU, 0, _KEYUP, 0)
-    try:
-        win32gui.SetForegroundWindow(hwnd)
-    except Exception:
-        pass
-    time.sleep(0.3)
-    return win32gui.GetForegroundWindow() == hwnd
 
 
 def _tap(*vks: int) -> None:
@@ -124,28 +109,35 @@ def handle_discord_message(target: str, text: str | None) -> None:
     if not hwnd:
         speak("Discord isn't open.")
         return
-    if not _focus(hwnd):
-        speak("I couldn't bring Discord to the front.")
-        return
+    problem = None
     try:
-        before = _title(hwnd)
-        _open_chat(hwnd, query)
-        after = _title(hwnd)
-        # Discord titles the window after the open chat ("@alex - Discord",
-        # "#general | Server - Discord"); if that didn't change to something with
-        # the name in it, the switcher didn't find them — never type into a random chat.
-        key = re.sub(r"[^a-z0-9]", "", label)
-        if key not in re.sub(r"[^a-z0-9]", "", after.lower()):
-            log.info(f"Discord: switcher for {query!r} landed on {after!r} (was {before!r}).")
-            speak(f"I couldn't find {label} on Discord.")
-            return
-        if not text:
-            speak(f"Here's your chat with {label}.")
-            return
-        _paste(text)
+        # Discord only takes typing in the foreground: borrow focus for the draft,
+        # then hand you back to your game/window (unless you only asked to open the chat).
+        with winfocus.borrowed(hwnd, give_back=bool(text)) as ok:
+            if not ok:
+                problem = "I couldn't bring Discord up."
+            else:
+                before = _title(hwnd)
+                _open_chat(hwnd, query)
+                after = _title(hwnd)
+                # Discord titles the window after the open chat ("@alex - Discord",
+                # "#general | Server - Discord"); if that didn't change to something with
+                # the name in it, the switcher didn't find them — never type into a random chat.
+                key = re.sub(r"[^a-z0-9]", "", label)
+                if key not in re.sub(r"[^a-z0-9]", "", after.lower()):
+                    log.info(f"Discord: switcher for {query!r} landed on {after!r} (was {before!r}).")
+                    _tap(0x1B)                           # Esc: close the switcher if still open
+                    problem = f"I couldn't find {label} on Discord."
+                elif text:
+                    _paste(text)
     except Exception as e:
         log.warning(f"Discord draft failed: {type(e).__name__}: {e}")
-        speak("Something went wrong opening that chat.")
+        problem = "Something went wrong opening that chat."
+    if problem:
+        speak(problem)
+        return
+    if not text:
+        speak(f"Here's your chat with {label}.")
         return
     state.pending_message = {"app": "discord", "to": label, "text": text,
                              "title": after, "at": time.time()}
@@ -161,21 +153,30 @@ def handle_discord_send_pending(confirm: bool = True) -> None:
         return
     try:
         hwnd = _discord_window()
-        if not hwnd or not _focus(hwnd):
-            speak("I couldn't bring Discord to the front, so I didn't send it. "
-                  "Your message is in the box — just press enter.")
+        if not hwnd:
+            speak("Discord isn't open anymore, so I didn't send it.")
             return
+        # The title check needs no focus — refuse before borrowing it.
         if _title(hwnd) != pending["title"]:
             speak(f"Discord isn't on your chat with {pending['to']} anymore, so I didn't send it.")
             return
-        if not confirm:
-            _tap(_VK_CONTROL, _VK_A)
-            _tap(_VK_DELETE)
-            speak("Okay, deleted it.")
+        acted = False
+        with winfocus.borrowed(hwnd) as ok:
+            if ok and _title(hwnd) == pending["title"]:
+                if confirm:
+                    _tap(_VK_RETURN)
+                else:
+                    _tap(_VK_CONTROL, _VK_A)
+                    _tap(_VK_DELETE)
+                acted = True
+                time.sleep(0.2)
+        if not acted:
+            speak("I couldn't get to your Discord chat, so I didn't send it. "
+                  "Your message is in the box — just press enter.")
             return
-        _tap(_VK_RETURN)
-        speak(f"Sent to {pending['to']}.")
-        log.info(f"Discord: sent to {pending['to']}.")
+        speak(f"Sent to {pending['to']}." if confirm else "Okay, deleted it.")
+        if confirm:
+            log.info(f"Discord: sent to {pending['to']}.")
     except Exception as e:
         log.warning(f"Discord send failed: {type(e).__name__}: {e}")
         speak("Something went wrong sending that. The draft is still in Discord.")

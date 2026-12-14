@@ -480,6 +480,20 @@ class DiscordJoin(unittest.TestCase):
         self.assertIsNone(m("xyz nonsense", self.CHANS))
 
 
+class WhatsAppChatMatch(unittest.TestCase):
+    """The opened chat must be the person asked for before anything is typed."""
+
+    def test_name_matches(self):
+        from handlers.whatsapp import name_matches as m
+        self.assertTrue(m("alex", "Alex Smith 🙂"))
+        self.assertTrue(m("my mom", "Mom ❤️"))
+        self.assertTrue(m("sara", "Sarah"))               # STT spelling slip
+        self.assertFalse(m("john", "Johnny's Pizza"))
+        self.assertFalse(m("bob", "Rob"))
+        self.assertFalse(m("alex", "Gaming Squad"))
+        self.assertFalse(m("alex", ""))
+
+
 class LocalSpeechText(unittest.TestCase):
     """Whisper writes "Jarvis, open Spotify." — the parser was built on Google's bare text."""
 

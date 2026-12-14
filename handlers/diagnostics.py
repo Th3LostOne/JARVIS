@@ -62,6 +62,7 @@ _OPTIONAL_PKGS = [
     ("pyaudiowpatch", "PyAudioWPatch", "system-audio capture"),
     ("pypresence", "pypresence", "Discord voice join"),
     ("faster_whisper", "faster-whisper", "speech recognition on this PC"),
+    ("uiautomation", "uiautomation", "WhatsApp messages by contact name"),
     ("icalendar", "icalendar", "calendar"),
     ("recurring_ical_events", "recurring-ical-events", "calendar (repeating events)"),
     ("demucs", "demucs", "anime OST vocal removal"),

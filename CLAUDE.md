@@ -62,7 +62,8 @@ Jarvis/
 │   ├── routines.py        # multi-step routines ("goodnight"); lazy-imports other handlers
 │   ├── agenda.py          # calendar from private iCal links (CALENDAR_ICS_URL), used by briefing
 │   ├── transit.py         # bus times: Transit app API → Google Routes API → Google Maps in browser
-│   ├── whatsapp.py        # WhatsApp Desktop: whatsapp://send draft, sent only on "send it"
+│   ├── whatsapp.py        # WhatsApp Desktop: saved number → whatsapp://send; else search WhatsApp's own
+│   │                      #   chats via UI Automation, verify the chat header; sent only on "send it"
 │   ├── discord_msg.py     # Discord DMs/channels via the app's Ctrl+K switcher; draft, sent only on "send it"
 │   ├── memory.py          # personal facts ("remember my X is Y"); recall hooked into the AI fallback
 │   ├── notes.py           # note/read/clear notes (plain text file)
@@ -85,6 +86,7 @@ Jarvis/
 ├── assets/
 │   └── jarvis.ico          # Tray icon fallback
 │
+├── winfocus.py            # borrow foreground for WhatsApp/Discord typing, then hand focus back
 ├── paths.py               # DATA_DIR = %LOCALAPPDATA%\JARVIS + data(name); moves old repo copies once
 │
 # ── User data (in the repo, so OneDrive backs it up) ────────────────────────
@@ -166,6 +168,7 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`).
 - **Wake word** matching is whole-word over `config.WAKE_ALIASES` (common STT mishearings) via `voice_listener._wake_command()`.
 - **Discord messages** drive the desktop app (no user-account API; never use a user token — against Discord ToS). Send only if the window title still matches the chat the draft was typed into. `send_pending` dispatches on `pending_message["app"]`.
+- **Messaging apps need the foreground**: WhatsApp Desktop (WinUI + WebView2) and Discord ignore UIA `SetValue` and posted key messages while in the background (tested). Wrap typing in `winfocus.borrowed(hwnd)` so focus returns to the user's window/game. A true background path needs `--remote-debugging-port` on those apps, which exposes the logged-in session to any local process — not done without the user's say-so.
 - **Outgoing messages need confirmation**: WhatsApp drafts go to `state.pending_message`; only "send it" sends, and only after the WhatsApp Desktop window (matched by *process*, `WhatsApp.Root.exe` — a WhatsApp Web tab has the same title) is verified to be in the foreground.
 - **Autostart** is a logon scheduled task named `JARVIS` (`handlers/system.py`, no admin). Turning it on removes the older Run-key value and Startup-folder `jarvis_startup.vbs`, which Explorer delays. Never keep two entries: that starts two instances.
 - **Store apps** (new Outlook, WhatsApp) launch via `shell:AppsFolder\<AUMID>` entries in `APP_SHELL_ALIAS`.
