@@ -34,7 +34,7 @@ OLLAMA_HOST     = "http://127.0.0.1:11434"
 OLLAMA_URL      = f"{OLLAMA_HOST}/api/generate"
 OLLAMA_CHAT_URL = f"{OLLAMA_HOST}/api/chat"
 OLLAMA_MODEL    = "llama3"
-OLLAMA_KEEP_ALIVE = "2h"     # cold load is ~6 s; startup warm-up loads it early
+OLLAMA_KEEP_ALIVE = "10m"    # unload after 10 min idle (frees ~4.5 GB RAM); cold load is ~6 s
 
 # ── Wake word / TTS ───────────────────────────────────────────────────────────
 WAKE_WORD     = "jarvis"
