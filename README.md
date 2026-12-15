@@ -51,7 +51,7 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
   iRacing, Assetto Corsa, Wireshark, VMware and more.
 - Open websites by name ("open youtube") or by domain ("go to twitch.tv").
 - Site search: "search youtube for lo-fi", "search github for pystray".
-- Modes launch several things at once: work, gaming, research, movie and anime mode.
+- Modes launch several things at once: work, gaming, movie, anime and normal mode.
 
 ### Media
 

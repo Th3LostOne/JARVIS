@@ -616,7 +616,9 @@ def parse_intent(text: str) -> tuple:
         parts = seq.rsplit(" ", 1)
         if len(parts) == 2:
             core, _ = parts
-            if core in text and any(syn in text for syn in _MODE_SYNONYMS):
+            # "gaming session", "exam time" — the synonym must follow the core word, so
+            # "is it normal at this time of year" / "network" don't launch a mode
+            if _has_any(text, [f"{core} {syn}" for syn in _MODE_SYNONYMS]):
                 return True
         return False
 

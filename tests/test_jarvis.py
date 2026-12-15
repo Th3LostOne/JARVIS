@@ -184,13 +184,16 @@ class Routing(unittest.TestCase):
         ("open my last screenshot", ("open_screenshot", "file")),
         ("take a screenshot", ("screenshot", None, None)),
         ("who sings this", ("identify_music", None)),
+        ("normal mode", ("sequence", "normal mode")),
+        ("normal setup", ("sequence", "normal mode")),
     ]
     # Things that must fall through to the AI rather than hijack a command.
     TO_AI = ["lock", "what day is my birthday", "when is my birthday", "forget everything", "forget it", "did you win", "how did i do", "when do i play next", "what type of music is this", "what's wrong with my code", "explain quantum physics", "lapse of judgement",
              "how long until it's done", "is something wrong with the car",
              "how many days till the weekend", "what is email", "how do i take the bus",
              "the bus driver was rude", "text mom saying hi", "keep the music on",
-             "read the room", "what's on top of mount everest"]
+             "read the room", "what's on top of mount everest",
+             "is it normal to be this cold at this time of year"]
 
     def test_routes(self):
         for phrase, expected in self.CASES:

@@ -113,7 +113,6 @@
   "open nokia"                   Nokia MPLS Student Guide (PDF)
   "open nokia services"          Nokia Services Architecture Guide (PDF)
   "open anime"                   aniwatchtv.to
-  "open micheal"                 web.ncf.ca/andersonm/
 
   Tip: say any domain directly — "go to twitch.tv", "open github.com"
 
@@ -138,13 +137,11 @@
 
   "work mode"        Discord  +  Brave  +  Spotify
   "gaming mode"      Discord  +  Spotify  +  Steam  +  League
-  "research mode"    Wikipedia  +  Google Scholar  +  Google
-  "exam mode"        YouTube  +  Brightspace (both)  +  Nokia guides
-                     +  Micheal's site
   "movie mode"       xprime.stream  +  aether.mom
   "anime mode"       AniWatch  +  Discord
+  "normal mode"      Brave  +  Discord
 
-  Tip: "mode" is flexible — "exam time", "gaming session",
+  Tip: "mode" is flexible — "gaming session", "normal setup",
        "work setup" all work the same way.
   Tip: saying two mode names at once launches both simultaneously.
 

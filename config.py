@@ -410,10 +410,9 @@ SEQUENCES = {
                       APP_EXTRA_CANDIDATES["spotify"]],
     "gaming mode":   [APP_EXTRA_CANDIDATES["discord"], APP_EXTRA_CANDIDATES["spotify"],
                       APP_EXTRA_CANDIDATES["steam"]],
-    "research mode": ["https://www.wikipedia.org", "https://scholar.google.com",
-                      "https://www.google.com"],
     "movie mode":    ["https://shuttletv.su/", "https://aether.bar/"],
     "anime mode":    ["https://anikototv.to/home", APP_EXTRA_CANDIDATES["discord"]],
+    "normal mode":   [APP_EXTRA_CANDIDATES["brave"], APP_EXTRA_CANDIDATES["discord"]],
 }
 SEQUENCES = {k.lower(): v for k, v in SEQUENCES.items()}
 
