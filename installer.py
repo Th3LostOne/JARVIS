@@ -56,6 +56,7 @@ PACKAGES = [
     ("uiautomation",      "uiautomation       —  WhatsApp messages to saved contacts"),
     ("icalendar",         "icalendar          —  calendar"),
     ("recurring-ical-events", "recurring-ical-events  —  repeating calendar events"),
+    ("pyirsdk",           "pyirsdk            —  live iRacing info (position, fuel, gaps)"),
 ]
 
 

@@ -518,5 +518,256 @@ class LocalSpeechText(unittest.TestCase):
         self.assertEqual(parse_intent(_clean("What time is it?"))[0], "time")
 
 
+class NewFeatureRouting(unittest.TestCase):
+    CASES = [
+        ("close gaming mode", ("close_sequence", "gaming mode")),
+        ("i'm done gaming", ("close_sequence", "gaming mode")),
+        ("end work mode", ("close_sequence", "work mode")),
+        ("racing mode", ("sequence", "racing mode")),
+        ("make a mode called study with vs code, packet tracer and youtube",
+         ("mode_edit", "create", "study", "vs code, packet tracer and youtube")),
+        ("create a chill mode with spotify and discord", ("mode_edit", "create", "chill", "spotify and discord")),
+        ("change work mode to brave and spotify", ("mode_edit", "create", "work", "brave and spotify")),
+        ("add spotify to normal mode", ("mode_edit", "add", "normal", "spotify")),
+        ("remove discord from normal mode", ("mode_edit", "remove", "normal", "discord")),
+        ("delete chill mode", ("mode_edit", "delete", "chill", None)),
+        ("what modes do i have", ("mode_edit", "list", None, None)),
+        ("what's my position", ("race_info", "position")),
+        ("how much fuel do i have", ("race_info", "fuel")),
+        ("gap to the car ahead", ("race_info", "ahead")),
+        ("gap to the car behind", ("race_info", "behind")),
+        ("what was my last lap", ("race_info", "last_lap")),
+        ("how many laps are left", ("race_info", "laps_left")),
+        ("how many incidents do i have", ("race_info", "incidents")),
+        ("what's the subnet mask for a /27", ("subnet", "mask", 27)),
+        ("how many hosts in a slash 26", ("subnet", "mask", 26)),
+        ("what's the cidr for 255.255.255.192", ("subnet", "cidr", "255.255.255.192")),
+        ("what's the network address of 192.168.10.77/26", ("subnet", "net", "192.168.10.77/26")),
+        ("what's 192 in binary", ("base_convert", "192", "bin")),
+        ("convert 11000000 to decimal", ("base_convert", "11000000", "dec_from_bin")),
+        ("quiz me on subnetting", ("quiz", "start", "subnetting")),
+        ("stop the quiz", ("quiz", "stop", None)),
+        ("check for updates", ("app_updates", "check")),
+        ("update my apps", ("app_updates", "update")),
+        ("yes", ("confirm", True)),
+        ("do it", ("confirm", True)),
+        ("no thanks", ("confirm", False)),
+        ("what's due this week", ("deadlines", "week")),
+        ("what's due tomorrow", ("deadlines", "tomorrow")),
+        ("when is my next assignment due", ("deadlines", "next")),
+    ]
+    # Must keep routing where they did before.
+    UNCHANGED = [
+        ("shuffle my racing playlist", "spotify_play"), ("turn off night mode", "night_light"),
+        ("party mode on", "party_mode"), ("how much time is left on the timer", "list_timers"),
+        ("what time is it", "time"), ("gaming session", "sequence"), ("send it", "send_pending"),
+        ("what is 5 times 3", "calculate"),
+    ]
+
+    def test_routes(self):
+        for phrase, want in self.CASES:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), want)
+
+    def test_unchanged(self):
+        for phrase, want in self.UNCHANGED:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase)[0], want)
+
+    def test_reserved_and_unknown_modes_not_closed(self):
+        for phrase in ("close dark mode", "i'm done eating", "stop focus mode", "end the call"):
+            with self.subTest(phrase=phrase):
+                self.assertNotEqual(parse_intent(phrase)[0], "close_sequence")
+
+    def test_never_in_compounds(self):
+        from intent_parser import split_compound
+        self.assertIsNone(split_compound("make a chill mode with spotify and discord"))
+        self.assertIsNone(split_compound("yes and open spotify"))
+
+
+class CustomModes(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        import modes
+        self.modes = modes
+        self._old = modes.MODES_FILE
+        modes.MODES_FILE = os.path.join(tempfile.mkdtemp(), "custom_modes.json")
+        modes._cache, modes._mtime = {}, None
+
+    def tearDown(self):
+        self.modes.MODES_FILE = self._old
+        self.modes._cache, self.modes._mtime = {}, None
+
+    def test_create_route_close_delete(self):
+        import handlers.apps as A
+        said = []
+        old = A.speak
+        A.speak = said.append
+        try:
+            A.handle_mode_edit("create", "chill", "spotify, youtube and the discord app")
+            self.assertEqual(self.modes.custom_modes()["chill mode"],
+                             ["spotify", "https://www.youtube.com", "discord"])
+            self.assertEqual(parse_intent("chill mode"), ("sequence", "chill mode"))
+            self.assertEqual(parse_intent("close chill mode"), ("close_sequence", "chill mode"))
+            A.handle_mode_edit("remove", "chill", "youtube")
+            self.assertEqual(self.modes.custom_modes()["chill mode"], ["spotify", "discord"])
+            A.handle_mode_edit("create", "chill", "flurbo")          # nothing recognised: unchanged
+            self.assertIn("flurbo", said[-1])
+            A.handle_mode_edit("delete", "chill")
+            self.assertNotIn("chill mode", self.modes.all_modes())
+            A.handle_mode_edit("create", "dark", "spotify")          # reserved name
+            self.assertNotIn("dark mode", self.modes.all_modes())
+        finally:
+            A.speak = old
+
+    def test_custom_overrides_builtin(self):
+        self.modes.save_mode("work mode", ["brave"])
+        self.assertEqual(self.modes.all_modes()["work mode"], ["brave"])
+        self.modes.delete_mode("work mode")
+        self.assertNotEqual(self.modes.all_modes()["work mode"], ["brave"])
+
+
+class Study(unittest.TestCase):
+    def test_subnet_maths(self):
+        from handlers.study import mask_of, usable_hosts, prefix_of
+        self.assertEqual(mask_of(27), "255.255.255.224")
+        self.assertEqual(usable_hosts(26), 62)
+        self.assertEqual(usable_hosts(31), 2)
+        self.assertEqual(prefix_of("255.255.240.0"), 20)
+        self.assertIsNone(prefix_of("255.0.255.0"))
+
+    def test_spoken_answers(self):
+        from handlers.study import _normalise, _words_to_digits
+        self.assertEqual(_words_to_digits("two fifty five"), "255")
+        self.assertEqual(_words_to_digits("two hundred and twenty four"), "224")
+        self.assertEqual(_normalise("255.255.255.224", "255.255.255.224"), "255.255.255.224")
+        self.assertEqual(_normalise("two fifty five dot two fifty five dot two fifty five dot two twenty four",
+                                    "255.255.255.224"), "255.255.255.224")
+        self.assertEqual(_normalise("one one zero zero zero zero zero zero", "11000000"), "11000000")
+        self.assertEqual(_normalise("slash 27", "27"), "27")
+        self.assertEqual(_normalise("it's 62 hosts", "62"), "62")
+
+    def test_quiz_flow(self):
+        import state
+        import handlers.study as S
+        said = []
+        old = S.speak
+        S.speak = said.append
+        try:
+            S.handle_quiz("start", "subnetting")
+            self.assertTrue(S.is_quiz_reply(state.quiz["current"]["a"]))
+            self.assertFalse(S.is_quiz_reply("open spotify"))
+            S.handle_quiz_reply(state.quiz["current"]["a"])
+            self.assertEqual((state.quiz["right"], state.quiz["asked"]), (1, 1))
+            S.handle_quiz_reply("skip")
+            self.assertEqual(state.quiz["asked"], 2)
+            S.handle_quiz_reply("stop the quiz")
+            self.assertIsNone(state.quiz)
+            self.assertIn("1 out of 2", said[-1])
+        finally:
+            S.speak, state.quiz = old, None
+
+
+class AppUpdates(unittest.TestCase):
+    SAMPLE = ("   - \r  \\ \r"
+              "Name                          Id                        Version   Available Source\r\n"
+              "------------------------------------------------------------------------------------\r\n"
+              "7-Zip 25.01 (x64)             7zip.7zip                 25.01     26.06     winget\r\n"
+              "Python 3.10.8 (64-bit)        Python.Python.3.10        3.10.8    3.10.11   winget\r\n"
+              "Wireshark 4.6.3 x64           WiresharkFoundation.Wire… 4.6.3     4.6.10    winget\r\n"
+              "3 upgrades available.\r\n")
+
+    def test_parse_and_skip(self):
+        from handlers.updates import parse_upgrades, _skipped, _short
+        pkgs = parse_upgrades(self.SAMPLE)
+        self.assertEqual([p["id"] for p in pkgs], ["7zip.7zip", "Python.Python.3.10", "WiresharkFoundation.Wire…"])
+        self.assertEqual(pkgs[0]["available"], "26.06")
+        self.assertEqual([_skipped(p) for p in pkgs], [False, True, False])
+        self.assertEqual(_short(pkgs[0]["name"]), "7-Zip")
+
+    def test_confirm_needs_pending(self):
+        import time
+        import state
+        from handlers.updates import handle_confirm
+        state.pending_action = None
+        self.assertFalse(handle_confirm(True))
+        state.pending_action = {"kind": "app_updates", "data": [], "at": time.time() - 999}
+        self.assertFalse(handle_confirm(True))                # expired
+        self.assertIsNone(state.pending_action)
+
+
+class Deadlines(unittest.TestCase):
+    def test_titles_and_alerts(self):
+        import tempfile
+        import handlers.agenda as G
+        now = datetime.datetime(2026, 12, 14, 10, 0).astimezone()
+        evs = [{"start": now + datetime.timedelta(hours=5), "end": now, "all_day": False, "where": "",
+                "title": "Lab 3 - Due"},
+               {"start": now + datetime.timedelta(days=3), "end": now, "all_day": False, "where": "",
+                "title": "Assignment 2 - Availability Ends"}]
+        old = (G.deadlines_between, G._ALERTED_FILE)
+        G._ALERTED_FILE = os.path.join(tempfile.mkdtemp(), "alerts.json")
+        G.deadlines_between = lambda s, e: [dict(x, title=G._TITLE_TAIL.sub("", x["title"]))
+                                            for x in evs if s <= x["start"] <= e]
+        try:
+            first = G.check_deadline_alerts(now)
+            self.assertEqual(first, ["Heads up: Lab 3 is due today at 3 PM."])
+            self.assertEqual(G.check_deadline_alerts(now), [])          # only once
+        finally:
+            G.deadlines_between, G._ALERTED_FILE = old
+
+    def test_hold_during_game(self):
+        import state
+        state.game_active, state.held_messages = "iRacing", []
+        try:
+            self.assertTrue(state.say_or_hold("Heads up"))
+            self.assertEqual(state.held_messages, ["Heads up"])
+        finally:
+            state.game_active, state.held_messages = None, []
+        self.assertFalse(state.say_or_hold("x"))
+
+
+class RaceSetup(unittest.TestCase):
+    def test_apply_and_restore(self):
+        import state
+        import presence
+        import handlers.racing as R
+
+        class Vol:
+            level = 1.0
+            def GetMasterVolume(self): return self.level
+            def SetMasterVolume(self, v, _): self.level = v
+
+        class Sess:
+            SimpleAudioVolume = Vol()
+
+        sess = Sess()
+        old = (R._discord_sessions, R._spotify, presence.in_discord_call, state.party_mode)
+        R._discord_sessions, R._spotify = (lambda: [sess]), (lambda: None)
+        presence.in_discord_call = lambda: False
+        state.party_mode = False
+        try:
+            R.apply_setup()
+            self.assertTrue(state.party_mode)
+            self.assertAlmostEqual(sess.SimpleAudioVolume.level, R.RACE_DISCORD_VOLUME / 100)
+            R.apply_setup()                                    # idempotent
+            self.assertTrue(R.restore_setup())
+            self.assertFalse(state.party_mode)
+            self.assertEqual(sess.SimpleAudioVolume.level, 1.0)
+            self.assertFalse(R.restore_setup())                # nothing left to undo
+        finally:
+            R._discord_sessions, R._spotify, presence.in_discord_call, state.party_mode = old
+            R._setup = None
+
+    def test_fuel_per_lap_drops_pit_laps(self):
+        import handlers.racing as R
+        old = R._sampler.fuel_per_lap
+        R._sampler.fuel_per_lap = [2.0, 2.1, 1.9, 0.4, 2.0]   # 0.4 = a lap under caution
+        try:
+            self.assertAlmostEqual(R.fuel_per_lap(), 2.0)
+        finally:
+            R._sampler.fuel_per_lap = old
+
+
 if __name__ == "__main__":
     unittest.main()

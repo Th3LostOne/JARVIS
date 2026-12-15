@@ -120,6 +120,9 @@ WOLFRAM_APP_ID = _secret("WOLFRAM_APP_ID", optional=True)
 # Private iCal link(s) — Google: Settings → your calendar → "Secret address in iCal format".
 # Several calendars: separate with spaces.
 CALENDAR_ICS_URLS = (_secret("CALENDAR_ICS_URL", optional=True) or "").split()
+# Brightspace (Carleton, Algonquin…): Calendar → Subscribe → copy the iCal link.
+# Everything in that feed is treated as a deadline ("what's due this week").
+BRIGHTSPACE_ICS_URLS = (_secret("BRIGHTSPACE_ICS_URL", optional=True) or "").split()
 
 # Bus times ("when's the bus coming"). Transit app API key (free, personal use) gives
 # live departures at your stop; a Google Maps key gives "next bus to <place>". With
@@ -413,8 +416,42 @@ SEQUENCES = {
     "movie mode":    ["https://shuttletv.su/", "https://aether.bar/"],
     "anime mode":    ["https://anikototv.to/home", APP_EXTRA_CANDIDATES["discord"]],
     "normal mode":   [APP_EXTRA_CANDIDATES["brave"], APP_EXTRA_CANDIDATES["discord"]],
+    "racing mode":   ["iracing", "garage 61", "crew chief", "moza"],
 }
 SEQUENCES = {k.lower(): v for k, v in SEQUENCES.items()}
+
+# ── Game watch (game_watch.py) ───────────────────────────────────────────────
+# Process name (lower case, no .exe) → game. Steam games are also caught by
+# Steam's RunningAppID, so this list is for non-Steam launches and anti-cheat games.
+GAME_PROCS = {
+    "iracingsim64dx11": "iRacing", "iracingsim64": "iRacing",
+    "acs": "Assetto Corsa", "acc": "Assetto Corsa Competizione",
+    "ac2-win64-shipping": "Assetto Corsa Competizione",
+    "rocketleague": "Rocket League", "league of legends": "League of Legends",
+    "valorant-win64-shipping": "Valorant", "cs2": "Counter-Strike 2",
+    "fortniteclient-win64-shipping": "Fortnite", "eldenring": "Elden Ring",
+    "r5apex": "Apex Legends", "monsterhunterwilds": "Monster Hunter Wilds",
+    "enshrouded": "Enshrouded",
+}
+# Steam apps that report as "running" but aren't games (Wallpaper Engine runs all day).
+GAME_WATCH_IGNORE_APPIDS = {"431960"}
+
+# ── Racing setup — "racing mode", or automatically when the iRacing sim starts ─
+RACE_AUTO_SETUP     = True          # apply the setup when the sim starts
+RACE_COMPANIONS     = ["garage 61", "crew chief", "moza"]   # opened if not running
+RACE_PARTY_MODE     = True          # wake word for every command (spotter chatter)
+RACE_DISCORD_VOLUME = 50            # percent while racing; None = leave it
+RACE_PLAYLIST       = "racing"      # your playlist to shuffle if nothing's playing; "" = off
+
+# ── App updates (winget) — never upgraded by "update my apps": JARVIS runs on
+# Python 3.10 and the py launcher, and replacing them mid-run can break it.
+WINGET_SKIP = ["Python.Python.", "Python.Launcher"]
+
+# ── Assignment deadlines — keywords that mark a calendar event as "due" when
+# no Brightspace link is set (BRIGHTSPACE_ICS_URL in local_secrets.py).
+DEADLINE_WORDS = ("due", "assignment", "quiz", "exam", "midterm", "final", "lab",
+                  "deadline", "submission", "project", "test")
+DEADLINE_ALERT_HOURS = 24           # spoken heads-up this long before something's due
 
 
 # ── App discovery ─────────────────────────────────────────────────────────────

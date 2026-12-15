@@ -38,6 +38,7 @@ from handlers.ai_handler import _check_ollama_startup
 from tray import build_tray
 from voice_listener import listen_loop
 import presence
+import game_watch
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":
@@ -61,6 +62,12 @@ if __name__ == "__main__":
         threading.Thread(target=_announce_recovery, daemon=True, name="recovery-notice").start()
     threading.Thread(target=_check_ollama_startup, daemon=True, name="ollama-check").start()
     presence.start()
+    game_watch.start()
+    try:
+        from handlers.agenda import start_deadline_watch
+        start_deadline_watch()
+    except Exception as e:
+        log.warning(f"Deadline watch not started: {e}")
 
     def _start_listener():
         def _watchdog():

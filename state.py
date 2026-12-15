@@ -42,6 +42,27 @@ startup_mode = True
 # follow-up command. Every command then requires the wake word again.
 party_mode = False
 
+# ── Game watch (game_watch.py) — name of the running game, or None. While set,
+# non-urgent announcements go to held_messages and are read out when it closes.
+game_active: str | None = None
+held_messages: list = []
+
+# ── An action waiting for "yes" / "do it" (e.g. app updates) ─────────────────
+# {"kind": "app_updates", "data": ..., "at": time.time()}
+pending_action: dict | None = None
+
+# ── Subnetting quiz in progress (handlers/study.py) ──────────────────────────
+quiz: dict | None = None
+
+
+def say_or_hold(text: str) -> bool:
+    """Queue `text` for after the game if one is running. True if held."""
+    if game_active:
+        held_messages.append(text)
+        log.info(f"Held until {game_active} closes: {text}")
+        return True
+    return False
+
 
 def _expire_startup_mode():
     global startup_mode

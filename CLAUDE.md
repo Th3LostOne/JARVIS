@@ -45,6 +45,9 @@ Jarvis/
 ├── command_catalog.py     # Voice-command list shown in the HUD (data + selftest vs parser)
 ├── presence.py             # Auto party mode: polls live microphone audio sessions (pycaw) for
 │                            # Discord; in a call every command needs the wake word, no follow-ups
+├── game_watch.py          # Detects a running game (GAME_PROCS / Steam RunningAppID): holds
+│                          #   reminders + alerts, iRacing → race setup + telemetry
+├── modes.py               # all_modes() = SEQUENCES + voice-made modes (custom_modes.json)
 │
 # ── Command Handlers ─────────────────────────────────────────────────────────
 ├── handlers/
@@ -60,12 +63,16 @@ Jarvis/
 │   │                      #   F1 data, translate, morning briefing
 │   ├── timers.py          # timer, stopwatch, reminder (IPC to timer_app.py via JSON)
 │   ├── routines.py        # multi-step routines ("goodnight"); lazy-imports other handlers
-│   ├── agenda.py          # calendar from private iCal links (CALENDAR_ICS_URL), used by briefing
+│   ├── agenda.py          # calendar from private iCal links (CALENDAR_ICS_URL), used by briefing;
+│   │                      #   deadlines (BRIGHTSPACE_ICS_URL) + 24 h alerts (deadline-watch thread)
 │   ├── transit.py         # bus times: Transit app API → Google Routes API → Google Maps in browser
 │   ├── whatsapp.py        # WhatsApp Desktop: saved number → whatsapp://send; else search WhatsApp's own
 │   │                      #   chats via UI Automation, verify the chat header; sent only on "send it"
 │   ├── discord_msg.py     # Discord DMs/channels via the app's Ctrl+K switcher; draft, sent only on "send it"
 │   ├── memory.py          # personal facts ("remember my X is Y"); recall hooked into the AI fallback
+│   ├── racing.py          # race setup/restore (RACE_* in config) + live iRacing info (pyirsdk)
+│   ├── study.py           # subnet maths, binary/hex, spoken subnetting quiz (state.quiz)
+│   ├── updates.py         # winget app updates; installs only after "yes" (state.pending_action)
 │   ├── notes.py           # note/read/clear notes (plain text file)
 │   └── misc.py            # math, unit convert, define, Wikipedia, news, jokes, random
 │
@@ -108,6 +115,10 @@ OneDrive-synced repo — never build a runtime path from `BASE_DIR`:
 ├── .session_active        # present while running; left behind = last exit was a crash
 ├── .duck_state.json       # apps currently ducked; left behind = restored at next start
 ├── .timer_*.json, .reminders.json, .hud_*   # IPC with timer_app.py / hud_app.py
+├── .game_active           # game_watch heartbeat; timer_app holds reminder pop-ups while it's fresh
+├── .held_reminders.json   # reminders that fired mid-game, read out when the game closes
+├── custom_modes.json      # modes made by voice
+├── .deadline_alerts.json  # deadlines already announced
 ```
 
 ---
@@ -134,14 +145,17 @@ hud_bridge      ← config, logging_config
 ducking         ← config
 tts             ← config, state, logging_config, hud_bridge, ducking
 command_catalog ← (nothing; selftest() lazily imports intent_parser)
-intent_parser   ← config
+modes           ← config, paths
+intent_parser   ← config, modes
 presence        ← state, logging_config
-handlers/*      ← config, state, tts, logging_config  (never import each other)
+handlers/*      ← config, state, tts, logging_config, modes  (never import each other at load;
+                  racing.py lazy-imports media/apps helpers inside functions, like routines.py)
+game_watch      ← config, state, tts, paths  (lazy: handlers.racing)
 handlers/__init__← all handlers, intent_parser, tts, state
 stt             ← config, logging_config
 voice_listener  ← config, state, tts, handlers, stt
 tray            ← config, state, tts, handlers, logging_config
-jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listener, presence
+jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listener, presence, game_watch
 ```
 
 ---
@@ -165,13 +179,20 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **Command Center catalog**: when adding/renaming a voice command, update `command_catalog.py` too (the AI router learns it from there automatically) and run `py -3.10 -c "import command_catalog as c; raise SystemExit(c.selftest())"` — it checks every listed phrase routes to its declared intent.
 - **HUD full screen** is native (strip WS_CAPTION, SetWindowPos to the monitor rect). Tk 8.6's `-fullscreen` always fills the *primary* monitor. Target monitor = EDID code in `hud_app.TARGET_MONITOR_IDS` (HP = `HPN`/`HWP`).
 - **Crash handling** lives in `logging_config.py`: `threading.excepthook` + `sys.excepthook` log CRITICAL with traceback → `_CrashReportHandler` writes `crash_reports/`. `recent_problems()` is an in-memory WARNING+ buffer (diagnostics reads that, never `jarvis.log`). Deliberate exits must call `end_session()` first, or the next start reports a crash.
-- **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`).
+- **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`, `game-watch`, `deadline-watch`).
 - **Wake word** matching is whole-word over `config.WAKE_ALIASES` (common STT mishearings) via `voice_listener._wake_command()`.
 - **Discord messages** drive the desktop app (no user-account API; never use a user token — against Discord ToS). Send only if the window title still matches the chat the draft was typed into. `send_pending` dispatches on `pending_message["app"]`.
 - **Messaging apps need the foreground**: WhatsApp Desktop (WinUI + WebView2) and Discord ignore UIA `SetValue` and posted key messages while in the background (tested). Wrap typing in `winfocus.borrowed(hwnd)` so focus returns to the user's window/game. A true background path needs `--remote-debugging-port` on those apps, which exposes the logged-in session to any local process — not done without the user's say-so.
 - **Outgoing messages need confirmation**: WhatsApp drafts go to `state.pending_message`; only "send it" sends, and only after the WhatsApp Desktop window (matched by *process*, `WhatsApp.Root.exe` — a WhatsApp Web tab has the same title) is verified to be in the foreground.
 - **Autostart** is a logon scheduled task named `JARVIS` (`handlers/system.py`, no admin). Turning it on removes the older Run-key value and Startup-folder `jarvis_startup.vbs`, which Explorer delays. Never keep two entries: that starts two instances.
 - **Store apps** (new Outlook, WhatsApp) launch via `shell:AppsFolder\<AUMID>` entries in `APP_SHELL_ALIAS`.
+- **Modes** come from `modes.all_modes()`, never `config.SEQUENCES` directly — voice-made modes
+  (custom_modes.json) override built-ins of the same name. `modes.RESERVED` names ("dark", "party"…) can't be modes.
+- **Games**: `state.game_active` is set by `game_watch`. Non-urgent spoken alerts go through
+  `state.say_or_hold(text)` (returns True if held); user-requested answers are spoken normally.
+- **Confirmations**: actions that need a spoken yes go in `state.pending_action`; "yes"/"do it"
+  parse to `confirm`, which falls through to the AI when nothing is pending. A bare "yes" never
+  sends a drafted message — only "send it" does.
 - **No `eval()`**: `handlers/misc.py` uses a hand-rolled AST evaluator for math; includes DoS guard on exponent size.
 
 ---

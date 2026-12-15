@@ -1,5 +1,6 @@
 """App launching, sequences, site navigation, folder opening, web search."""
 import os
+import re
 import ctypes
 import logging
 import threading
@@ -8,8 +9,9 @@ import webbrowser
 import urllib.parse
 import subprocess
 
+import modes
 from config import (
-    APP_MAP, APP_EXTRA_CANDIDATES, APP_NAMES, SEQUENCES, FOLDER_MAP,
+    APP_MAP, APP_EXTRA_CANDIDATES, APP_NAMES, SITE_MAP, FOLDER_MAP,
     KEYEVENTF_KEYDOWN, KEYEVENTF_KEYUP,
     VK_CTRL, VK_W, VK_TAB, VK_L, VK_A, VK_C,
 )
@@ -53,17 +55,37 @@ def _launch_sequence_item(item, is_new_tab: bool) -> None:
                 os.startfile(APP_MAP[item])
             except Exception as e:
                 log.error(f"Failed to launch app {item}: {e}")
+        elif item in APP_NAMES:
+            log.warning(f"Mode item {item!r} isn't installed (not in APP_MAP) — skipped.")
         else:
             open_in_brave(item, new_tab=is_new_tab)
 
 
 def run_sequence(name: str) -> None:
     def _runner():
-        for i, item in enumerate(SEQUENCES.get(name, [])):
+        for i, item in enumerate(modes.all_modes().get(name, [])):
             if i:
                 time.sleep(0.8)
             _launch_sequence_item(item, i > 0)
-    threading.Thread(target=_runner, daemon=True).start()
+    threading.Thread(target=_runner, daemon=True, name="sequence").start()
+
+
+def _item_app(item) -> str | None:
+    """App name for a mode item (a candidate-path list or an app name); None for sites."""
+    if isinstance(item, list):
+        return next((k for k, v in APP_EXTRA_CANDIDATES.items() if v == item), None)
+    if isinstance(item, str) and item in APP_NAMES:
+        return item
+    return None
+
+
+def _item_label(item) -> str:
+    app = _item_app(item)
+    if app:
+        return app
+    url = str(item)
+    site = next((n for n, u in SITE_MAP.items() if u.rstrip("/") == url.rstrip("/")), None)
+    return site or urllib.parse.urlparse(url).netloc.removeprefix("www.") or url
 
 
 # ── Handlers ──────────────────────────────────────────────────────────────────
@@ -79,27 +101,52 @@ def handle_open_app(name: str, path: str | None) -> None:
         speak(f"Couldn't launch {name}.")
 
 
+_EXE_MAP = {
+    "spotify": "Spotify.exe", "brave": "brave.exe", "chrome": "chrome.exe",
+    "edge": "msedge.exe", "discord": "Discord.exe", "steam": "steam.exe",
+    "vlc": "vlc.exe", "vs code": "Code.exe",
+    "notepad": "notepad.exe", "calculator": "Calculator.exe",
+    "league of legends": "LeagueClient.exe",
+    "git bash": "git-bash.exe", "terminal": "WindowsTerminal.exe",
+    "7-zip": "7zFM.exe", "qbittorrent": "qbittorrent.exe",
+    "task manager": "Taskmgr.exe", "paint": "mspaint.exe",
+    "word": "WINWORD.EXE", "excel": "EXCEL.EXE", "powerpoint": "POWERPNT.EXE",
+    "iracing": "iRacingUI.exe", "assetto corsa": "AssettoCorsa.exe",
+    "rocket league": "RocketLeague.exe", "wallpaper engine": "wallpaper64.exe",
+    "garage 61": "garage61-agent.exe", "crew chief": "CrewChiefV4.exe",
+    "moza": "MOZA Pit House.exe", "riot client": "RiotClientServices.exe",
+    "proton vpn": "ProtonVPN.Client.exe", "steelseries": "SteelSeriesGG.exe",
+    "vmware": "vmware.exe", "packet tracer": "PacketTracer.exe",
+    "xampp": "xampp-control.exe", "revo uninstaller": "RevoUnin.exe",
+    "outlook": "olk.exe", "whatsapp": "WhatsApp.Root.exe",
+}
+
+
+def _exe_for(app_name: str) -> str:
+    return _EXE_MAP.get(app_name, app_name.replace(" ", "") + ".exe")
+
+
+def _is_running(exe: str) -> bool:
+    import psutil
+    exe = exe.lower()
+    return any((p.info.get("name") or "").lower() == exe for p in psutil.process_iter(["name"]))
+
+
+def _close_quietly(app_name: str) -> bool:
+    """Close an app without speaking. True if it was running and is now closed."""
+    exe = _exe_for(app_name)
+    if not _is_running(exe):
+        return False
+    subprocess.run(["taskkill", "/im", exe], capture_output=True, creationflags=_NO_WINDOW)
+    time.sleep(1)
+    if _is_running(exe):
+        subprocess.run(["taskkill", "/f", "/im", exe], capture_output=True, creationflags=_NO_WINDOW)
+    log.info(f"Closed {app_name} ({exe}).")
+    return True
+
+
 def handle_close_app(app_name: str) -> None:
-    exe_map = {
-        "spotify": "Spotify.exe", "brave": "brave.exe", "chrome": "chrome.exe",
-        "edge": "msedge.exe", "discord": "Discord.exe", "steam": "steam.exe",
-        "vlc": "vlc.exe", "vs code": "Code.exe",
-        "notepad": "notepad.exe", "calculator": "Calculator.exe",
-        "league of legends": "LeagueClient.exe",
-        "git bash": "git-bash.exe", "terminal": "WindowsTerminal.exe",
-        "7-zip": "7zFM.exe", "qbittorrent": "qbittorrent.exe",
-        "task manager": "Taskmgr.exe", "paint": "mspaint.exe",
-        "word": "WINWORD.EXE", "excel": "EXCEL.EXE", "powerpoint": "POWERPNT.EXE",
-        "iracing": "iRacingUI.exe", "assetto corsa": "AssettoCorsa.exe",
-        "rocket league": "RocketLeague.exe", "wallpaper engine": "wallpaper64.exe",
-        "garage 61": "garage61-agent.exe", "crew chief": "CrewChiefV4.exe",
-        "moza": "MOZA Pit House.exe", "riot client": "RiotClientServices.exe",
-        "proton vpn": "ProtonVPN.Client.exe", "steelseries": "SteelSeriesGG.exe",
-        "vmware": "vmware.exe", "packet tracer": "PacketTracer.exe",
-        "xampp": "xampp-control.exe", "revo uninstaller": "RevoUnin.exe",
-        "outlook": "olk.exe", "whatsapp": "WhatsApp.Root.exe",
-    }
-    exe = exe_map.get(app_name, app_name.replace(" ", "") + ".exe")
+    exe = _exe_for(app_name)
     speak(f"Closing {app_name}.")
     try:
         subprocess.run(["taskkill", "/im", exe],
@@ -125,9 +172,9 @@ def handle_close_app(app_name: str) -> None:
 
 
 def handle_sequence(name: str) -> None:
-    urls = SEQUENCES[name]
+    items = modes.all_modes().get(name, [])
     speak(f"Activating {name}.")
-    log.info(f"{name}. {len(urls)} items.")
+    log.info(f"{name}. {len(items)} items.")
     run_sequence(name)
 
 
@@ -135,16 +182,131 @@ def handle_multi_sequence(seqs: list) -> None:
     label = " and ".join(seqs)
     speak(f"{label}.")
     log.info(f"Running sequences: {', '.join(seqs)}.")
+    all_modes = modes.all_modes()
     all_items = []
     for name in seqs:
-        all_items.extend(SEQUENCES.get(name, []))
+        all_items.extend(i for i in all_modes.get(name, []) if i not in all_items)
 
     def _runner(items=all_items):
         for i, item in enumerate(items):
             if i:
                 time.sleep(0.8)
             _launch_sequence_item(item, i > 0)
-    threading.Thread(target=_runner, daemon=True).start()
+    threading.Thread(target=_runner, daemon=True, name="sequence").start()
+
+
+def handle_close_sequence(name: str) -> None:
+    """"close gaming mode" / "I'm done gaming" — close the mode's apps (sites stay open)."""
+    apps = [a for a in (_item_app(i) for i in modes.all_modes().get(name, [])) if a]
+    if not apps:
+        speak(f"{name.capitalize()} only opens websites, so there's nothing to close.")
+        return
+    closed = [a for a in apps if _close_quietly(a)]
+    if closed:
+        speak(f"Closed {_join(closed)}.")
+    else:
+        speak(f"Nothing from {name} is running.")
+    log.info(f"Closed {name}: {closed or 'nothing running'}.")
+
+
+def _join(words: list) -> str:
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+_ITEM_SPLIT = re.compile(r"\s*,\s*|\s+(?:and|plus|also|then|&)\s+")
+_APP_ALIASES = {"vscode": "vs code", "visual studio code": "vs code", "code": "vs code",
+                "pit house": "moza", "moza pit house": "moza", "garage sixty one": "garage 61",
+                "garage61": "garage 61", "crewchief": "crew chief", "league": "league of legends",
+                "file explorer": "explorer", "windows terminal": "terminal", "music": "spotify"}
+
+
+def resolve_mode_items(text: str) -> tuple:
+    """"iracing, crew chief and youtube" → (["iracing", "crew chief", url], [unknown words])."""
+    found, unknown = [], []
+    for raw in _ITEM_SPLIT.split(text.lower().strip()):
+        w = re.sub(r"^(?:the|my|a)\s+", "", raw.strip(" .")).strip()
+        w = re.sub(r"\s+(?:app|website|site)$", "", w)
+        if not w:
+            continue
+        w = _APP_ALIASES.get(w, w)
+        if w in APP_NAMES:
+            item = w
+        elif w in SITE_MAP:
+            item = SITE_MAP[w]
+        elif re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/\S*)?", w):
+            item = w if w.startswith("http") else f"https://{w}"
+        else:
+            unknown.append(w)
+            continue
+        if item not in found:
+            found.append(item)
+    return found, unknown
+
+
+def handle_mode_edit(action: str, name: str | None = None, items_text: str | None = None) -> None:
+    """Make, change, extend, trim, delete and list modes by voice."""
+    if action == "list":
+        all_m = modes.all_modes()
+        custom = modes.custom_modes()
+        names = [n.removesuffix(" mode") for n in all_m]
+        msg = f"You have {len(names)} modes: {_join(names)}."
+        if custom:
+            msg += f" {_join([n.removesuffix(' mode') for n in custom])} {'are' if len(custom) > 1 else 'is'} yours."
+        speak(msg)
+        return
+    key = modes.mode_key(name or "")
+    base = key.removesuffix(" mode")
+    if not base or base in modes.RESERVED:
+        speak(f"{base.capitalize() or 'That'} mode already means something else. Pick another name.")
+        return
+    current = modes.all_modes().get(key)
+
+    if action == "describe":
+        if current is None:
+            speak(f"There's no {key}.")
+        else:
+            speak(f"{key.capitalize()} opens {_join([_item_label(i) for i in current])}.")
+        return
+
+    if action == "delete":
+        if modes.delete_mode(key):
+            back = " The built-in version is back." if modes.is_builtin(key) else ""
+            speak(f"Deleted {key}.{back}")
+        elif modes.is_builtin(key):
+            speak(f"{key.capitalize()} is built in, so I can't delete it. You can change what it opens.")
+        else:
+            speak(f"There's no {key}.")
+        return
+
+    items, unknown = resolve_mode_items(items_text or "")
+    skipped = f" I didn't recognise {_join(unknown)}." if unknown else ""
+    if action in ("add", "remove") and current is None:
+        speak(f"There's no {key} yet. Say make a {base} mode with, and the apps.")
+        return
+    if not items:
+        speak(f"I didn't recognise any apps or sites in that.{skipped}")
+        return
+
+    if action == "create":
+        new = items
+        verb = "Changed" if current is not None else "Made"
+    elif action == "add":
+        new = list(current) + [i for i in items if i not in current]
+        verb = "Updated"
+    else:                                   # remove
+        labels = {_item_label(i) for i in items}
+        new = [i for i in current if i not in items and _item_label(i) not in labels]
+        if len(new) == len(current):
+            speak(f"{key.capitalize()} doesn't open {_join([_item_label(i) for i in items])}.")
+            return
+        verb = "Updated"
+    if not new:
+        speak(f"That would leave {key} empty. Say delete {key} instead.")
+        return
+    # Save as app names / URLs, so built-in candidate-path lists become portable names.
+    modes.save_mode(key, [_item_app(i) or i for i in new])
+    speak(f"{verb} {key}: {_join([_item_label(i) for i in new])}.{skipped}")
+    log.info(f"Mode {action}: {key} → {new}")
 
 
 def handle_open_site(name: str, url: str) -> None:

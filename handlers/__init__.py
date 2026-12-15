@@ -10,6 +10,7 @@ import state
 
 from handlers.apps import (
     handle_open_app, handle_close_app, handle_sequence, handle_multi_sequence,
+    handle_close_sequence, handle_mode_edit,
     handle_open_site, handle_web_search, handle_open_folder, handle_open_terminal,
     handle_tab_close_current, handle_tab_close_others, handle_tab_close_named, handle_tab_pop,
     handle_steam_game,
@@ -60,6 +61,12 @@ from handlers.agenda import handle_calendar
 from handlers.transit import handle_bus, handle_bus_leave
 from handlers.whatsapp import handle_whatsapp_message, handle_send_pending
 from handlers.discord_voice import handle_discord_join
+from handlers.racing import handle_race_info, handle_race_setup
+from handlers.study import (
+    handle_subnet, handle_base_convert, handle_quiz, handle_quiz_reply, is_quiz_reply,
+)
+from handlers.updates import handle_app_updates, handle_confirm
+from handlers.agenda import handle_deadlines
 from handlers.discord_msg import handle_discord_message, handle_discord_send_pending
 from handlers.memory import (
     handle_remember_fact, handle_recall_fact, handle_forget_fact, handle_list_facts,
@@ -73,6 +80,16 @@ log = logging.getLogger("JARVIS")
 def process_command(text: str) -> None:
     _ai_cancelled.clear()
     log.info(f"\U0001f4e5 {text}")
+    if is_quiz_reply(text):
+        # A subnetting quiz is waiting for an answer — "two fifty five dot…" isn't a command.
+        hud_bridge.publish(heard=text, intent="quiz")
+        try:
+            handle_quiz_reply(text)
+        except Exception as e:
+            log.error(f"Quiz reply crashed: {e}", exc_info=True)
+            state.quiz = None
+        state.convo_record(text, None)          # keep the follow-up window open for the next answer
+        return
     parts = split_compound(text)
     if parts:
         # "join gaming on discord and open league of legends" — each part runs on
@@ -98,10 +115,32 @@ def process_command(text: str) -> None:
 
 
 def _dispatch(text: str, intent: str, args: list) -> None:
-    if   intent == "abort":           handle_abort()
+    if   intent == "abort":
+        state.pending_action = None
+        handle_abort()
     elif intent == "open_app":        handle_open_app(args[0], args[1])
     elif intent == "close_app":       handle_close_app(args[0])
-    elif intent == "sequence":        handle_sequence(args[0])
+    elif intent == "sequence":
+        handle_sequence(args[0])
+        if args[0] == "racing mode":
+            handle_race_setup(True)
+    elif intent == "close_sequence":
+        handle_close_sequence(args[0])
+        if args[0] == "racing mode":
+            handle_race_setup(False)
+    elif intent == "mode_edit":       handle_mode_edit(args[0], args[1], args[2])
+    elif intent == "race_info":       handle_race_info(args[0])
+    elif intent == "subnet":          handle_subnet(args[0], args[1])
+    elif intent == "base_convert":    handle_base_convert(args[0], args[1])
+    elif intent == "quiz":            handle_quiz(args[0], args[1])
+    elif intent == "app_updates":     handle_app_updates(args[0])
+    elif intent == "deadlines":       handle_deadlines(args[0])
+    elif intent == "confirm":
+        # "yes" / "do it" answers a waiting action (never a drafted message — only
+        # "send it" sends). Otherwise it's conversation: the AI may have asked something.
+        if not handle_confirm(args[0]):
+            _dispatch(text, "ai", [text])
+            return
     elif intent == "multi_sequence":  handle_multi_sequence(args[0])
     elif intent == "open_site":       handle_open_site(args[0], args[1])
     elif intent == "web_search":      handle_web_search(args[0], args[1] if len(args) > 1 else None)

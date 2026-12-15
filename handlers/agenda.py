@@ -11,7 +11,14 @@ import time
 
 import requests
 
-from config import CALENDAR_ICS_URLS
+import json
+import os
+import re
+
+import state
+from config import (CALENDAR_ICS_URLS, BRIGHTSPACE_ICS_URLS, DEADLINE_WORDS,
+                    DEADLINE_ALERT_HOURS)
+from paths import data
 from tts import speak
 
 log = logging.getLogger("JARVIS")
@@ -25,11 +32,11 @@ def configured() -> bool:
     return bool(CALENDAR_ICS_URLS)
 
 
-def _calendars() -> list:
+def _calendars(urls: list | None = None) -> list:
     import icalendar
     cals = []
     with _lock:
-        for url in CALENDAR_ICS_URLS:
+        for url in (CALENDAR_ICS_URLS if urls is None else urls):
             hit = _cache.get(url)
             if hit and time.time() - hit[0] < _CACHE_SECS:
                 cals.append(hit[1])
@@ -57,11 +64,12 @@ def _as_local(v) -> tuple:
     return datetime.datetime.combine(v, datetime.time()).astimezone(), True
 
 
-def events_between(start: datetime.datetime, end: datetime.datetime) -> list:
+def events_between(start: datetime.datetime, end: datetime.datetime,
+                   urls: list | None = None) -> list:
     """[{'start', 'end', 'title', 'all_day', 'where'}] sorted by start."""
     import recurring_ical_events
     out, seen = [], set()
-    for cal in _calendars():
+    for cal in _calendars(urls):
         for ev in recurring_ical_events.of(cal).between(start, end):
             if str(ev.get("STATUS", "")).upper() == "CANCELLED":
                 continue
@@ -153,3 +161,137 @@ def handle_calendar(when: str = "today") -> None:
     except Exception as e:
         log.warning(f"Calendar failed: {type(e).__name__}: {e}")
         speak("I couldn't read your calendar right now.")
+
+
+# ── Deadlines ("what's due this week") ────────────────────────────────────────
+# Brightspace's calendar feed (BRIGHTSPACE_ICS_URL) is all deadlines. Without it,
+# events in your normal calendar whose titles look like coursework count.
+_DEADLINE_RX = re.compile(r"\b(?:" + "|".join(re.escape(w) for w in DEADLINE_WORDS) + r")\b", re.I)
+_ALERTED_FILE = data(".deadline_alerts.json")
+# Brightspace titles: "Lab 3 - Due", "Assignment 2 - Availability Ends" → "Lab 3", "Assignment 2"
+_TITLE_TAIL = re.compile(r"\s*[-–:]\s*(?:due|availability\s+ends|ends|closes|deadline)\s*$", re.I)
+
+
+def deadlines_configured() -> bool:
+    return bool(BRIGHTSPACE_ICS_URLS or CALENDAR_ICS_URLS)
+
+
+def deadlines_between(start: datetime.datetime, end: datetime.datetime) -> list:
+    evs = []
+    if BRIGHTSPACE_ICS_URLS:
+        evs += events_between(start, end, BRIGHTSPACE_ICS_URLS)
+    if CALENDAR_ICS_URLS:
+        evs += [e for e in events_between(start, end, CALENDAR_ICS_URLS)
+                if _DEADLINE_RX.search(e["title"])]
+    seen, out = set(), []
+    for e in sorted(evs, key=lambda x: x["start"]):
+        e = dict(e, title=_TITLE_TAIL.sub("", e["title"]).strip() or e["title"])
+        if (e["title"], e["start"]) not in seen:
+            seen.add((e["title"], e["start"]))
+            out.append(e)
+    return out
+
+
+def _due_when(e: dict, now: datetime.datetime) -> str:
+    days = (e["start"].date() - now.date()).days
+    day = ("today" if days == 0 else "tomorrow" if days == 1 else
+           f"{e['start']:%A}" if days < 7 else f"{e['start']:%B} {e['start'].day}")
+    return day if e["all_day"] else f"{day} at {_clock(e['start'])}"
+
+
+def _list_deadlines(evs: list, now: datetime.datetime, limit: int = 5) -> str:
+    parts = [f"{e['title']}, {_due_when(e, now)}" for e in evs[:limit]]
+    more = f", and {len(evs) - limit} more" if len(evs) > limit else ""
+    return "; ".join(parts) + more
+
+
+def deadlines_sentence(days: int = 3) -> str | None:
+    """For the briefing — None when not set up or nothing's due."""
+    if not deadlines_configured():
+        return None
+    now = datetime.datetime.now().astimezone()
+    evs = deadlines_between(now, now + datetime.timedelta(days=days))
+    if not evs:
+        return None
+    n = len(evs)
+    return f"{n} thing{'s' * (n != 1)} due in the next {days} days: {_list_deadlines(evs, now)}."
+
+
+def handle_deadlines(when: str = "week") -> None:
+    if not deadlines_configured():
+        speak("I can't see your deadlines yet. In Brightspace, open Calendar, choose Subscribe, "
+              "and paste the link into local secrets under BRIGHTSPACE_ICS_URL.")
+        return
+    try:
+        now = datetime.datetime.now().astimezone()
+        if when == "next":
+            evs = deadlines_between(now, now + datetime.timedelta(days=60))
+            speak(f"Next up: {evs[0]['title']}, due {_due_when(evs[0], now)}." if evs
+                  else "Nothing due in the next two months.")
+            return
+        if when in ("today", "tomorrow"):
+            start, end = _day_bounds(0 if when == "today" else 1)
+            start = max(start, now)
+            label = when
+        elif when == "next_week":
+            start = datetime.datetime.combine(
+                now.date() + datetime.timedelta(days=7 - now.weekday()), datetime.time()).astimezone()
+            end, label = start + datetime.timedelta(days=7), "next week"
+        else:
+            start, end, label = now, now + datetime.timedelta(days=7), "in the next 7 days"
+        evs = deadlines_between(start, end)
+        if not evs:
+            speak(f"Nothing due {label}.")
+        else:
+            n = len(evs)
+            speak(f"{n} thing{'s' * (n != 1)} due {label}: {_list_deadlines(evs, now)}.")
+        log.info(f"Deadlines: {when} → {len(evs)}")
+    except Exception as e:
+        log.warning(f"Deadlines failed: {type(e).__name__}: {e}")
+        speak("I couldn't read your deadlines right now.")
+
+
+def _load_alerted() -> dict:
+    try:
+        with open(_ALERTED_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def check_deadline_alerts(now: datetime.datetime | None = None) -> list:
+    """Heads-up lines for deadlines inside DEADLINE_ALERT_HOURS not yet announced."""
+    now = now or datetime.datetime.now().astimezone()
+    alerted = _load_alerted()
+    # forget alerts for deadlines that have passed
+    alerted = {k: v for k, v in alerted.items() if v > now.timestamp() - 86400}
+    out = []
+    for e in deadlines_between(now, now + datetime.timedelta(hours=DEADLINE_ALERT_HOURS)):
+        key = f"{e['title']}|{e['start'].isoformat()}"
+        if key in alerted:
+            continue
+        alerted[key] = e["start"].timestamp()
+        out.append(f"Heads up: {e['title']} is due {_due_when(e, now)}.")
+    try:
+        with open(_ALERTED_FILE, "w", encoding="utf-8") as f:
+            json.dump(alerted, f)
+    except OSError as e:
+        log.warning(f"Couldn't save deadline alerts: {e}")
+    return out
+
+
+def _deadline_loop() -> None:
+    time.sleep(90)                       # after "Online." and the startup chatter
+    while True:
+        try:
+            for line in check_deadline_alerts():
+                if not state.say_or_hold(line):
+                    speak(line)
+        except Exception as e:
+            log.warning(f"Deadline check failed: {type(e).__name__}: {e}")
+        time.sleep(1800)
+
+
+def start_deadline_watch() -> None:
+    if deadlines_configured():
+        threading.Thread(target=_deadline_loop, daemon=True, name="deadline-watch").start()

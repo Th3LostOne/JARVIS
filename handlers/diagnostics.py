@@ -420,6 +420,36 @@ def _check_services(rep: Report) -> None:
                 + f", {len(WHATSAPP_CONTACTS)} contact(s) in local_secrets.py")
     except Exception as e:
         rep.add(WARN, "WhatsApp", f"check failed ({type(e).__name__})")
+    try:
+        from config import BRIGHTSPACE_ICS_URLS, CALENDAR_ICS_URLS as _CAL
+        if BRIGHTSPACE_ICS_URLS:
+            from handlers.agenda import _calendars
+            n = len(_calendars(BRIGHTSPACE_ICS_URLS))
+            rep.add(OK if n == len(BRIGHTSPACE_ICS_URLS) else WARN, "Deadlines (Brightspace)",
+                    f"{n}/{len(BRIGHTSPACE_ICS_URLS)} link(s) readable",
+                    "" if n == len(BRIGHTSPACE_ICS_URLS) else "Check BRIGHTSPACE_ICS_URL in local_secrets.py")
+        else:
+            rep.add(INFO, "Deadlines", "from calendar event titles" if _CAL else
+                    "not connected (optional — BRIGHTSPACE_ICS_URL)")
+    except Exception as e:
+        rep.add(WARN, "Deadlines", f"check failed ({type(e).__name__})")
+    try:
+        import irsdk  # noqa: F401
+        rep.add(OK, "iRacing telemetry", "pyirsdk installed")
+    except ImportError:
+        rep.add(INFO, "iRacing telemetry", "pyirsdk not installed (optional)",
+                "py -3.10 -m pip install pyirsdk")
+    rep.add(OK if shutil.which("winget") else INFO, "App updates",
+            "winget available" if shutil.which("winget") else "winget not found (App Installer)")
+    try:
+        import modes
+        custom = modes.custom_modes()
+        bad = os.path.exists(modes.MODES_FILE) and not custom and os.path.getsize(modes.MODES_FILE) > 2
+        rep.add(WARN if bad else OK, "Custom modes",
+                "custom_modes.json unreadable — it's being ignored" if bad else
+                f"{len(custom)} custom mode(s)" + (f": {', '.join(custom)}" if custom else ""))
+    except Exception as e:
+        rep.add(WARN, "Custom modes", f"check failed ({type(e).__name__})")
     rep.add(OK if DISCORD_CLIENT_ID else WARN, "Discord",
             ("credentials set" + (", authorised" if os.path.exists(DISCORD_TOKEN_CACHE) else
                                   ", not yet authorised")) if DISCORD_CLIENT_ID
@@ -457,10 +487,20 @@ def _check_runtime(rep: Report) -> None:
     import hud_bridge
     names = {t.name: t for t in threading.enumerate()}
     for tname, what in (("listen-watchdog", "Voice listener"), ("tts-worker", "Voice output worker"),
-                        ("discord-presence", "Discord call detector")):
+                        ("discord-presence", "Discord call detector"), ("game-watch", "Game detector")):
         alive = tname in names and names[tname].is_alive()
         rep.add(OK if alive else FAIL, what, "running" if alive else "NOT RUNNING",
                 "" if alive else "Say “restart jarvis” (or tray → Restart JARVIS)")
+    try:
+        from handlers.agenda import deadlines_configured
+        if deadlines_configured():
+            alive = "deadline-watch" in names and names["deadline-watch"].is_alive()
+            rep.add(OK if alive else WARN, "Deadline alerts", "running" if alive else "not running",
+                    "" if alive else "Say “restart jarvis”")
+    except Exception:
+        pass
+    rep.add(INFO, "Game", f"{state.game_active} running — reminders held "
+                          f"({len(state.held_messages)} waiting)" if state.game_active else "none running")
     qsize = tts._tts_queue.qsize()
     rep.add(OK if qsize < 5 else WARN, "Speech queue", f"{qsize} waiting",
             "" if qsize < 5 else "Backlog — say “stop” to flush it")

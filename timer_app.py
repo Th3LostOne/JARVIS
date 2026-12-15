@@ -40,6 +40,28 @@ QUEUE_FILE  = data(".timer_queue.json")
 REMIND_FILE = data(".reminders.json")
 STATE_FILE  = data(".timer_state.json")
 PID_FILE    = data(".timer_pid")
+GAME_FLAG   = data(".game_active")          # JARVIS's game_watch heartbeat
+HELD_FILE   = data(".held_reminders.json")  # reminders that fired mid-game
+
+
+def _game_running() -> bool:
+    """A game is running if JARVIS refreshed the flag recently — a stale flag
+    (JARVIS crashed) must never swallow reminders."""
+    try:
+        return time.time() - os.path.getmtime(GAME_FLAG) < 30
+    except OSError:
+        return False
+
+
+def _hold_reminder(message: str) -> None:
+    try:
+        with open(HELD_FILE, encoding="utf-8") as f:
+            held = json.load(f)
+    except (OSError, ValueError):
+        held = []
+    held.append(message)
+    with open(HELD_FILE, "w", encoding="utf-8") as f:
+        json.dump(held, f)
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  THEME
@@ -729,9 +751,13 @@ class TimerApp:
         if now - self._last_remind_check >= 1.0:
             self._last_remind_check = now
             fired = [r for r in self._reminders if r.due <= now]
+            in_game = bool(fired) and _game_running()
             for r in fired:
                 self._reminders.remove(r)
-                self._show_reminder_popup(r)
+                if in_game:             # a topmost pop-up can knock a full-screen game out
+                    _hold_reminder(r.message)
+                else:
+                    self._show_reminder_popup(r)
             if fired:
                 self._save_reminders()
                 self._refresh_reminders()

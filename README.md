@@ -51,7 +51,20 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
   iRacing, Assetto Corsa, Wireshark, VMware and more.
 - Open websites by name ("open youtube") or by domain ("go to twitch.tv").
 - Site search: "search youtube for lo-fi", "search github for pystray".
-- Modes launch several things at once: work, gaming, movie, anime and normal mode.
+- Modes launch several things at once: work, gaming, movie, anime, normal and racing mode.
+  "Close gaming mode" / "I'm done gaming" closes them again.
+- Make your own by voice: "make a mode called study with vs code, packet tracer and youtube",
+  "add spotify to study mode", "delete study mode".
+
+### Racing and gaming
+
+- Racing setup on "racing mode", or automatically when the iRacing sim starts: companion apps
+  (Garage 61, Crew Chief, Moza), party mode, Discord quieter, racing playlist; undone when
+  the sim closes.
+- Live iRacing info by voice: position, fuel and laps left, gap ahead/behind, last and best
+  lap, laps or time left, incidents (pyirsdk, local).
+- Do Not Disturb while any game runs: reminder pop-ups and deadline alerts wait, then are
+  read out when you quit.
 
 ### Media
 
@@ -98,6 +111,10 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
   uptime, "is discord running", "open my last screenshot".
 - Quick maths, unit conversion, definitions, Wikipedia summaries, clipboard read-out.
 - "Summarize my clipboard" / "explain what I copied": the local AI reads it for you.
+- Deadlines from Brightspace: "what's due this week", in the morning briefing, and a spoken
+  heads-up 24 hours before each one.
+- Networking study: exact subnet maths ("subnet mask for a /27", "network address of
+  10.1.2.77/20"), binary/hex conversion, and a spoken subnetting quiz.
 
 ### System
 
@@ -116,6 +133,8 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
   "start jarvis with windows".
 - "What's using my CPU / RAM": the top apps, grouped (all of Chrome counts as one).
 - Party mode: follow-up listening switches off automatically during Discord calls.
+- "Check for updates": apps with updates (winget), installed only after you say yes;
+  Python is always skipped.
 
 ### AI fallback
 
@@ -231,6 +250,7 @@ DISCORD_CLIENT_ID     = ""   # discord.com/developers — for joining voice chan
 DISCORD_CLIENT_SECRET = ""
 WOLFRAM_APP_ID        = ""   # developer.wolframalpha.com — factual answers
 CALENDAR_ICS_URL      = ""   # your calendar's private iCal link(s), space-separated
+BRIGHTSPACE_ICS_URL   = ""   # Brightspace → Calendar → Subscribe — for "what's due"
 ```
 
 Environment variables with the same names override the file. Everything else works

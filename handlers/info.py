@@ -704,22 +704,25 @@ def handle_briefing() -> None:
             log.warning(f"Briefing part failed ({fn.__name__}): {e}")
             return None
 
-    from handlers.agenda import agenda_sentence
+    from handlers.agenda import agenda_sentence, deadlines_sentence
     from handlers.transit import bus_sentence
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         weather = pool.submit(_safe, get_weather_sentence, None, "now")
         f1      = pool.submit(_safe, get_f1_next_sentence, 7)
         news    = pool.submit(_safe, _fetch_headlines, 1)
         agenda  = pool.submit(_safe, agenda_sentence, 0)
         bus     = pool.submit(_safe, bus_sentence)
+        due     = pool.submit(_safe, deadlines_sentence, 3)
         weather, f1, news, agenda = weather.result(), f1.result(), news.result(), agenda.result()
-        bus = bus.result()
+        bus, due = bus.result(), due.result()
 
     if weather:
         speak(weather)
     if agenda:
         speak(agenda)
+    if due:
+        speak(due)
     if bus:
         speak(bus)
     if f1:

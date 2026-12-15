@@ -54,7 +54,7 @@ def _strip_lore(reply: str, prompt: str) -> str:
 # that command — same single request, no extra round-trip.
 # Never reachable this way: anything that powers off, reboots or deletes.
 ROUTE_BLOCKED = {"shutdown", "restart", "sleep", "restart_jarvis", "recycle_bin",
-                 "clear_notes", "send_pending", "ai"}
+                 "clear_notes", "send_pending", "ai", "confirm", "mode_edit"}
 
 
 def _command_list() -> str:

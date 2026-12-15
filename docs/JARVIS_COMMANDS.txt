@@ -140,10 +140,25 @@
   "movie mode"       xprime.stream  +  aether.mom
   "anime mode"       AniWatch  +  Discord
   "normal mode"      Brave  +  Discord
+  "racing mode"      iRacing  +  Garage 61  +  Crew Chief  +  Moza,
+                     then the race setup (see RACING below)
 
   Tip: "mode" is flexible — "gaming session", "normal setup",
        "work setup" all work the same way.
   Tip: saying two mode names at once launches both simultaneously.
+
+  Closing a mode (closes its apps; websites stay open):
+  "close gaming mode" / "end work mode" / "I'm done gaming"
+
+  Your own modes (saved in %LOCALAPPDATA%\JARVIS\custom_modes.json):
+  "make a mode called study with vs code, packet tracer and youtube"
+  "create a chill mode with spotify and discord"
+  "change work mode to brave and spotify"   replaces a built-in too
+  "add spotify to chill mode" / "remove discord from chill mode"
+  "delete chill mode"                       a built-in comes back
+  "what modes do i have" / "what's in work mode"
+  Apps are any app JARVIS knows; sites are saved site names
+  (youtube, github…) or a web address ("github.com").
 
 ════════════════════════════════════════════════════════════════════
   MEDIA CONTROLS
@@ -856,3 +871,75 @@
   SoundSwitch:   must be running in the system tray for audio switching
 
 ════════════════════════════════════════════════════════════════════
+
+
+════════════════════════════════════════════════════════════════════
+  RACING  —  iRacing setup + live info
+════════════════════════════════════════════════════════════════════
+
+  Race setup — on "racing mode", and automatically when the iRacing
+  sim starts: opens Garage 61 / Crew Chief / Moza if they aren't
+  running, party mode on (wake word for every command, so the spotter
+  isn't taken as a command), Discord at 50 %, and your "racing"
+  playlist if nothing is playing. All undone when the sim closes or
+  you say "close racing mode". Settings: RACE_* in config.py.
+
+  "what's my position"          P4 (and class position in multiclass)
+  "how much fuel do i have"     Litres + laps left (learned lap by lap)
+  "gap to the car ahead"        Also "gap to the car behind" / "to the leader"
+  "what was my last lap"        Also "what's my best lap"
+  "how many laps are left"      Or time left in a timed session
+  "how many incidents do i have"
+
+════════════════════════════════════════════════════════════════════
+  GAMING  —  Do Not Disturb
+════════════════════════════════════════════════════════════════════
+
+  While any game runs (Steam games are detected automatically),
+  reminder pop-ups and deadline alerts are held instead of popping
+  over the game. When you quit, JARVIS reads them out together:
+  "While you were in iRacing, 2 things…". Timers and alarms still ring.
+  For Windows' own notifications: Settings → System → Notifications →
+  "Turn on do not disturb automatically" → "When playing a game".
+
+════════════════════════════════════════════════════════════════════
+  DEADLINES  —  assignments from Brightspace
+════════════════════════════════════════════════════════════════════
+
+  Set BRIGHTSPACE_ICS_URL in local_secrets.py (Brightspace →
+  Calendar → Subscribe → copy the link; two schools = two links
+  separated by a space). Without it, calendar events whose titles
+  look like coursework ("Assignment", "Lab", "Quiz"…) are used.
+
+  "what's due this week"        Next 7 days — also today / tomorrow /
+                                next week
+  "when's my next assignment due"
+  The morning briefing lists what's due in the next 3 days, and JARVIS
+  gives a spoken heads-up 24 hours before each deadline.
+
+════════════════════════════════════════════════════════════════════
+  NETWORKING STUDY
+════════════════════════════════════════════════════════════════════
+
+  Exact answers, worked out on this PC (never guessed by the AI):
+  "what's the subnet mask for a /27"      255.255.255.224, 30 hosts
+  "how many hosts in a slash 26"
+  "what's the cidr for 255.255.255.192"   slash 26
+  "network address of 10.1.2.77/20"       network, broadcast, usable range
+  "what's 192 in binary"                  also "in hex"
+  "convert 11000000 to decimal"           also hex → decimal
+
+  "quiz me on subnetting"   spoken quiz: answer out loud, "skip",
+                            "stop the quiz" for your score
+  "binary quiz"             binary ↔ decimal
+  Concepts ("explain OSPF areas") go to the AI as usual.
+
+════════════════════════════════════════════════════════════════════
+  APP UPDATES
+════════════════════════════════════════════════════════════════════
+
+  "check for updates" / "update my apps"
+      Lists apps with updates (winget), then asks — say "yes" /
+      "do it" to install, "no" to leave them. Python and the py
+      launcher are always skipped (JARVIS runs on them; WINGET_SKIP
+      in config.py). Some installers show an admin prompt.

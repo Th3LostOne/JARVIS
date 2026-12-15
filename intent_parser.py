@@ -2,8 +2,9 @@
 import re
 import difflib
 
+import modes
 from config import (
-    APP_NAMES, APP_MAP, SITE_MAP, FOLDER_MAP, SEQUENCES, DISCORD_VOICE_CHANNELS,
+    APP_NAMES, APP_MAP, SITE_MAP, FOLDER_MAP, DISCORD_VOICE_CHANNELS,
     TRANSLATE_LANGS, CURRENCY_NAMES, CRYPTO_IDS, MARKET_INDEXES, STEAM_GAMES, SPORTS_TEAMS, SPORTS_ALIASES, SPORTS_LEAGUE_WORDS,
     WHATSAPP_CONTACTS,
 )
@@ -490,10 +491,10 @@ def _discord_message_request(t: str):
 # ── Compound commands: "join gaming on discord and open league of legends" ──
 # Intents whose argument is free text: "and" inside them is part of the text.
 _TEXT_INTENTS = {"discord_message", "whatsapp", "note", "type_text", "translate", "reminder",
-                 "reminder_at", "remember_fact", "web_search", "define", "wikipedia"}
+                 "reminder_at", "remember_fact", "web_search", "define", "wikipedia", "mode_edit"}
 # Never fired as part of a compound — say these on their own.
 _NO_COMPOUND = {"ai", "shutdown", "restart", "sleep", "restart_jarvis", "recycle_bin",
-                "send_pending", "multi_sequence"}
+                "send_pending", "multi_sequence", "confirm", "app_updates"}
 _AND_SPLIT = re.compile(r"\s*,?\s+(?:and\s+then|and\s+also|and|then|also|plus)\s+|\s*,\s+(?=\w)")
 _LEAD_VERB = re.compile(r"^(open|close|launch|start|quit|kill|mute|unmute)\s+")
 
@@ -526,6 +527,148 @@ def split_compound(text: str) -> list | None:
             return None
         parts.append(p)
     return parts
+
+
+# ── Modes you make / close, racing telemetry, study, updates, deadlines ─────
+_MODE_NAME = r"([a-z0-9][a-z0-9' ]{0,24}?)"
+_IP = r"(\d{1,3}(?:\.\d{1,3}){3})"
+_RACE_INFO = [
+    (r"(?:what(?:'s|\s+is)\s+my\s+(?:race\s+|current\s+)?position|what\s+(?:position|place|pos)\s+am\s+i(?:\s+in)?"
+     r"|where\s+am\s+i\s+(?:running|placed|sitting)|what\s+p\s+am\s+i)", "position"),
+    (r"(?:how\s+much\s+fuel(?:\s+(?:do\s+i\s+have|have\s+i\s+got|is\s+left|left|do\s+i\s+have\s+left))?"
+     r"|fuel\s+(?:check|level|status|left)|how\s+many\s+laps\s+of\s+fuel(?:\s+(?:do\s+i\s+have|left|is\s+left))?"
+     r"|what(?:'s|\s+is)\s+my\s+fuel(?:\s+level)?|how\s+(?:far|long)\s+will\s+my\s+fuel\s+last)", "fuel"),
+    (r"(?:what(?:'s|\s+is)\s+(?:the\s+|my\s+)?)?gap\s+(?:to\s+)?(?:the\s+)?(?:car\s+|guy\s+|driver\s+)?"
+     r"(?:ahead|in\s+front)(?:\s+of\s+me)?|how\s+far\s+(?:ahead\s+is\s+the\s+car\s+in\s+front|behind\s+am\s+i)", "ahead"),
+    (r"(?:what(?:'s|\s+is)\s+(?:the\s+|my\s+)?)?gap\s+(?:to\s+)?(?:the\s+)?(?:car\s+|guy\s+|driver\s+)?behind(?:\s+me)?"
+     r"|how\s+far\s+(?:back\s+is\s+the\s+car\s+behind|ahead\s+am\s+i)", "behind"),
+    (r"(?:what(?:'s|\s+is)\s+(?:the\s+|my\s+)?)?gap\s+to\s+(?:the\s+)?(?:leader|lead|p1|first)", "leader"),
+    (r"(?:what\s+was\s+my|what(?:'s|\s+is)\s+my)\s+last\s+lap(?:\s+time)?|my\s+last\s+lap(?:\s+time)?", "last_lap"),
+    (r"(?:what(?:'s|\s+is)\s+my|what\s+was\s+my)\s+(?:best|fastest)\s+lap(?:\s+time)?|my\s+(?:best|fastest)\s+lap(?:\s+time)?", "best_lap"),
+    (r"how\s+many\s+laps\s+(?:are\s+)?(?:left|remaining|to\s+go)(?:\s+in\s+(?:the\s+)?(?:race|session))?"
+     r"|laps\s+(?:left|remaining|to\s+go)", "laps_left"),
+    (r"how\s+(?:much\s+time|long)\s+(?:is\s+)?(?:left|remaining)\s+in\s+(?:the\s+|this\s+)?(?:session|race|practice"
+     r"|qualifying|quali)|(?:session|race)\s+time\s+(?:left|remaining)", "time_left"),
+    (r"how\s+many\s+incidents(?:\s+(?:do\s+i\s+have|have\s+i\s+got|am\s+i\s+on))?|what(?:'s|\s+is)\s+my\s+incident"
+     r"(?:\s+count)?|incident\s+count|how\s+many\s+x\s+(?:do\s+i\s+have|am\s+i\s+on)", "incidents"),
+]
+
+
+def _mode_item_request(t: str):
+    """Create / change / extend / trim / delete / list / describe modes."""
+    if re.fullmatch(r"(?:what|which)\s+modes\s+(?:do\s+i\s+have|are\s+there|have\s+i\s+got|can\s+i\s+use)"
+                    r"|(?:list|show)\s+(?:me\s+)?(?:my\s+|all\s+(?:my\s+)?|the\s+)?modes|what\s+are\s+my\s+modes", t):
+        return ("mode_edit", "list", None, None)
+    m = (re.fullmatch(rf"(?:make|create|add|set\s+up|build|save)\s+(?:me\s+)?(?:a\s+)?(?:new\s+)?mode\s+"
+                      rf"(?:called|named)\s+{_MODE_NAME}\s+(?:with|that\s+opens|to\s+open|using|for)\s+(.+)", t)
+         or re.fullmatch(rf"(?:make|create|set\s+up|build|save)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:new\s+)?{_MODE_NAME}\s+mode\s+"
+                         rf"(?:with|that\s+opens|to\s+open|using|for)\s+(.+)", t)
+         or re.fullmatch(rf"(?:change|set|update|make)\s+(?:the\s+|my\s+)?{_MODE_NAME}\s+mode\s+(?:to|so\s+it)\s+(?:open\s+|opens\s+|be\s+)?(.+)", t))
+    if m:
+        return ("mode_edit", "create", m.group(1).strip(), m.group(2).strip())
+    m = re.fullmatch(rf"add\s+(.+?)\s+to\s+(?:the\s+|my\s+)?{_MODE_NAME}\s+mode", t)
+    if m:
+        return ("mode_edit", "add", m.group(2).strip(), m.group(1).strip())
+    m = re.fullmatch(rf"(?:remove|take|drop)\s+(.+?)\s+(?:from|out\s+of)\s+(?:the\s+|my\s+)?{_MODE_NAME}\s+mode", t)
+    if m:
+        return ("mode_edit", "remove", m.group(2).strip(), m.group(1).strip())
+    m = re.fullmatch(rf"(?:delete|forget|get\s+rid\s+of|remove)\s+(?:the\s+|my\s+)?{_MODE_NAME}\s+mode", t)
+    if m:
+        return ("mode_edit", "delete", m.group(1).strip(), None)
+    m = re.fullmatch(rf"what(?:'s|\s+is)\s+in\s+(?:the\s+|my\s+)?{_MODE_NAME}\s+mode"
+                     rf"|what\s+does\s+(?:the\s+|my\s+)?{_MODE_NAME}\s+mode\s+(?:open|do|launch)", t)
+    if m:
+        return ("mode_edit", "describe", (m.group(1) or m.group(2)).strip(), None)
+    return None
+
+
+def _close_mode_request(t: str):
+    all_m = modes.all_modes()
+    m = re.fullmatch(rf"(?:close|end|stop|exit|quit|shut\s+down|kill|turn\s+off|deactivate|disable|leave)\s+"
+                     rf"(?:the\s+|my\s+)?{_MODE_NAME}\s+(?:mode|session|setup)", t)
+    if m and modes.mode_key(m.group(1)) in all_m:
+        return ("close_sequence", modes.mode_key(m.group(1)))
+    m = re.fullmatch(r"(?:i'?m|i\s+am)\s+(?:done|finished|through)\s+(?:with\s+)?(?:the\s+|my\s+)?([a-z]+)(?:\s+(?:mode|session|for\s+now|for\s+today))?", t)
+    if m and modes.mode_key(m.group(1)) in all_m:
+        return ("close_sequence", modes.mode_key(m.group(1)))
+    return None
+
+
+def _study_request(t: str):
+    s = re.sub(r"\s*/\s*", " slash ", t)
+    if re.fullmatch(r"(?:stop|end|quit|finish|cancel)\s+(?:the\s+)?quiz", s):
+        return ("quiz", "stop", None)
+    m = (re.fullmatch(r"(?:start\s+(?:a\s+)?|give\s+me\s+a\s+|do\s+a\s+)?(subnet(?:ting)?|networking|binary)\s+quiz", s)
+         or re.fullmatch(r"(?:quiz|test)\s+me(?:\s+on\s+(subnet(?:ting|s)?|networking|binary|subnet\s+masks|ip\s+addressing))?", s))
+    if m:
+        return ("quiz", "start", m.group(1))
+    m = (re.fullmatch(r"(?:what(?:'s|\s+is)\s+(?:the\s+)?)?(?:subnet\s+)?mask\s+(?:for|of)\s+(?:a\s+)?slash\s+(\d{1,2})", s)
+         or re.fullmatch(r"what(?:'s|\s+is)\s+(?:a\s+)?slash\s+(\d{1,2})(?:\s+(?:mask|subnet|network|in\s+(?:subnet\s+)?mask))?", s)
+         or re.fullmatch(r"how\s+many\s+(?:usable\s+)?(?:hosts|addresses|ips|ip\s+addresses)\s+(?:are\s+)?(?:there\s+)?"
+                         r"(?:in|on|for)\s+(?:a\s+)?slash\s+(\d{1,2})(?:\s+(?:network|subnet))?", s)
+         or re.fullmatch(r"slash\s+(\d{1,2})\s+(?:subnet\s+)?mask", s))
+    if m:
+        return ("subnet", "mask", int(m.group(1)))
+    m = (re.fullmatch(rf"(?:what(?:'s|\s+is)\s+(?:the\s+)?)?(?:cidr|prefix)(?:\s+(?:length|notation))?\s+(?:for|of)\s+{_IP}", s)
+         or re.fullmatch(rf"what\s+(?:slash|prefix)\s+is\s+{_IP}", s)
+         or re.fullmatch(rf"convert\s+{_IP}\s+to\s+(?:cidr|a\s+prefix|slash\s+notation)", s))
+    if m:
+        return ("subnet", "cidr", m.group(1))
+    m = re.search(rf"{_IP}\s+slash\s+(\d{{1,2}})\b", s) or re.search(rf"{_IP}\s+(?:mask\s+)?(255\.\d{{1,3}}\.\d{{1,3}}\.\d{{1,3}})", s)
+    if m and _has_any(s, ("network", "broadcast", "subnet", "range", "hosts", "address", "addresses",
+                          "calculate", "break down", "info", "first", "last", "usable")):
+        return ("subnet", "net", f"{m.group(1)}/{m.group(2)}")
+    m = re.fullmatch(r"(?:what(?:'s|\s+is)\s+|convert\s+)?(\d{1,10})\s+(?:in|to|into)\s+(binary|hex(?:adecimal)?)", s)
+    if m:
+        return ("base_convert", m.group(1), "bin" if m.group(2) == "binary" else "hex")
+    m = re.fullmatch(r"(?:what(?:'s|\s+is)\s+|convert\s+)?(?:binary\s+)?([01]{2,32})(?:\s+binary)?\s+(?:in|to|into)\s+decimal", s)
+    if m:
+        return ("base_convert", m.group(1), "dec_from_bin")
+    m = re.fullmatch(r"(?:what(?:'s|\s+is)\s+|convert\s+)?(?:hex\s+)?(?:0x)?([0-9a-f]{1,8})(?:\s+hex)?\s+(?:in|to|into)\s+decimal", s)
+    if m and (re.search(r"\bhex\b|0x", s) or re.search(r"[a-f]", m.group(1))):
+        return ("base_convert", m.group(1), "dec_from_hex")
+    return None
+
+
+def _new_feature_intents(t: str):
+    if re.fullmatch(r"(?:yes|yeah|yep|yup|sure|ok(?:ay)?|do\s+it|go\s+ahead|go\s+for\s+it|yes\s+please|please\s+do"
+                    r"|update\s+them|install\s+them|yes\s+do\s+it|yes\s+update\s+them|sounds\s+good)(?:\s+please)?", t):
+        return ("confirm", True)
+    if re.fullmatch(r"(?:no|nope|nah|no\s+thanks|no\s+thank\s+you|not\s+now|leave\s+them|skip\s+it|don't\s+update"
+                    r"(?:\s+them)?|never\s*mind)", t):
+        return ("confirm", False)
+    r = _mode_item_request(t) or _close_mode_request(t)
+    if r:
+        return r
+    for rx, what in _RACE_INFO:
+        if re.fullmatch(rx, t):
+            return ("race_info", what)
+    r = _study_request(t)
+    if r:
+        return r
+    if re.fullmatch(r"(?:check\s+for|look\s+for|are\s+there\s+(?:any\s+)?|any)\s+(?:app\s+|software\s+|program\s+)?updates"
+                    r"(?:\s+(?:for\s+my\s+apps|available))?|do\s+(?:any\s+of\s+)?my\s+apps\s+need\s+(?:updating|updates|to\s+be\s+updated)"
+                    r"|(?:what|which)\s+apps\s+(?:need\s+updating|need\s+updates|are\s+out\s+of\s+date|have\s+updates)", t):
+        return ("app_updates", "check")
+    if re.fullmatch(r"(?:update|upgrade)\s+(?:all\s+)?(?:of\s+)?(?:my\s+|the\s+)?(?:apps|programs|software|applications)"
+                    r"|update\s+everything|install\s+(?:the\s+|all\s+)?(?:app\s+)?updates", t):
+        return ("app_updates", "update")
+    due = r"(?:due|owed)"
+    if re.fullmatch(rf"(?:what(?:'s|\s+is)|is\s+anything|do\s+i\s+have\s+anything|anything)\s+{due}\s+today", t):
+        return ("deadlines", "today")
+    if re.fullmatch(rf"(?:what(?:'s|\s+is)|is\s+anything|do\s+i\s+have\s+anything|anything)\s+{due}\s+tomorrow", t):
+        return ("deadlines", "tomorrow")
+    if re.fullmatch(rf"(?:what(?:'s|\s+is)|is\s+anything|do\s+i\s+have\s+anything|anything)\s+{due}\s+next\s+week", t):
+        return ("deadlines", "next_week")
+    if re.fullmatch(r"when(?:'s|\s+is)\s+(?:my\s+|the\s+)?next\s+(?:assignment|deadline|thing|lab|quiz|project)(?:\s+due)?"
+                    r"|what(?:'s|\s+is)\s+(?:my\s+)?next\s+(?:assignment|deadline)", t):
+        return ("deadlines", "next")
+    if re.fullmatch(rf"(?:what(?:'s|\s+is)|is\s+anything|do\s+i\s+have\s+anything|anything)\s+{due}(?:\s+(?:this\s+week|soon))?"
+                    r"|(?:what|which)\s+(?:assignments|homework|deadlines|labs)\s+(?:do\s+i\s+have|are\s+(?:due|coming\s+up))(?:\s+this\s+week)?"
+                    r"|(?:any|do\s+i\s+have\s+any)\s+(?:assignments|homework|deadlines)(?:\s+due)?(?:\s+this\s+week)?"
+                    r"|(?:my\s+)?upcoming\s+(?:deadlines|assignments)|(?:list\s+|read\s+)?my\s+deadlines", t):
+        return ("deadlines", "week")
+    return None
 
 
 def parse_intent(text: str) -> tuple:
@@ -608,6 +751,10 @@ def parse_intent(text: str) -> tuple:
     if _bus:
         return _bus
 
+    _new = _new_feature_intents(t)
+    if _new:
+        return _new
+
     _MODE_SYNONYMS = ["mode", "time", "session", "setup", "settings", "screen"]
 
     def _seq_matches(seq, text):
@@ -622,7 +769,7 @@ def parse_intent(text: str) -> tuple:
                 return True
         return False
 
-    matched_sequences = [seq for seq in SEQUENCES if _seq_matches(seq, t)]
+    matched_sequences = [seq for seq in modes.all_modes() if _seq_matches(seq, t)]
     if len(matched_sequences) > 1:
         return ("multi_sequence", matched_sequences)
     elif len(matched_sequences) == 1:
