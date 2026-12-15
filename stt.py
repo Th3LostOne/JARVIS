@@ -74,7 +74,8 @@ def engine() -> str:
 
 def _clean(text: str) -> str:
     t = text.lower().strip()
-    t = re.sub(r"(?<!\d)\.|\.(?!\d)|[,!?;\"“”]", " ", t)   # keep 3.5
+    t = re.sub(r"\b([ap])\.\s?m\b\.?", r"\1m", t)            # "7 p.m." → "7 pm"
+    t = re.sub(r"\.(?!\w)|[,!?;\"“”]", " ", t)          # keep 3.5 and example.com
     t = re.sub(r"(?<!\d):|:(?!\d)", " ", t)                # keep 12:30
     return re.sub(r"\s+", " ", t).strip()
 

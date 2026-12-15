@@ -439,6 +439,40 @@ def _check_services(rep: Report) -> None:
     except ImportError:
         rep.add(INFO, "iRacing telemetry", "pyirsdk not installed (optional)",
                 "py -3.10 -m pip install pyirsdk")
+    try:
+        from handlers.screen import ocr_available
+        rep.add(OK if ocr_available() else WARN, "Screen reading (OCR)",
+                "Windows OCR ready" if ocr_available() else "unavailable",
+                "" if ocr_available() else "Run the installer (winrt OCR packages)")
+    except Exception as e:
+        rep.add(WARN, "Screen reading (OCR)", f"check failed ({type(e).__name__})")
+    try:
+        import youtube_transcript_api  # noqa: F401
+        rep.add(OK, "Video summaries", "youtube-transcript-api installed")
+    except ImportError:
+        rep.add(INFO, "Video summaries", "youtube-transcript-api not installed — pages only")
+    try:
+        from handlers.sensors import main_gpu, short_gpu_name
+        g = main_gpu()
+        rep.add(OK if g else INFO, "GPU temperature",
+                f"{short_gpu_name(g['name'])} at {g['temp']:.0f}°C" if g else "driver doesn't report one")
+    except Exception as e:
+        rep.add(INFO, "GPU temperature", f"unreadable ({type(e).__name__})")
+    try:
+        from hwtemps import cpu_info
+        c, cname = cpu_info()
+        rep.add(OK if c is not None else INFO, "CPU temperature",
+                f"{cname or 'CPU'} at {c:.0f}°C" if c is not None else
+                "not available — LibreHardwareMonitor not running (or its web server is off)",
+                "" if c is not None else "Start LibreHardwareMonitor as admin (Options → Remote Web Server)")
+    except Exception as e:
+        rep.add(INFO, "CPU temperature", f"unreadable ({type(e).__name__})")
+    try:
+        from handlers.layouts import _load as _layouts
+        lay = _layouts()
+        rep.add(OK, "Window layouts", f"{len(lay)} saved" + (f": {', '.join(lay)}" if lay else ""))
+    except Exception as e:
+        rep.add(WARN, "Window layouts", f"check failed ({type(e).__name__})")
     rep.add(OK if shutil.which("winget") else INFO, "App updates",
             "winget available" if shutil.which("winget") else "winget not found (App Installer)")
     try:
@@ -487,7 +521,8 @@ def _check_runtime(rep: Report) -> None:
     import hud_bridge
     names = {t.name: t for t in threading.enumerate()}
     for tname, what in (("listen-watchdog", "Voice listener"), ("tts-worker", "Voice output worker"),
-                        ("discord-presence", "Discord call detector"), ("game-watch", "Game detector")):
+                        ("discord-presence", "Discord call detector"), ("game-watch", "Game detector"),
+                        ("clipboard-watch", "Clipboard history")):
         alive = tname in names and names[tname].is_alive()
         rep.add(OK if alive else FAIL, what, "running" if alive else "NOT RUNNING",
                 "" if alive else "Say “restart jarvis” (or tray → Restart JARVIS)")

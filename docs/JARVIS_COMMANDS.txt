@@ -943,3 +943,50 @@
       "do it" to install, "no" to leave them. Python and the py
       launcher are always skipped (JARVIS runs on them; WINGET_SKIP
       in config.py). Some installers show an admin prompt.
+
+════════════════════════════════════════════════════════════════════
+  SCREEN, PAGES & CLIPBOARD
+════════════════════════════════════════════════════════════════════
+
+  Screen text — Windows' own text recognition, on this PC:
+  "read this window"                 Reads the focused window aloud
+  "read what's on my screen"         The whole monitor it's on
+  "copy the text from this window"   Text you can't select → clipboard
+  "explain this error"               The AI explains what's on screen
+  "summarize my screen"
+
+  Brave tab summaries (local AI):
+  "summarize this page"              The open tab's text
+  "summarize this video"             A YouTube video, from its captions
+  "what's this video about"
+  Pages behind a login (Brightspace) are read from the screen instead.
+
+  Clipboard history — last 20 copies, memory only, never saved.
+  Password-manager copies are skipped (same rule as Win+V):
+  "what did i copy before that"      "read my clipboard history"
+  "paste the second last thing"      "copy back the 3rd thing i copied"
+  "clear clipboard history"
+
+════════════════════════════════════════════════════════════════════
+  AUDIO DEVICE, TEMPERATURES, WINDOW LAYOUTS
+════════════════════════════════════════════════════════════════════
+
+  "switch to my headphones"          Also speakers, monitor, arctis, chat…
+  "use the speakers"                 Names: AUDIO_DEVICE_ALIASES in config.py
+  "what audio device am i using"
+  "switch audio"                     Still cycles devices (SoundSwitch)
+
+  "how hot is my gpu"                Any GPU brand, no extra software
+  "what's my cpu temp"               Needs LibreHardwareMonitor running as
+                                     admin, with Options → Remote Web Server
+                                     on (127.0.0.1:8085). Windows doesn't
+                                     expose CPU temperature on its own.
+  "my temps"                         Both
+  If your GPU passes 85 °C during a game (GPU_HOT_C), you're told
+  after the game, not during it.
+
+  "save this layout as study"        Remembers every window's monitor,
+                                     position and size
+  "restore my study layout"          Puts them back
+  "what layouts do i have" / "delete the study layout"
+  A layout named after a mode is applied whenever that mode opens.

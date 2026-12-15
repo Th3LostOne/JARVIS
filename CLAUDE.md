@@ -48,6 +48,8 @@ Jarvis/
 ├── game_watch.py          # Detects a running game (GAME_PROCS / Steam RunningAppID): holds
 │                          #   reminders + alerts, iRacing → race setup + telemetry
 ├── modes.py               # all_modes() = SEQUENCES + voice-made modes (custom_modes.json)
+├── hwtemps.py             # GPU (D3DKMT) / CPU (LibreHardwareMonitor web server 127.0.0.1:8085) temps — no project imports,
+│                          #   shared by handlers/sensors.py and hud_app.py's THERMALS gauges
 │
 # ── Command Handlers ─────────────────────────────────────────────────────────
 ├── handlers/
@@ -73,6 +75,12 @@ Jarvis/
 │   ├── racing.py          # race setup/restore (RACE_* in config) + live iRacing info (pyirsdk)
 │   ├── study.py           # subnet maths, binary/hex, spoken subnetting quiz (state.quiz)
 │   ├── updates.py         # winget app updates; installs only after "yes" (state.pending_action)
+│   ├── sensors.py         # "how hot is my gpu" — speaks hwtemps.py readings
+│   │                      #   (CPU temp needs LibreHardwareMonitor 0.9.6+ running as admin, PawnIO driver,
+│   │                      #    web server on 127.0.0.1 — it no longer publishes WMI)
+│   ├── clipboard.py       # clipboard history (clipboard-watch thread, memory only, honours exclude flags)
+│   ├── screen.py          # Windows OCR of window/screen; Brave tab URL (UIA) → page/captions → AI summary
+│   ├── layouts.py         # save/restore window placements; auto-applied when a same-named mode opens
 │   ├── notes.py           # note/read/clear notes (plain text file)
 │   └── misc.py            # math, unit convert, define, Wikipedia, news, jokes, random
 │
@@ -118,6 +126,7 @@ OneDrive-synced repo — never build a runtime path from `BASE_DIR`:
 ├── .game_active           # game_watch heartbeat; timer_app holds reminder pop-ups while it's fresh
 ├── .held_reminders.json   # reminders that fired mid-game, read out when the game closes
 ├── custom_modes.json      # modes made by voice
+├── layouts.json           # saved window layouts
 ├── .deadline_alerts.json  # deadlines already announced
 ```
 
@@ -146,6 +155,7 @@ ducking         ← config
 tts             ← config, state, logging_config, hud_bridge, ducking
 command_catalog ← (nothing; selftest() lazily imports intent_parser)
 modes           ← config, paths
+hwtemps         ← (nothing)
 intent_parser   ← config, modes
 presence        ← state, logging_config
 handlers/*      ← config, state, tts, logging_config, modes  (never import each other at load;
@@ -179,7 +189,7 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **Command Center catalog**: when adding/renaming a voice command, update `command_catalog.py` too (the AI router learns it from there automatically) and run `py -3.10 -c "import command_catalog as c; raise SystemExit(c.selftest())"` — it checks every listed phrase routes to its declared intent.
 - **HUD full screen** is native (strip WS_CAPTION, SetWindowPos to the monitor rect). Tk 8.6's `-fullscreen` always fills the *primary* monitor. Target monitor = EDID code in `hud_app.TARGET_MONITOR_IDS` (HP = `HPN`/`HWP`).
 - **Crash handling** lives in `logging_config.py`: `threading.excepthook` + `sys.excepthook` log CRITICAL with traceback → `_CrashReportHandler` writes `crash_reports/`. `recent_problems()` is an in-memory WARNING+ buffer (diagnostics reads that, never `jarvis.log`). Deliberate exits must call `end_session()` first, or the next start reports a crash.
-- **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`, `game-watch`, `deadline-watch`).
+- **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`, `game-watch`, `deadline-watch`, `clipboard-watch`).
 - **Wake word** matching is whole-word over `config.WAKE_ALIASES` (common STT mishearings) via `voice_listener._wake_command()`.
 - **Discord messages** drive the desktop app (no user-account API; never use a user token — against Discord ToS). Send only if the window title still matches the chat the draft was typed into. `send_pending` dispatches on `pending_message["app"]`.
 - **Messaging apps need the foreground**: WhatsApp Desktop (WinUI + WebView2) and Discord ignore UIA `SetValue` and posted key messages while in the background (tested). Wrap typing in `winfocus.borrowed(hwnd)` so focus returns to the user's window/game. A true background path needs `--remote-debugging-port` on those apps, which exposes the logged-in session to any local process — not done without the user's say-so.
@@ -193,6 +203,10 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **Confirmations**: actions that need a spoken yes go in `state.pending_action`; "yes"/"do it"
   parse to `confirm`, which falls through to the AI when nothing is pending. A bare "yes" never
   sends a drafted message — only "send it" does.
+- **Clipboard history** never touches disk and skips copies flagged ExcludeClipboardContentFromMonitorProcessing /
+  CanIncludeInClipboardHistory=0 (password managers). Keep it that way.
+- **Screen capture** (OCR, layouts) sets per-thread per-monitor DPI awareness first; without it rectangles are
+  wrong on scaled monitors. Ollama prompts with page text stay under ~8,000 chars (default context).
 - **No `eval()`**: `handlers/misc.py` uses a hand-rolled AST evaluator for math; includes DoS guard on exponent size.
 
 ---

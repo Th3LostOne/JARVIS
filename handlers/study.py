@@ -179,6 +179,11 @@ _STOP_RX = re.compile(r"(?:stop|end|quit|finish|cancel|exit)(?:\s+(?:the|this))?
 _SKIP_RX = re.compile(r"(?:skip|pass|next(?:\s+one)?|i\s+don'?t\s+know|no\s+idea|give\s+up|tell\s+me)")
 
 
+_ANSWER_FILLER = set("""it its it's is the answer i think maybe um uh er erm that's thats
+    slash dot point oh hosts host usable bits bit prefix mask subnet network address a an
+    would be so ok okay well hmm guess""".split())
+
+
 def quiz_active() -> bool:
     q = state.quiz
     if q and time.time() - q["at"] > QUIZ_TIMEOUT:
@@ -195,7 +200,13 @@ def is_quiz_reply(text: str) -> bool:
     if _STOP_RX.fullmatch(t) or _SKIP_RX.fullmatch(t):
         return True
     expected = state.quiz["current"]["a"]
-    return bool(_normalise(t, expected)) and len(t.split()) <= 12
+    if not _normalise(t, expected):
+        return False
+    # "set a timer for 5 minutes" has a number in it but isn't an answer: allow only
+    # answer-ish filler around the numbers ("I think it's slash 24", "62 hosts").
+    words = _words_to_digits(re.sub(r"[^a-z0-9./ ]", " ", t.replace("/", " / "))).split()
+    extra = [w for w in words if not re.fullmatch(r"[\d./]+", w) and w not in _ANSWER_FILLER]
+    return len(extra) <= 1
 
 
 def _ask_next() -> None:

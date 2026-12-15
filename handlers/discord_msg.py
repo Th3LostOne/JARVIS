@@ -93,6 +93,25 @@ def switcher_query(target: str) -> tuple:
     return "@" + t, t
 
 
+def chat_from_title(title: str) -> str:
+    """The open chat's name from Discord's window title, as shown there:
+    "@alex - Discord" / "Discord | @alex" → "alex";
+    "#general | My Server - Discord" / "Discord | #general | My Server" → "general"."""
+    t = re.sub(r"^\s*(?:\(\d+\)|[•●])\s*", "", title or "")          # unread badge
+    t = re.sub(r"\s+-\s+Discord\s*$", "", t)
+    t = re.sub(r"^\s*Discord\s*\|\s*", "", t)
+    if not t or t.strip().lower() == "discord":
+        return ""
+    return t.split(" | ")[0].strip().lstrip("@#").strip()
+
+
+def _same_chat(label: str, title: str) -> bool:
+    """Exact (case/punctuation-blind) match of the open chat to the one asked for —
+    "alex" must not accept "alexander"."""
+    norm = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
+    return bool(norm(label)) and norm(label) == norm(chat_from_title(title))
+
+
 def _open_chat(hwnd: int, query: str) -> None:
     _tap(_VK_CONTROL, _VK_K)               # quick switcher
     time.sleep(0.4)
@@ -123,8 +142,7 @@ def handle_discord_message(target: str, text: str | None) -> None:
                 # Discord titles the window after the open chat ("@alex - Discord",
                 # "#general | Server - Discord"); if that didn't change to something with
                 # the name in it, the switcher didn't find them — never type into a random chat.
-                key = re.sub(r"[^a-z0-9]", "", label)
-                if key not in re.sub(r"[^a-z0-9]", "", after.lower()):
+                if not _same_chat(label, after):
                     log.info(f"Discord: switcher for {query!r} landed on {after!r} (was {before!r}).")
                     _tap(0x1B)                           # Esc: close the switcher if still open
                     problem = f"I couldn't find {label} on Discord."
@@ -139,9 +157,10 @@ def handle_discord_message(target: str, text: str | None) -> None:
     if not text:
         speak(f"Here's your chat with {label}.")
         return
-    state.pending_message = {"app": "discord", "to": label, "text": text,
+    shown = chat_from_title(after) or label
+    state.pending_message = {"app": "discord", "to": shown, "text": text,
                              "title": after, "at": time.time()}
-    speak(f"Discord message to {label}: {text}. Say send it, or cancel.")
+    speak(f"Discord message to {shown}: {text}. Say send it, or cancel.")
     log.info(f"Discord draft to {label} ({len(text)} chars) — awaiting confirmation.")
 
 

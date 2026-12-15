@@ -29,7 +29,7 @@ _SYSTEM_PROMPT_BASE = (
 # llama3 hears "JARVIS" and drifts into Marvel role-play despite the prompt, so
 # replies are scrubbed too — unless the user actually asked about that stuff.
 _LORE_RE = re.compile(
-    r"\b(?:(?:tony|howard|mr\.?|mister)\s+stark|stark\s+(?:industries|tower|expo)|tony|iron\s*-?\s*man|marvel|mcu|avengers?|arc\s+reactor|pepper\s+potts"
+    r"\b(?:(?:tony|howard|mr\.?|mister)\s+stark|stark\s+(?:industries|tower|expo)|iron\s*-?\s*man|marvel\s+(?:studios|comics|cinematic|universe|movies?)|mcu|avengers?|arc\s+reactor|pepper\s+potts"
     r"|ultron|rhodey|happy\s+hogan|thanos|infinity\s+stones?)\b",
     re.IGNORECASE,
 )
@@ -54,7 +54,11 @@ def _strip_lore(reply: str, prompt: str) -> str:
 # that command — same single request, no extra round-trip.
 # Never reachable this way: anything that powers off, reboots or deletes.
 ROUTE_BLOCKED = {"shutdown", "restart", "sleep", "restart_jarvis", "recycle_bin",
-                 "clear_notes", "send_pending", "ai", "confirm", "mode_edit"}
+                 "clear_notes", "send_pending", "ai", "confirm", "mode_edit",
+                 "layout", "clip_history",
+                 # closes or deletes things — only when you say it yourself
+                 "close_app", "close_sequence", "forget_fact", "tab_close_current",
+                 "tab_close_others", "tab_close_named"}
 
 
 def _command_list() -> str:

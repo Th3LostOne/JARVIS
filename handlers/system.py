@@ -1004,16 +1004,100 @@ def handle_open_clips() -> None:
     os.startfile(folder)
 
 
+def _output_devices() -> list:
+    """[(id, friendly name)] of active playback devices."""
+    import comtypes
+    from pycaw.pycaw import AudioUtilities
+    comtypes.CoInitialize()
+    out = []
+    for d in AudioUtilities.GetAllDevices():
+        try:
+            if d.id.startswith("{0.0.0.") and str(d.state).endswith("Active") and d.FriendlyName:
+                out.append((d.id, d.FriendlyName))
+        except Exception:
+            continue
+    return out
+
+
+def _default_output_id() -> str | None:
+    import comtypes
+    from comtypes import CLSCTX_ALL, CoCreateInstance, GUID
+    from pycaw.pycaw import IMMDeviceEnumerator
+    comtypes.CoInitialize()
+    enum = CoCreateInstance(GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}"), IMMDeviceEnumerator, CLSCTX_ALL)
+    return enum.GetDefaultAudioEndpoint(0, 1).GetId()       # eRender, eMultimedia
+
+
+def _device_label(name: str) -> str:
+    """'Headphones (SteelSeries Arctis Pro Game)' → 'Arctis Pro Game headphones'."""
+    m = re.match(r"(.+?)\s*\((.+)\)$", name)
+    if not m:
+        return name
+    kind, dev = m.group(1).strip(), m.group(2).strip()
+    dev = re.sub(r"^(?:SteelSeries|Realtek\(R\)|AMD|NVIDIA|Sony)\s+", "", dev)
+    dev = re.sub(r"\s*(?:High Definition Audio Device|Audio)$", "", dev).strip()
+    kind_l = kind.lower()
+    mon = re.match(r"^\d+\s*-\s*(.+)", kind)            # "2 - MSI MAG275CQF" (a monitor's speakers)
+    if mon:
+        return f"{mon.group(1).strip()} monitor"
+    return f"{dev} {kind_l}" if dev else kind_l
+
+
+def match_output_device(spoken: str, devices: list) -> tuple | None:
+    """Best (id, name) for "headphones", "speakers", "arctis", "the monitor"…"""
+    from config import AUDIO_DEVICE_ALIASES
+    s = re.sub(r"^(?:the|my)\s+", "", spoken.lower().strip())
+    s = re.sub(r"\s+(?:speakers?|audio|output)$", "", s) if s not in ("speaker", "speakers") else s
+    want = AUDIO_DEVICE_ALIASES.get(s, s)
+    words = [w for w in re.split(r"\W+", want.lower()) if w]
+    if not words:
+        return None
+    def score(dev):
+        n = dev[1].lower()
+        hits = sum(1 for w in words if re.search(rf"\b{re.escape(w.rstrip('s'))}", n))
+        return (hits, "game" in n, -len(n))      # Arctis "Game" over "Chat"; shorter names win ties
+    best = max(devices, key=score, default=None)
+    return best if best and score(best)[0] else None
+
+
 def handle_audio_switch(device: str | None = None) -> None:
-    speak("Switching audio.")
-    if device:
-        log.info(f"Audio switch: specific device '{device}' requested but not supported; cycling instead.")
-    user32 = ctypes.windll.user32
-    user32.keybd_event(VK_ALT, 0, KEYEVENTF_KEYDOWN, 0)
-    user32.keybd_event(VK_F11, 0, KEYEVENTF_KEYDOWN, 0)
-    user32.keybd_event(VK_F11, 0, KEYEVENTF_KEYUP,   0)
-    user32.keybd_event(VK_ALT, 0, KEYEVENTF_KEYUP,   0)
-    log.info("Audio switch triggered via Alt+F11 (SoundSwitch hotkey).")
+    if not device:
+        speak("Switching audio.")
+        user32 = ctypes.windll.user32
+        user32.keybd_event(VK_ALT, 0, KEYEVENTF_KEYDOWN, 0)
+        user32.keybd_event(VK_F11, 0, KEYEVENTF_KEYDOWN, 0)
+        user32.keybd_event(VK_F11, 0, KEYEVENTF_KEYUP,   0)
+        user32.keybd_event(VK_ALT, 0, KEYEVENTF_KEYUP,   0)
+        log.info("Audio switch triggered via Alt+F11 (SoundSwitch hotkey).")
+        return
+    try:
+        devices = _output_devices()
+        hit = match_output_device(device, devices)
+        if not hit:
+            names = ", ".join(_device_label(n) for _, n in devices[:5])
+            speak(f"I don't have an audio device called {device}. You have: {names}.")
+            return
+        from pycaw.pycaw import AudioUtilities
+        from pycaw.constants import ERole
+        if hit[0] == _default_output_id():
+            speak(f"You're already on the {_device_label(hit[1])}.")
+            return
+        AudioUtilities.SetDefaultDevice(hit[0], [ERole.eConsole, ERole.eMultimedia])
+        speak(f"Switched to the {_device_label(hit[1])}.")
+        log.info(f"Audio output → {hit[1]}")
+    except Exception as e:
+        log.error(f"Audio switch to {device!r} failed: {type(e).__name__}: {e}")
+        speak("I couldn't switch the audio device.")
+
+
+def handle_audio_which() -> None:
+    try:
+        cur = _default_output_id()
+        name = next((n for i, n in _output_devices() if i == cur), None)
+    except Exception as e:
+        log.warning(f"Audio device lookup failed: {e}")
+        name = None
+    speak(f"Sound is going to the {_device_label(name)}." if name else "I couldn't tell which device is playing.")
 
 
 # â”€â”€ Uptime / running apps / last screenshot â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

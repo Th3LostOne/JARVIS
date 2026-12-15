@@ -5,7 +5,8 @@ hud_app.py — JARVIS Command Center.
 Iron-Man-style HUD. Centre: a rotating 3D neural-network globe (neurons on a
 sphere, synapses between them, signals travelling the links) inside a HUD
 bezel — it spins faster, fires more and lights its voice ring while JARVIS
-speaks. Left: module navigation + telemetry. Right: searchable command list.
+speaks. Left: module navigation + telemetry (CPU/RAM, GPU/CPU temperature via
+hwtemps.py on a background thread). Right: searchable command list.
 Launched only on request — "Jarvis, show commands" or the tray menu — never
 by the wake word alone.
 
@@ -26,6 +27,7 @@ import os
 import random
 import re
 import sys
+import threading
 import time
 import tkinter as tk
 from collections import deque
@@ -599,6 +601,10 @@ class CommandCenter:
         except ImportError:
             self.psutil = None
 
+        # GPU / CPU temperature, read off the UI thread (WMI can take a moment).
+        self.temps = {"gpu": None, "gpu_name": "", "fan": 0, "cpu": None}
+        threading.Thread(target=self._temp_loop, daemon=True, name="hud-temps").start()
+
         root.title(TITLE)
         root.configure(bg=BG)
         try:
@@ -783,7 +789,7 @@ class CommandCenter:
                        font=self.f_head, anchor="w")
         cv.create_text(ix0, top + px(48), text="FILTER THE DATABASE BY SYSTEM",
                        fill=TEXT_DIM, font=self.f_sub, anchor="w")
-        tele_h = px(150)
+        tele_h = px(262)
         n_nav = len(self.categories) + 1
         nav_top = top + px(68)
         nav_bot = bot - tele_h - px(10)
@@ -806,6 +812,16 @@ class CommandCenter:
                                     font=self.f_clock)
         self.date = cv.create_text(ix0 + gw * 2.5, gy + px(20), text="", fill=TEXT_DIM,
                                    font=self.f_label)
+        ty2 = gy + px(52)
+        cv.create_line(ix0, ty2, ix1, ty2, fill=GRID)
+        cv.create_text(ix0, ty2 + px(14), text="THERMALS", fill=CYAN_DIM, font=self.f_label, anchor="w")
+        gy2 = ty2 + px(74)
+        self.g_gtemp = self._gauge(ix0 + gw * 0.5, gy2, "GPU °C")
+        self.g_ctemp = self._gauge(ix0 + gw * 1.5, gy2, "CPU °C")
+        self.gpu_name = cv.create_text(ix0 + gw * 2.5, gy2 - px(4), text="", fill=CYAN_HI,
+                                       font=self.f_gauge, width=gw, anchor="s", justify="center")
+        self.gpu_fan = cv.create_text(ix0 + gw * 2.5, gy2 + px(4), text="", fill=TEXT_DIM,
+                                      font=self.f_label, width=gw, anchor="n", justify="center")
 
         # ── Right: command database ──────────────────────────────────────────
         self._panel(R0, top, R1, bot)
@@ -860,6 +876,40 @@ class CommandCenter:
         col = CYAN if pct < 70 else AMBER if pct < 90 else RED
         self.cv.itemconfigure(val, extent=-270 * pct / 100, outline=col)
         self.cv.itemconfigure(txt, text=f"{pct:.0f}%")
+
+    def _set_temp(self, g, c):
+        """Temperature gauge: 0–100 °C arc, amber from 70, red from 85."""
+        val, txt = g
+        if c is None:
+            self.cv.itemconfigure(val, extent=0)
+            self.cv.itemconfigure(txt, text="--")
+            return
+        col = CYAN if c < 70 else AMBER if c < 85 else RED
+        self.cv.itemconfigure(val, extent=-270 * min(max(c, 0), 100) / 100, outline=col)
+        self.cv.itemconfigure(txt, text=f"{c:.0f}°")
+
+    def _temp_loop(self):
+        try:
+            import hwtemps
+        except Exception:
+            return
+        try:
+            import pythoncom
+            pythoncom.CoInitialize()             # WMI (CPU temperature) needs COM on this thread
+        except ImportError:
+            pass
+        while True:
+            try:
+                g = hwtemps.main_gpu()
+                self.temps.update(gpu=g["temp"] if g else None, fan=g["fan"] if g else 0,
+                                  gpu_name=hwtemps.short_gpu_name(g["name"]) if g else "")
+            except Exception:
+                self.temps.update(gpu=None)
+            try:
+                self.temps["cpu"] = hwtemps.cpu_temp()
+            except Exception:
+                self.temps["cpu"] = None
+            time.sleep(3)
 
     # ── module navigation ─────────────────────────────────────────────────────
     def _draw_nav(self):
@@ -1254,6 +1304,14 @@ class CommandCenter:
             if self.psutil:
                 self._set_gauge(self.g_cpu, self.psutil.cpu_percent(interval=None))
                 self._set_gauge(self.g_ram, self.psutil.virtual_memory().percent)
+            t = self.temps
+            self._set_temp(self.g_gtemp, t["gpu"])
+            self._set_temp(self.g_ctemp, t["cpu"])
+            self.cv.itemconfigure(self.gpu_name, text=t["gpu_name"] or "GPU")
+            fan = (f"FAN {t['fan']:,} RPM" if t["fan"] else "FAN IDLE") if t["gpu"] is not None else ""
+            if t["cpu"] is None:
+                fan += ("\n" if fan else "") + "CPU TEMP: START\nLIBREHARDWAREMONITOR"
+            self.cv.itemconfigure(self.gpu_fan, text=fan)
             self._apply_status()       # lets a stale "speaking" flag fall back to standby
         if reschedule:
             self.root.after(1000, self._tick_stats)

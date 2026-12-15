@@ -64,7 +64,18 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 - Live iRacing info by voice: position, fuel and laps left, gap ahead/behind, last and best
   lap, laps or time left, incidents (pyirsdk, local).
 - Do Not Disturb while any game runs: reminder pop-ups and deadline alerts wait, then are
-  read out when you quit.
+  read out when you quit. A GPU that ran hot during the game is mentioned afterwards.
+- Window layouts: "save this layout as study"; a layout named after a mode is restored
+  whenever that mode opens.
+
+### Screen, pages and clipboard
+
+- "Read this window", "copy the text from this window", "explain this error": Windows'
+  built-in OCR, on this PC.
+- "Summarize this page" / "summarize this video": the open Brave tab (YouTube via captions),
+  summarised by the local AI.
+- Clipboard history: "what did I copy before that", "paste the second last thing"
+  (memory only; password-manager copies skipped).
 
 ### Media
 
@@ -135,6 +146,8 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 - Party mode: follow-up listening switches off automatically during Discord calls.
 - "Check for updates": apps with updates (winget), installed only after you say yes;
   Python is always skipped.
+- "Switch to my headphones" / "use the speakers": output device by name.
+  "How hot is my GPU": any brand, read the way Task Manager does.
 
 ### AI fallback
 

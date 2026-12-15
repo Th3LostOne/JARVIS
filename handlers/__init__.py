@@ -33,7 +33,7 @@ from handlers.system import (
     handle_game_capture, handle_monitors_off,
     handle_type_text, handle_press_key, handle_autostart,
     handle_uptime, handle_is_running, handle_open_screenshot,
-    handle_read_selection, handle_pin_window,
+    handle_read_selection, handle_pin_window, handle_audio_which,
 )
 from handlers.timers import (
     handle_timer, handle_cancel_timer, handle_reminder, handle_alarm, handle_reminder_at,
@@ -67,6 +67,10 @@ from handlers.study import (
 )
 from handlers.updates import handle_app_updates, handle_confirm
 from handlers.agenda import handle_deadlines
+from handlers.sensors import handle_temps
+from handlers.clipboard import handle_clipboard_history, ordinal
+from handlers.screen import handle_screen_text, handle_summarize_tab
+from handlers.layouts import handle_layout, apply_for_mode
 from handlers.discord_msg import handle_discord_message, handle_discord_send_pending
 from handlers.memory import (
     handle_remember_fact, handle_recall_fact, handle_forget_fact, handle_list_facts,
@@ -118,12 +122,19 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     if   intent == "abort":
         state.pending_action = None
         handle_abort()
+        if state.pending_message:
+            # "cancel" after "Say send it, or cancel" — delete the draft, don't just go quiet.
+            if state.pending_message.get("app") == "discord":
+                handle_discord_send_pending(False)
+            else:
+                handle_send_pending(False)
     elif intent == "open_app":        handle_open_app(args[0], args[1])
     elif intent == "close_app":       handle_close_app(args[0])
     elif intent == "sequence":
         handle_sequence(args[0])
         if args[0] == "racing mode":
             handle_race_setup(True)
+        apply_for_mode(args[0])               # a saved layout with the mode's name, if any
     elif intent == "close_sequence":
         handle_close_sequence(args[0])
         if args[0] == "racing mode":
@@ -135,13 +146,22 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "quiz":            handle_quiz(args[0], args[1])
     elif intent == "app_updates":     handle_app_updates(args[0])
     elif intent == "deadlines":       handle_deadlines(args[0])
+    elif intent == "temps":           handle_temps(args[0])
+    elif intent == "audio_which":     handle_audio_which()
+    elif intent == "clip_history":    handle_clipboard_history(args[0], ordinal(str(args[1])))
+    elif intent == "screen_text":     handle_screen_text(args[0], args[1])
+    elif intent == "summarize_tab":   handle_summarize_tab(args[0])
+    elif intent == "layout":          handle_layout(args[0], args[1])
     elif intent == "confirm":
         # "yes" / "do it" answers a waiting action (never a drafted message — only
         # "send it" sends). Otherwise it's conversation: the AI may have asked something.
         if not handle_confirm(args[0]):
             _dispatch(text, "ai", [text])
             return
-    elif intent == "multi_sequence":  handle_multi_sequence(args[0])
+    elif intent == "multi_sequence":
+        handle_multi_sequence(args[0])
+        for name in args[0]:
+            apply_for_mode(name)
     elif intent == "open_site":       handle_open_site(args[0], args[1])
     elif intent == "web_search":      handle_web_search(args[0], args[1] if len(args) > 1 else None)
     elif intent == "open_folder":     handle_open_folder(args[0])

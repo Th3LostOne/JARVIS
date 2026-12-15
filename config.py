@@ -435,6 +435,7 @@ GAME_PROCS = {
 }
 # Steam apps that report as "running" but aren't games (Wallpaper Engine runs all day).
 GAME_WATCH_IGNORE_APPIDS = {"431960"}
+GPU_HOT_C = 85                      # a GPU peak at/above this during a game is mentioned afterwards
 
 # ── Racing setup — "racing mode", or automatically when the iRacing sim starts ─
 RACE_AUTO_SETUP     = True          # apply the setup when the sim starts
@@ -442,6 +443,16 @@ RACE_COMPANIONS     = ["garage 61", "crew chief", "moza"]   # opened if not runn
 RACE_PARTY_MODE     = True          # wake word for every command (spotter chatter)
 RACE_DISCORD_VOLUME = 50            # percent while racing; None = leave it
 RACE_PLAYLIST       = "racing"      # your playlist to shuffle if nothing's playing; "" = off
+
+# ── Audio output by name: "switch to my headphones" → words to look for in the
+# device's Windows name. Anything not listed is matched against the names directly.
+AUDIO_DEVICE_ALIASES = {
+    "headphones": "headphones arctis game", "headset": "headphones arctis game",
+    "arctis": "arctis game", "steelseries": "arctis game",
+    "speakers": "speakers realtek", "speaker": "speakers realtek", "desktop speakers": "speakers realtek",
+    "monitor": "msi", "monitor speakers": "msi", "screen": "msi",
+    "sony": "wh-1000xm6", "sony headphones": "wh-1000xm6", "xm6": "wh-1000xm6", "earbuds": "wh-1000xm6",
+}
 
 # ── App updates (winget) — never upgraded by "update my apps": JARVIS runs on
 # Python 3.10 and the py launcher, and replacing them mid-run can break it.

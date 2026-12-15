@@ -491,7 +491,8 @@ def _discord_message_request(t: str):
 # ── Compound commands: "join gaming on discord and open league of legends" ──
 # Intents whose argument is free text: "and" inside them is part of the text.
 _TEXT_INTENTS = {"discord_message", "whatsapp", "note", "type_text", "translate", "reminder",
-                 "reminder_at", "remember_fact", "web_search", "define", "wikipedia", "mode_edit"}
+                 "reminder_at", "remember_fact", "web_search", "define", "wikipedia", "mode_edit",
+                 "layout"}
 # Never fired as part of a compound — say these on their own.
 _NO_COMPOUND = {"ai", "shutdown", "restart", "sleep", "restart_jarvis", "recycle_bin",
                 "send_pending", "multi_sequence", "confirm", "app_updates"}
@@ -630,7 +631,97 @@ def _study_request(t: str):
     return None
 
 
+_ORDS = r"(last|latest|second|third|fourth|fifth|2nd|3rd|4th|5th|\d)"
+_DEVICE = (r"(headphones?|headset|speakers?|desktop\s+speakers|monitor(?:\s+speakers)?|arctis(?:\s+\w+)?"
+           r"|steelseries|earbuds|sony(?:\s+headphones)?|xm6|chat(?:\s+channel)?|dgm20|realtek|msi)")
+
+
+def _round2_intents(t: str):
+    """Audio by name, temperatures, clipboard history, screen text, tab summary, layouts."""
+    # ── Audio output by name ──
+    m = (re.fullmatch(rf"(?:use|switch\s+to|change\s+to|go\s+to|put\s+(?:the\s+)?(?:sound|audio)\s+(?:on|through))\s+"
+                      rf"(?:my\s+|the\s+)?{_DEVICE}", t)
+         or re.fullmatch(rf"(?:play|send|output|put)\s+(?:the\s+)?(?:sound|audio|music)\s+(?:through|on|to|from|out\s+of)\s+"
+                         rf"(?:my\s+|the\s+)?{_DEVICE}", t))
+    if m:
+        return ("audio_switch", m.group(1).strip())
+    if re.fullmatch(r"what\s+(?:audio|sound|output)\s+device\s+am\s+i\s+(?:using|on)|(?:which|what)\s+(?:audio|sound)\s+"
+                    r"(?:device|output)(?:\s+is\s+(?:on|active|playing))?|where\s+is\s+(?:the\s+)?(?:sound|audio)\s+"
+                    r"(?:going|coming\s+(?:out|from))|what(?:'s|\s+is)\s+my\s+(?:audio|sound)\s+output", t):
+        return ("audio_which",)
+    # ── Temperatures ──
+    m = (re.fullmatch(r"(?:how\s+hot\s+is|what(?:'s|\s+is)\s+the\s+temp(?:erature)?\s+(?:of|on)|check)\s+(?:my\s+|the\s+)?"
+                      r"(gpu|graphics\s+card|video\s+card|cpu|processor|pc|computer)(?:\s+(?:running|right\s+now|temp(?:erature)?s?))?", t)
+         or re.fullmatch(r"(?:what(?:'s|\s+is|\s+are)\s+)?(?:my\s+|the\s+)?(gpu|graphics\s+card|cpu|processor|pc|computer)\s+"
+                         r"temp(?:erature)?s?", t)
+         or re.fullmatch(r"(?:is\s+)?(?:my\s+)?(gpu|pc|computer|cpu|graphics\s+card)\s+(?:overheating|running\s+hot|too\s+hot)", t))
+    if m:
+        w = m.group(1)
+        return ("temps", "gpu" if w in ("gpu", "graphics card", "video card") else
+                "cpu" if w in ("cpu", "processor") else "all")
+    if re.fullmatch(r"(?:what\s+are\s+)?my\s+temps|(?:check\s+)?(?:my\s+)?(?:pc\s+)?temperatures|how\s+hot\s+is\s+everything", t):
+        return ("temps", "all")
+    # ── Clipboard history ──
+    if re.fullmatch(r"clear\s+(?:my\s+|the\s+)?clipboard\s+history|forget\s+what\s+i\s+copied", t):
+        return ("clip_history", "clear", 1)
+    if re.fullmatch(r"(?:read|show|list|what(?:'s|\s+is)\s+in)\s+(?:me\s+)?(?:my\s+|the\s+)?clipboard\s+history"
+                    r"|what\s+(?:have|did)\s+i\s+copy(?:\s+(?:recently|today|lately))|what\s+have\s+i\s+copied(?:\s+\w+)?", t):
+        return ("clip_history", "list", 1)
+    if re.fullmatch(r"what\s+did\s+i\s+copy\s+(?:before\s+(?:that|this)|earlier|previously|last\s+time)", t):
+        return ("clip_history", "read", 2)
+    m = re.fullmatch(rf"what\s+(?:was|is)\s+the\s+{_ORDS}\s+(?:last\s+|most\s+recent\s+)?(?:thing|item|one)\s+i\s+copied", t)
+    if m:
+        return ("clip_history", "read", m.group(1))
+    m = (re.fullmatch(rf"(paste|copy\s+back|restore|put\s+back|bring\s+back)\s+(?:the\s+)?{_ORDS}\s+(?:last\s+|most\s+recent\s+)?"
+                      rf"(?:thing|item|one|copy)(?:\s+i\s+copied)?(?:\s+(?:on|to|from)\s+(?:my\s+|the\s+)?clipboard)?", t)
+         or re.fullmatch(r"(paste|copy\s+back|restore|bring\s+back)\s+what\s+i\s+copied\s+before\s+(?:that|this)()", t))
+    if m:
+        return ("clip_history", "paste" if m.group(1) == "paste" else "restore", m.group(2) or "2")
+    # ── Screen text (OCR) ──
+    tgt = r"(?:my\s+|the\s+|this\s+)(screen|window|monitor)"
+    m = (re.fullmatch(rf"read\s+(?:me\s+|out\s+)?(?:what(?:'s|\s+is)\s+on\s+|the\s+text\s+(?:on|in)\s+){tgt}", t)
+         or re.fullmatch(rf"read\s+(?:me\s+)?{tgt}", t)
+         or re.fullmatch(rf"what\s+does\s+{tgt}\s+say", t))
+    if m:
+        return ("screen_text", "read", "screen" if m.group(1) in ("screen", "monitor") else "window")
+    m = re.fullmatch(rf"(?:copy|grab|get|extract)\s+(?:all\s+)?(?:the\s+)?text\s+(?:from|on|in|off)\s+{tgt}", t)
+    if m:
+        return ("screen_text", "copy", "screen" if m.group(1) in ("screen", "monitor") else "window")
+    m = re.fullmatch(rf"(?:summari[sz]e|sum\s+up)\s+(?:what(?:'s|\s+is)\s+on\s+)?{tgt}", t)
+    if m:
+        return ("screen_text", "summarize", "screen" if m.group(1) in ("screen", "monitor") else "window")
+    m = re.fullmatch(rf"(?:explain|what\s+does)\s+(?:this|the|that)\s+error(?:\s+(?:on|in)\s+{tgt})?(?:\s+mean)?"
+                     rf"|explain\s+what(?:'s|\s+is)\s+on\s+{tgt}|what(?:'s|\s+is)\s+wrong\s+(?:on|with)\s+{tgt}", t)
+    if m:
+        g = next((x for x in m.groups() if x), "window")
+        return ("screen_text", "explain", "screen" if g in ("screen", "monitor") else "window")
+    # ── Summarise the Brave tab ──
+    m = (re.fullmatch(r"(?:summari[sz]e|tldr|tl\s*dr|sum\s+up|give\s+me\s+(?:a\s+)?summary\s+of|recap)\s+(?:this|the|my)\s+"
+                      r"(?:current\s+|open\s+)?(page|tab|article|video|website|site|youtube\s+video|post)", t)
+         or re.fullmatch(r"what(?:'s|\s+is)\s+this\s+(video|page|article|tab)\s+about", t))
+    if m:
+        return ("summarize_tab", "video" if "video" in m.group(1) else "page")
+    # ── Window layouts ──
+    if re.fullmatch(r"(?:what|which)\s+layouts\s+(?:do\s+i\s+have|are\s+(?:there|saved))|(?:list|show)\s+(?:my\s+)?(?:saved\s+)?layouts", t):
+        return ("layout", "list", None)
+    m = re.fullmatch(r"save\s+(?:this|my|the(?:\s+current)?|the)\s+(?:window\s+)?layout(?:\s+(?:as|for|called|named)\s+(.+))?", t)
+    if m:
+        return ("layout", "save", (m.group(1) or "default").strip())
+    m = (re.fullmatch(r"(?:restore|load|apply|put\s+back|bring\s+back|use)\s+(?:my\s+|the\s+)?(.+?)\s+layout", t)
+         or re.fullmatch(r"(?:restore|load|apply)\s+(?:my\s+|the\s+)?(?:window\s+)?layout()(?:\s+(.+))?", t))
+    if m:
+        name = next((g for g in m.groups() if g), "default").strip()
+        return ("layout", "restore", "default" if name in ("my", "the", "this", "window", "my window") else name)
+    m = re.fullmatch(r"(?:delete|forget|remove)\s+(?:my\s+|the\s+)?(.+?)\s+layout", t)
+    if m:
+        return ("layout", "delete", m.group(1).strip())
+    return None
+
+
 def _new_feature_intents(t: str):
+    r = _round2_intents(t)
+    if r:
+        return r
     if re.fullmatch(r"(?:yes|yeah|yep|yup|sure|ok(?:ay)?|do\s+it|go\s+ahead|go\s+for\s+it|yes\s+please|please\s+do"
                     r"|update\s+them|install\s+them|yes\s+do\s+it|yes\s+update\s+them|sounds\s+good)(?:\s+please)?", t):
         return ("confirm", True)

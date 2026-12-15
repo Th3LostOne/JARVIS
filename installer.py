@@ -57,6 +57,14 @@ PACKAGES = [
     ("icalendar",         "icalendar          —  calendar"),
     ("recurring-ical-events", "recurring-ical-events  —  repeating calendar events"),
     ("pyirsdk",           "pyirsdk            —  live iRacing info (position, fuel, gaps)"),
+    ("youtube-transcript-api", "youtube-transcript-api  —  \"summarize this video\""),
+    ("winrt-runtime",     "winrt-runtime      —  Windows OCR (read text on screen)"),
+    ("winrt-Windows.Media.Ocr",           "winrt OCR engine"),
+    ("winrt-Windows.Graphics.Imaging",    "winrt imaging (for OCR)"),
+    ("winrt-Windows.Storage.Streams",     "winrt streams (for OCR)"),
+    ("winrt-Windows.Globalization",       "winrt languages (for OCR)"),
+    ("winrt-Windows.Foundation",          "winrt foundation (for OCR)"),
+    ("winrt-Windows.Foundation.Collections", "winrt collections (for OCR)"),
 ]
 
 

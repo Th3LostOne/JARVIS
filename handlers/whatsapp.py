@@ -10,8 +10,8 @@ There's no personal WhatsApp API, so this drives the desktop app, two ways:
     page, so its search box, chat header and message box are readable.
 WhatsApp only takes typing while it's the foreground window, so it's brought up for about
  a second and then you're handed back to the window/game you were in (winfocus.py).
- Nothing is sent until you confirm ("send it"), and only if WhatsApp is in front and,
-for searched chats, still on the chat the draft was typed into.
+ Nothing is sent until you confirm ("send it"), and only if WhatsApp is in front, still on
+the chat the draft was typed into, with its message box found.
 """
 import difflib
 import logging
@@ -271,6 +271,19 @@ def _draft_by_search(name: str, text: str | None) -> None:
     log.info(f"WhatsApp draft (search) ({len(text)} chars) — awaiting confirmation.")
 
 
+def _current_chat(hwnd: int) -> str:
+    """Header name of the chat WhatsApp has open, or ""."""
+    try:
+        import uiautomation as auto
+        with auto.UIAutomationInitializerInThread():
+            doc = _page(hwnd)
+            main = _open_chat(doc) if doc else None
+            return _chat_name(main) if main else ""
+    except Exception as e:
+        log.info(f"WhatsApp: couldn't read the open chat ({type(e).__name__}).")
+        return ""
+
+
 # ── Handlers ──────────────────────────────────────────────────────────────────
 def handle_whatsapp_message(name: str, text: str | None) -> None:
     contact = _lookup(name)
@@ -298,11 +311,17 @@ def handle_whatsapp_message(name: str, text: str | None) -> None:
         return
     time.sleep(2.5)                      # chat opens with the text in the box
     hwnd = _whatsapp_window()
+    chat = _current_chat(hwnd) if hwnd else ""
+    if not chat:
+        speak(f"WhatsApp didn't open your chat with {who}, so there's nothing to send.")
+        log.info(f"WhatsApp: link for {who} didn't open a readable chat.")
+        return
     if prev and hwnd and prev != hwnd and win32gui.IsWindow(prev):
         import win32con
         win32gui.ShowWindow(hwnd, win32con.SW_SHOWMINNOACTIVE)
         winfocus.focus(prev)             # back to what you were doing
-    state.pending_message = {"app": "whatsapp", "to": who, "text": text, "at": time.time()}
+    state.pending_message = {"app": "whatsapp", "to": who, "text": text,
+                             "chat": chat, "at": time.time()}
     speak(f"Message to {who}: {text}. Say send it, or cancel.")
     log.info(f"WhatsApp draft to {who} ({len(text)} chars) — awaiting confirmation.")
 
@@ -329,8 +348,8 @@ def handle_send_pending(confirm: bool = True) -> None:
                     box = None
                     doc = _page(hwnd)
                     main = _open_chat(doc) if doc else None
-                    if pending.get("chat") and (not main or _chat_name(main) != pending["chat"]):
-                        # Searched chat: only act if WhatsApp is still on that same chat.
+                    if not pending.get("chat") or not main or _chat_name(main) != pending["chat"]:
+                        # Only act if WhatsApp is still on the chat the draft was typed into.
                         outcome = (f"WhatsApp isn't on your chat with {pending['to']} anymore, "
                                    "so I didn't send it.")
                     else:
@@ -344,6 +363,9 @@ def handle_send_pending(confirm: bool = True) -> None:
                                 outcome = "Okay, deleted it."
                             else:
                                 outcome = "Okay, not sent. The draft is still in WhatsApp."
+                        elif not box:
+                            outcome = ("I couldn't find the message box, so I didn't send it. "
+                                       "Your message is still in WhatsApp.")
                         else:
                             auto.SendKeys("{Enter}", waitTime=0.1)
                             time.sleep(0.3)

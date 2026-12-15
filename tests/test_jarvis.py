@@ -769,5 +769,222 @@ class RaceSetup(unittest.TestCase):
             R._sampler.fuel_per_lap = old
 
 
+class Round2Routing(unittest.TestCase):
+    CASES = [
+        ("switch to my headphones", ("audio_switch", "headphones")),
+        ("use the speakers", ("audio_switch", "speakers")),
+        ("play audio through the monitor", ("audio_switch", "monitor")),
+        ("what audio device am i using", ("audio_which",)),
+        ("how hot is my gpu", ("temps", "gpu")),
+        ("what's my cpu temp", ("temps", "cpu")),
+        ("is my pc overheating", ("temps", "all")),
+        ("what did i copy before that", ("clip_history", "read", 2)),
+        ("read my clipboard history", ("clip_history", "list", 1)),
+        ("paste the second last thing", ("clip_history", "paste", "second")),
+        ("copy back the 3rd thing i copied", ("clip_history", "restore", "3rd")),
+        ("clear clipboard history", ("clip_history", "clear", 1)),
+        ("read what's on my screen", ("screen_text", "read", "screen")),
+        ("read this window", ("screen_text", "read", "window")),
+        ("copy the text from this window", ("screen_text", "copy", "window")),
+        ("explain this error", ("screen_text", "explain", "window")),
+        ("summarize this page", ("summarize_tab", "page")),
+        ("what's this video about", ("summarize_tab", "video")),
+        ("save this layout as study", ("layout", "save", "study")),
+        ("restore my study layout", ("layout", "restore", "study")),
+        ("restore my layout", ("layout", "restore", "default")),
+        ("delete the study layout", ("layout", "delete", "study")),
+        ("what layouts do i have", ("layout", "list", None)),
+    ]
+    UNCHANGED = [
+        ("play music on spotify", "media"), ("switch to light mode", "theme"),
+        ("summarize my clipboard", "clipboard_ai"), ("read this", "read_selection"),
+        ("what's in my clipboard", "clipboard_read"), ("switch audio", "audio_switch"),
+    ]
+
+    def test_routes(self):
+        for phrase, want in self.CASES:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), want)
+
+    def test_unchanged(self):
+        for phrase, want in self.UNCHANGED:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase)[0], want)
+        self.assertNotEqual(parse_intent("play music on spotify"), ("audio_switch", "spotify"))
+
+
+class Round2Units(unittest.TestCase):
+    def test_audio_matching(self):
+        from handlers.system import match_output_device, _device_label
+        devs = [("a", "2 - MSI MAG275CQF (AMD High Definition Audio Device)"),
+                ("b", "Speakers (Realtek(R) Audio)"),
+                ("c", "Headphones (SteelSeries Arctis Pro Game)"),
+                ("d", "Headphones (DGM20 USB Microphone)"),
+                ("e", "Headset Earphone (SteelSeries Arctis Pro Chat)")]
+        for spoken, want in [("headphones", "c"), ("my headset", "c"), ("speakers", "b"),
+                             ("the monitor", "a"), ("chat", "e"), ("dgm20", "d")]:
+            with self.subTest(spoken=spoken):
+                self.assertEqual(match_output_device(spoken, devs)[0], want)
+        self.assertIsNone(match_output_device("toaster", devs))
+        self.assertEqual(_device_label(devs[0][1]), "MSI MAG275CQF monitor")
+        self.assertEqual(_device_label(devs[1][1]), "speakers")
+
+    def test_clipboard_history(self):
+        import handlers.clipboard as C
+        with C._lock:
+            C._history.clear()
+        for x in ("one", "two", "three", "two"):
+            C.record(x)
+        self.assertEqual(C.history(), ["two", "three", "one"])     # re-copy moves to front
+        self.assertEqual([C.ordinal(w) for w in ("last", "second", "3rd", "4", None)], [1, 2, 3, 4, 1])
+        said, old = [], C.speak
+        C.speak = said.append
+        try:
+            C.handle_clipboard_history("read", 2)
+            self.assertIn("three", said[-1])
+            C.handle_clipboard_history("read", 9)
+            self.assertIn("only have 3", said[-1])
+            C.handle_clipboard_history("clear")
+            self.assertEqual(C.history(), [])
+        finally:
+            C.speak = old
+
+    def test_youtube_ids_and_sampling(self):
+        from handlers.screen import youtube_id, _sample
+        self.assertEqual(youtube_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=5"), "dQw4w9WgXcQ")
+        self.assertEqual(youtube_id("https://youtu.be/abc123XYZ"), "abc123XYZ")
+        self.assertEqual(youtube_id("https://youtube.com/shorts/abcDEF12345"), "abcDEF12345")
+        self.assertIsNone(youtube_id("https://example.com/watch?v=x"))
+        long = "a" * 5000 + "MIDDLE" + "b" * 5000 + "END"
+        out = _sample(long, 3000)
+        self.assertLessEqual(len(out), 3010)
+        self.assertIn("MIDDLE", out)
+        self.assertTrue(out.endswith("END"))
+
+    def test_layout_names_and_matching(self):
+        from handlers.layouts import layout_key, _match
+        self.assertEqual(layout_key("my study mode"), "study")
+        self.assertEqual(layout_key(None), "default")
+        saved = [{"exe": "brave.exe", "title": "YouTube - Brave"}, {"exe": "brave.exe", "title": "Gmail - Brave"},
+                 {"exe": "code.exe", "title": "jarvis"}]
+        current = [(1, "brave.exe", "Inbox - Gmail - Brave"), (2, "brave.exe", "Lofi - YouTube - Brave")]
+        pairs = {h: s["title"] for h, s in _match(saved, current)}
+        self.assertEqual(pairs, {2: "YouTube - Brave", 1: "Gmail - Brave"})
+
+    def test_gpu_name(self):
+        from handlers.sensors import short_gpu_name
+        self.assertEqual(short_gpu_name("AMD Radeon RX 9070"), "RX 9070")
+        self.assertEqual(short_gpu_name("NVIDIA GeForce RTX 4070"), "RTX 4070")
+
+    def test_hot_gpu_noted_after_game(self):
+        import game_watch as G
+        G.gpu_peak.clear()
+        G.gpu_peak.update(game="iRacing", name="AMD Radeon RX 9070", peak=91)
+        self.assertIn("91 degrees", G._gpu_note("iRacing"))
+        G.gpu_peak.update(peak=70)
+        self.assertIsNone(G._gpu_note("iRacing"))
+
+
+class LhmWebParsing(unittest.TestCase):
+    def test_picks_tctl_and_cpu_name(self):
+        import io
+        import json
+        import hwtemps
+        tree = {"Text": "Sensor", "Children": [{"Text": "PC", "Children": [
+            {"Text": "AMD Ryzen 7 7800X3D", "Children": [{"Text": "Temperatures", "Children": [
+                {"Text": "CCD1 (Tdie)", "SensorId": "/amdcpu/0/temperature/3", "Value": "43.3 °C"},
+                {"Text": "Core (Tctl/Tdie)", "SensorId": "/amdcpu/0/temperature/2", "Value": "52,9 °C"}]}]},
+            {"Text": "AMD Radeon RX 9070", "Children": [
+                {"Text": "GPU Core", "SensorId": "/gpu-amd/5/temperature/0", "Value": "51.0 °C"}]}]}]}
+        old = hwtemps.urllib.request.urlopen
+        hwtemps.urllib.request.urlopen = lambda *a, **k: io.BytesIO(json.dumps(tree).encode())
+        try:
+            self.assertEqual(hwtemps._lhm_web(), (52.9, "AMD Ryzen 7 7800X3D"))
+        finally:
+            hwtemps.urllib.request.urlopen = old
+
+    def test_unreachable_is_none(self):
+        import hwtemps
+
+        def boom(*a, **k):
+            raise OSError("refused")
+        old = hwtemps.urllib.request.urlopen
+        hwtemps.urllib.request.urlopen = boom
+        try:
+            self.assertIsNone(hwtemps._lhm_web())
+        finally:
+            hwtemps.urllib.request.urlopen = old
+
+
+class ReviewFixes(unittest.TestCase):
+    def test_stt_keeps_ampm_and_domains(self):
+        from stt import _clean
+        self.assertEqual(_clean("Set an alarm for 7 p.m."), "set an alarm for 7 pm")
+        self.assertEqual(_clean("Open example.com."), "open example.com")
+        self.assertEqual(_clean("It's 3.5, ok?"), "it's 3.5 ok")
+        self.assertEqual(parse_intent(_clean("Set an alarm for 7 p.m."))[0], "alarm")
+
+    def test_lore_filter_keeps_real_tonys(self):
+        from handlers.ai_handler import _strip_lore
+        reply = "Tony Blair was prime minister in 1999."
+        self.assertEqual(_strip_lore(reply, "who was uk prime minister in 1999"), reply)
+        self.assertIn("marvel", _strip_lore("The bridge is a marvel of engineering.", "tell me about the bridge"))
+        self.assertNotIn("Stark", _strip_lore("As Tony Stark would say, hi. It is sunny.", "weather"))
+
+    def test_ai_router_cannot_close_or_forget(self):
+        from handlers.ai_handler import ROUTE_BLOCKED
+        for i in ("close_app", "close_sequence", "forget_fact", "tab_close_others"):
+            self.assertIn(i, ROUTE_BLOCKED)
+
+    def test_quiz_ignores_commands_with_numbers(self):
+        import time
+        import state
+        from handlers import study
+        old = state.quiz
+        try:
+            state.quiz = {"topic": "hosts", "current": {"q": "?", "a": "62"}, "at": time.time(),
+                          "asked": 1, "right": 0}
+            for cmd in ("set a timer for 5 minutes", "volume to 10", "remind me in 20 minutes to stretch"):
+                self.assertFalse(study.is_quiz_reply(cmd), cmd)
+            for ans in ("62", "sixty two", "I think it's 62 hosts", "62 usable hosts", "skip"):
+                self.assertTrue(study.is_quiz_reply(ans), ans)
+            state.quiz["current"]["a"] = "/26"
+            self.assertTrue(study.is_quiz_reply("slash 26"))
+        finally:
+            state.quiz = old
+
+    def test_discord_chat_match_is_exact(self):
+        from handlers.discord_msg import chat_from_title, _same_chat
+        self.assertEqual(chat_from_title("@alex - Discord"), "alex")
+        self.assertEqual(chat_from_title("Discord | @alex"), "alex")
+        self.assertEqual(chat_from_title("(2) #general | Alex's Server - Discord"), "general")
+        self.assertTrue(_same_chat("alex", "@Alex - Discord"))
+        self.assertFalse(_same_chat("alex", "@alexander - Discord"))
+        self.assertFalse(_same_chat("alex", "#general | Alex's Server - Discord"))
+        self.assertFalse(_same_chat("alex", "Discord"))
+
+    def test_cancel_deletes_pending_draft(self):
+        from unittest import mock
+        import state
+        import handlers
+        old = state.pending_message
+        try:
+            for app, fn in (("discord", "handle_discord_send_pending"), ("whatsapp", "handle_send_pending")):
+                state.pending_message = {"app": app, "to": "x", "text": "hi", "at": 0}
+                with mock.patch.object(handlers, fn) as send, mock.patch.object(handlers, "handle_abort"):
+                    handlers._dispatch("cancel", *parse_intent("cancel")[:1], [None])
+                send.assert_called_once_with(False)
+        finally:
+            state.pending_message = old
+
+    def test_closing_explorer_never_kills_the_shell(self):
+        from unittest import mock
+        from handlers import apps
+        with mock.patch.object(apps.subprocess, "run") as run, \
+                mock.patch.object(apps, "_close_explorer_windows", return_value=0):
+            self.assertFalse(apps._close_quietly("explorer"))
+        run.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

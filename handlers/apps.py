@@ -132,9 +132,29 @@ def _is_running(exe: str) -> bool:
     return any((p.info.get("name") or "").lower() == exe for p in psutil.process_iter(["name"]))
 
 
+# Processes that are part of Windows itself — never taskkill these. explorer.exe is the
+# taskbar/desktop too, so "close file explorer" closes its folder windows instead.
+_SHELL_EXES = {"explorer.exe", "dwm.exe", "csrss.exe", "winlogon.exe", "svchost.exe",
+               "sihost.exe", "ctfmon.exe", "searchhost.exe", "startmenuexperiencehost.exe"}
+
+
+def _close_explorer_windows() -> int:
+    """WM_CLOSE every File Explorer folder window; returns how many."""
+    import win32con
+    import win32gui
+    found = []
+    win32gui.EnumWindows(lambda h, _: found.append(h) if win32gui.GetClassName(h) == "CabinetWClass"
+                         and win32gui.IsWindowVisible(h) else None, None)
+    for h in found:
+        win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
+    return len(found)
+
+
 def _close_quietly(app_name: str) -> bool:
     """Close an app without speaking. True if it was running and is now closed."""
     exe = _exe_for(app_name)
+    if exe.lower() in _SHELL_EXES:
+        return exe.lower() == "explorer.exe" and _close_explorer_windows() > 0
     if not _is_running(exe):
         return False
     subprocess.run(["taskkill", "/im", exe], capture_output=True, creationflags=_NO_WINDOW)
@@ -147,6 +167,13 @@ def _close_quietly(app_name: str) -> bool:
 
 def handle_close_app(app_name: str) -> None:
     exe = _exe_for(app_name)
+    if exe.lower() in _SHELL_EXES:
+        if exe.lower() == "explorer.exe" and _close_explorer_windows():
+            speak("Closed your File Explorer windows.")
+        else:
+            speak("That's part of Windows, so I'll leave it running." if exe.lower() != "explorer.exe"
+                  else "No File Explorer windows are open.")
+        return
     speak(f"Closing {app_name}.")
     try:
         subprocess.run(["taskkill", "/im", exe],

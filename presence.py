@@ -53,6 +53,8 @@ def _capture_session_apps() -> set:
 
 
 def in_discord_call() -> bool:
+    import comtypes
+    comtypes.CoInitialize()             # callers (game-watch, command threads) may not have COM yet
     return bool(_capture_session_apps() & _CALL_APPS)
 
 

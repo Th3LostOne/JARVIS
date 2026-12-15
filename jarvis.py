@@ -68,6 +68,11 @@ if __name__ == "__main__":
         start_deadline_watch()
     except Exception as e:
         log.warning(f"Deadline watch not started: {e}")
+    try:
+        from handlers.clipboard import start_clipboard_watch
+        start_clipboard_watch()
+    except Exception as e:
+        log.warning(f"Clipboard history not started: {e}")
 
     def _start_listener():
         def _watchdog():
