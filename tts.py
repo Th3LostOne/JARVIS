@@ -172,6 +172,7 @@ def _speak_edge(text: str) -> None:
 
             pygame.mixer.music.load(audio_path)
             _interrupt_event.clear()
+            pygame.mixer.music.set_volume(TTS_VOLUME)   # load() resets it to full
             pygame.mixer.music.play()
             while pygame.mixer.music.get_busy():
                 if _interrupt_event.is_set():

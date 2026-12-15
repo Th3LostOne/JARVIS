@@ -42,7 +42,7 @@ WAKE_WORD     = "jarvis"
 WAKE_ALIASES  = ("jarvis", "jarvis's", "jervis", "javis", "jarvas", "jarves", "jarvus",
                  "jarvise", "jarbis", "garvis", "charvis", "jarviss")
 TTS_RATE      = 160
-TTS_VOLUME    = 1.0
+TTS_VOLUME    = 0.8       # JARVIS's voice, 0.0-1.0 (edge-tts and pyttsx3)
 TTS_VOICE     = "en-GB-RyanNeural"
 TTS_BACKUP_VOICE = "en-GB-ThomasNeural"   # if the main voice returns no audio
 TTS_EDGE_RATE = "+8%"     # a touch quick; past ~+15% neural voices start to warble
