@@ -53,6 +53,7 @@ PACKAGES = [
     ("pyaudiowpatch",     "PyAudioWPatch      —  system-audio capture"),
     ("pypresence",        "pypresence         —  Discord voice join"),
     ("faster-whisper",    "faster-whisper     —  speech recognition on this PC"),
+    ("pypdf",             "pypdf              —  read PDFs to summarise them"),
     ("uiautomation",      "uiautomation       —  WhatsApp messages to saved contacts"),
     ("icalendar",         "icalendar          —  calendar"),
     ("recurring-ical-events", "recurring-ical-events  —  repeating calendar events"),

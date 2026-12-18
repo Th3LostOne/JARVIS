@@ -452,22 +452,6 @@ def _check_services(rep: Report) -> None:
     except ImportError:
         rep.add(INFO, "Video summaries", "youtube-transcript-api not installed — pages only")
     try:
-        from handlers.sensors import main_gpu, short_gpu_name
-        g = main_gpu()
-        rep.add(OK if g else INFO, "GPU temperature",
-                f"{short_gpu_name(g['name'])} at {g['temp']:.0f}°C" if g else "driver doesn't report one")
-    except Exception as e:
-        rep.add(INFO, "GPU temperature", f"unreadable ({type(e).__name__})")
-    try:
-        from hwtemps import cpu_info
-        c, cname = cpu_info()
-        rep.add(OK if c is not None else INFO, "CPU temperature",
-                f"{cname or 'CPU'} at {c:.0f}°C" if c is not None else
-                "not available — LibreHardwareMonitor not running (or its web server is off)",
-                "" if c is not None else "Start LibreHardwareMonitor as admin (Options → Remote Web Server)")
-    except Exception as e:
-        rep.add(INFO, "CPU temperature", f"unreadable ({type(e).__name__})")
-    try:
         from handlers.layouts import _load as _layouts
         lay = _layouts()
         rep.add(OK, "Window layouts", f"{len(lay)} saved" + (f": {', '.join(lay)}" if lay else ""))
@@ -522,7 +506,8 @@ def _check_runtime(rep: Report) -> None:
     names = {t.name: t for t in threading.enumerate()}
     for tname, what in (("listen-watchdog", "Voice listener"), ("tts-worker", "Voice output worker"),
                         ("discord-presence", "Discord call detector"), ("game-watch", "Game detector"),
-                        ("clipboard-watch", "Clipboard history")):
+                        ("clipboard-watch", "Clipboard history"), ("schedule-watch", "Scheduled commands"),
+                        ("f1-watch", "F1 session alerts"), ("screen-time", "Screen time")):
         alive = tname in names and names[tname].is_alive()
         rep.add(OK if alive else FAIL, what, "running" if alive else "NOT RUNNING",
                 "" if alive else "Say “restart jarvis” (or tray → Restart JARVIS)")
@@ -663,18 +648,23 @@ def _check_health_history(rep: Report) -> None:
     rep.section("Crash history")
     ls = logging_config.last_session
     if rep.live:
-        rep.add(WARN if ls == "unclean" else OK, "Last shutdown",
-                {"unclean": "previous session CRASHED or was killed",
+        rep.add(WARN if ls == "crash" else OK, "Last shutdown",
+                {"crash": "previous session CRASHED",
+                 "stopped": "ended by Windows shutdown/sign-out or killed (no crash)",
                  "reboot": "PC was restarted (fine)", "clean": "clean",
                  "first": "first run"}.get(ls, ls),
-                "See crash reports below / jarvis.log" if ls == "unclean" else "")
+                "See crash reports below / jarvis.log" if ls == "crash" else "")
     else:
         running = _running_jarvis_pids()
         if running:
             rep.add(INFO, "JARVIS process", f"running now (pid {', '.join(map(str, running))})")
         elif os.path.exists(logging_config.SESSION_FILE):
-            rep.add(WARN, "Last shutdown", "JARVIS did not exit cleanly — it crashed or was killed",
-                    "See crash reports below / jarvis.log")
+            if logging_config._crashed_since(os.path.getmtime(logging_config.SESSION_FILE)):
+                rep.add(WARN, "Last shutdown", "JARVIS crashed last session",
+                        "See crash reports below / jarvis.log")
+            else:
+                rep.add(OK, "Last shutdown",
+                        "ended by Windows shutdown/sign-out or killed (no crash)")
         else:
             rep.add(OK, "Last shutdown", "clean")
     reports = []

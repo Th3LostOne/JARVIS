@@ -27,6 +27,41 @@ jarvis_spoke_time = 0.0
 # (or cancelled).  Used by voice_listener to keep the interrupt window open.
 ai_processing = False
 
+# ── Screen-first answers ──────────────────────────────────────────────────────
+# Quiet mode: answers that can be a Command Center card are shown, not spoken
+# (opens the HUD if needed). Speech still happens while a game is running.
+quiet_mode = False
+
+# What JARVIS said recently — voice_listener's echo check compares against it.
+from collections import deque as _deque
+recent_spoken = _deque(maxlen=6)
+
+# "Carry on": what was left of an answer when it was cut off — (text, time).
+resume_speech: tuple | None = None
+
+# ── Cut-in: a wake-word command spoken over JARVIS replaces what it was doing ──
+# process_command() tags its thread with the current generation; cut_in() bumps
+# it, so the old command's thread is "superseded": its speak() calls are dropped
+# and it must not act on a late AI reply.
+_cmd_ctx = threading.local()
+_cut_in_gen = 0
+
+
+def cut_in() -> None:
+    global _cut_in_gen
+    with state_lock:
+        _cut_in_gen += 1
+
+
+def bind_command() -> None:
+    _cmd_ctx.gen = _cut_in_gen
+
+
+def superseded() -> bool:
+    g = getattr(_cmd_ctx, "gen", None)
+    return g is not None and g != _cut_in_gen
+
+
 # ── Events ───────────────────────────────────────────────────────────────────
 shutdown_flag = threading.Event()   # set → abort the pending power action
 power_pending: str | None = None    # label of a counting-down shutdown/restart/sleep
@@ -50,6 +85,9 @@ held_messages: list = []
 # ── An action waiting for "yes" / "do it" (e.g. app updates) ─────────────────
 # {"kind": "app_updates", "data": ..., "at": time.time()}
 pending_action: dict | None = None
+
+# ── Dictation mode (handlers/dictation.py): phrases are typed, not run ───────
+dictation = False
 
 # ── Subnetting quiz in progress (handlers/study.py) ──────────────────────────
 quiz: dict | None = None

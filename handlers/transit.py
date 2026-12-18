@@ -21,7 +21,7 @@ from config import (
     TRANSIT_API_KEY, GOOGLE_MAPS_API_KEY, BUS_HOME, BUS_DESTINATION, BUS_ROUTES,
     BUS_STOP_RADIUS, BUS_WALK_MINUTES,
 )
-from tts import speak
+from tts import speak, show_or_say
 
 log = logging.getLogger("JARVIS")
 
@@ -128,8 +128,25 @@ def _speak_transit(deps: list, route: str | None) -> None:
             mins = int(round((ds[1]["time"] - now) / 60))
             txt += f", then {mins}"
         parts.append(txt)
-    speak(". ".join(parts) + ".")
+    msg = ". ".join(parts) + "."
+    show_or_say(msg, bus_card(deps, msg))
     log.info(f"Bus (Transit): {len(deps)} departures, route={route}")
+
+
+def bus_rows(deps: list, limit: int = 8) -> list:
+    """Card rows; the countdown cell ticks live on the Command Center."""
+    return [[d["route"], d["headsign"] or d["stop"], {"until": d["time"]},
+             {"t": "LIVE", "color": "green"} if d["live"] else {"t": "SCHED", "color": "dim"}]
+            for d in deps[:limit]]
+
+
+_BUS_COLS = [[0, "w"], [0.12, "w"], [0.84, "e"], [1.0, "e"]]
+
+
+def bus_card(deps: list, text: str) -> dict:
+    stop = next((d["stop"] for d in deps if d["stop"]), "")
+    return {"title": "BUS", "subtitle": stop.upper()[:36], "rows": bus_rows(deps),
+            "cols": _BUS_COLS, "text": text}
 
 
 # ── Google Routes ─────────────────────────────────────────────────────────────
@@ -253,6 +270,17 @@ def handle_bus(route: str | None = None, destination: str | None = None) -> None
     speak("I don't have a transit key yet, so here's Google Maps"
           + (f" transit directions to {dest}." if dest else "."))
     _open_maps(dest)
+
+
+def bus_section() -> dict | None:
+    """Briefing dashboard section — same rules as bus_sentence()."""
+    now = datetime.datetime.now()
+    if not (TRANSIT_API_KEY and BUS_HOME) or now.weekday() >= 5 or now.hour >= 12:
+        return None
+    deps = _live_departures(None)
+    if not deps:
+        return None
+    return {"heading": "BUS", "rows": bus_rows(deps, 3), "cols": _BUS_COLS}
 
 
 def bus_sentence() -> str | None:

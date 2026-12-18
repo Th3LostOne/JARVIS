@@ -19,7 +19,7 @@ import state
 from config import (CALENDAR_ICS_URLS, BRIGHTSPACE_ICS_URLS, DEADLINE_WORDS,
                     DEADLINE_ALERT_HOURS)
 from paths import data
-from tts import speak
+from tts import speak, show_or_say
 
 log = logging.getLogger("JARVIS")
 
@@ -106,15 +106,81 @@ def _describe(evs: list) -> str:
     return "; ".join(parts) + more
 
 
-def agenda_sentence(offset: int = 0, upcoming_only: bool = True) -> str | None:
-    """For the briefing: 'You have 2 events today: …' — None if not configured."""
-    if not configured():
-        return None
+# ── Command Center cards ──────────────────────────────────────────────────────
+def event_rows(evs: list, now: datetime.datetime, show_day: bool = False) -> tuple:
+    """(rows, colours): in progress green, starting within the hour amber, over dim."""
+    rows, colors = [], []
+    for e in evs:
+        when = "ALL DAY" if e["all_day"] else f"{e['start']:%H:%M}"
+        if show_day:
+            when = f"{e['start']:%a}".upper() + " " + when
+        rows.append([when, e["title"], e["where"]])
+        if not e["all_day"] and e["end"] <= now:
+            colors.append("dim")
+        elif not e["all_day"] and e["start"] <= now < e["end"]:
+            colors.append("green")
+        elif not e["all_day"] and (e["start"] - now).total_seconds() < 3600:
+            colors.append("amber")
+        else:
+            colors.append(None)
+    return rows, colors
+
+
+def deadline_rows(evs: list, now: datetime.datetime) -> tuple:
+    """(rows, colours): due within 24 h red, within 3 days amber; live countdown."""
+    rows, colors = [], []
+    for e in evs:
+        left = (e["start"] - now).total_seconds()
+        when = f"{e['start']:%a %d}".upper() + ("" if e["all_day"] else f" {e['start']:%H:%M}")
+        rows.append([when, e["title"], {"until": e["start"].timestamp()}])
+        colors.append("red" if left < 86400 else "amber" if left < 3 * 86400 else None)
+    return rows, colors
+
+
+_EVENT_COLS = [[0, "w"], [0.2, "w"], [1.0, "e"]]
+_EVENT_COLS_DAY = [[0, "w"], [0.24, "w"], [1.0, "e"]]
+_DUE_COLS = [[0, "w"], [0.24, "w"], [1.0, "e"]]
+
+
+def _day_events(offset: int, upcoming_only: bool) -> list:
     start, end = _day_bounds(offset)
     now = datetime.datetime.now().astimezone()
     evs = events_between(max(start, now) if (offset == 0 and upcoming_only) else start, end)
     if offset == 0 and upcoming_only:
         evs = [e for e in evs if e["all_day"] or e["end"] > now]
+    return evs
+
+
+def agenda_section(offset: int = 0) -> dict | None:
+    """Briefing dashboard section, None if not configured or nothing on."""
+    if not configured():
+        return None
+    evs = _day_events(offset, True)
+    if not evs:
+        return None
+    rows, colors = event_rows(evs, datetime.datetime.now().astimezone())
+    return {"heading": "TODAY" if offset == 0 else "TOMORROW", "rows": rows,
+            "row_colors": colors, "cols": _EVENT_COLS}
+
+
+def deadlines_section(days: int = 3) -> dict | None:
+    if not deadlines_configured():
+        return None
+    now = datetime.datetime.now().astimezone()
+    evs = deadlines_between(now, now + datetime.timedelta(days=days))
+    if not evs:
+        return None
+    rows, colors = deadline_rows(evs, now)
+    return {"heading": "DUE", "right": f"NEXT {days} DAYS", "rows": rows,
+            "row_colors": colors, "cols": _DUE_COLS}
+
+
+def agenda_sentence(offset: int = 0, upcoming_only: bool = True) -> str | None:
+    """For the briefing: 'You have 2 events today: …' — None if not configured."""
+    if not configured():
+        return None
+    now = datetime.datetime.now().astimezone()
+    evs = _day_events(offset, upcoming_only)
     day = "today" if offset == 0 else "tomorrow"
     if not evs:
         return f"Nothing on your calendar {day}{' for the rest of the day' if offset == 0 and now.hour >= 12 else ''}."
@@ -142,7 +208,13 @@ def handle_calendar(when: str = "today") -> None:
                         f"tomorrow at {_clock(e['start'])}" if (e["start"].date() - now.date()).days == 1 else
                         f"{e['start']:%A} at {_clock(e['start'])}")
             where = f", in {e['where']}" if e["where"] else ""
-            speak(f"Next up: {e['title']}, {when_txt}{where}.")
+            msg = f"Next up: {e['title']}, {when_txt}{where}."
+            rows, colors = event_rows(evs[:6], now, show_day=True)
+            show_or_say(msg, {"title": "CALENDAR", "subtitle": "NEXT UP", "caption": e["title"],
+                              "details": [["WHEN", when_txt.upper()], ["WHERE", e["where"] or "\u2014"],
+                                          ["STARTS IN", {"until": e["start"].timestamp()}]],
+                              "rows": rows[1:], "row_colors": colors[1:], "cols": _EVENT_COLS_DAY,
+                              "rows_title": "AFTER THAT", "text": msg})
         elif when == "week":
             start = now
             evs = events_between(start, start + datetime.timedelta(days=7))
@@ -154,9 +226,22 @@ def handle_calendar(when: str = "today") -> None:
                 by_day.setdefault(e["start"].date(), []).append(e)
             parts = [f"{'Today' if d == now.date() else f'{d:%A}'}: {_describe(v)}"
                      for d, v in sorted(by_day.items())[:5]]
-            speak(f"{len(evs)} events this week. " + ". ".join(parts) + ".")
+            msg = f"{len(evs)} events this week. " + ". ".join(parts) + "."
+            rows, colors = event_rows(evs, now, show_day=True)
+            show_or_say(msg, {"title": "CALENDAR", "subtitle": "NEXT 7 DAYS", "rows": rows,
+                              "row_colors": colors, "cols": _EVENT_COLS_DAY, "text": msg})
         else:
-            speak(agenda_sentence(1 if when == "tomorrow" else 0, upcoming_only=False))
+            offset = 1 if when == "tomorrow" else 0
+            msg = agenda_sentence(offset, upcoming_only=False)
+            evs = _day_events(offset, False)
+            if not evs:
+                speak(msg)
+            else:
+                rows, colors = event_rows(evs, now)
+                day = datetime.date.today() + datetime.timedelta(days=offset)
+                show_or_say(msg, {"title": "CALENDAR", "subtitle": f"{day:%A %d %B}".upper(),
+                                  "rows": rows, "row_colors": colors, "cols": _EVENT_COLS,
+                                  "text": msg})
         log.info(f"Calendar: {when}")
     except Exception as e:
         log.warning(f"Calendar failed: {type(e).__name__}: {e}")
@@ -226,8 +311,16 @@ def handle_deadlines(when: str = "week") -> None:
         now = datetime.datetime.now().astimezone()
         if when == "next":
             evs = deadlines_between(now, now + datetime.timedelta(days=60))
-            speak(f"Next up: {evs[0]['title']}, due {_due_when(evs[0], now)}." if evs
-                  else "Nothing due in the next two months.")
+            if not evs:
+                speak("Nothing due in the next two months.")
+                return
+            msg = f"Next up: {evs[0]['title']}, due {_due_when(evs[0], now)}."
+            rows, colors = deadline_rows(evs[:6], now)
+            show_or_say(msg, {"title": "DEADLINES", "subtitle": "NEXT UP", "caption": evs[0]["title"],
+                              "details": [["DUE", _due_when(evs[0], now).upper()],
+                                          ["TIME LEFT", {"until": evs[0]["start"].timestamp()}]],
+                              "rows": rows[1:], "row_colors": colors[1:], "cols": _DUE_COLS,
+                              "rows_title": "AFTER THAT", "text": msg})
             return
         if when in ("today", "tomorrow"):
             start, end = _day_bounds(0 if when == "today" else 1)
@@ -244,7 +337,10 @@ def handle_deadlines(when: str = "week") -> None:
             speak(f"Nothing due {label}.")
         else:
             n = len(evs)
-            speak(f"{n} thing{'s' * (n != 1)} due {label}: {_list_deadlines(evs, now)}.")
+            msg = f"{n} thing{'s' * (n != 1)} due {label}: {_list_deadlines(evs, now)}."
+            rows, colors = deadline_rows(evs, now)
+            show_or_say(msg, {"title": "DEADLINES", "subtitle": label.upper(), "rows": rows,
+                              "row_colors": colors, "cols": _DUE_COLS, "text": msg})
         log.info(f"Deadlines: {when} → {len(evs)}")
     except Exception as e:
         log.warning(f"Deadlines failed: {type(e).__name__}: {e}")

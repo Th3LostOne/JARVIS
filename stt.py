@@ -80,21 +80,28 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
-def transcribe(recognizer: sr.Recognizer, audio: sr.AudioData) -> str:
+def transcribe(recognizer: sr.Recognizer, audio: sr.AudioData, raw: bool = False) -> str:
+    """raw=True (dictation): keep Whisper's punctuation and capitals, no command prompt."""
     if not _ready.is_set():
         _ready.wait(timeout=60)
     if _model is None:
-        return recognizer.recognize_google(audio).lower()
+        text = recognizer.recognize_google(audio)
+        return text if raw else text.lower()
 
     import numpy as np
     pcm = np.frombuffer(audio.get_raw_data(convert_rate=16000, convert_width=2), np.int16)
     samples = pcm.astype(np.float32) / 32768.0
     segments, _ = _model.transcribe(
         samples, language="en", beam_size=1, vad_filter=True,
-        initial_prompt=_PROMPT, condition_on_previous_text=False, without_timestamps=True,
+        initial_prompt=None if raw else _PROMPT, condition_on_previous_text=False, without_timestamps=True,
     )
     parts = [s.text for s in segments
              if not (s.no_speech_prob > 0.6 and s.avg_logprob < -1.0)]
+    if raw:
+        text = " ".join(p.strip() for p in parts).strip()
+        if not text or _clean(text) in _HALLUCINATIONS:
+            raise sr.UnknownValueError()
+        return text
     text = _clean(" ".join(parts))
     if not text or text in _HALLUCINATIONS:
         raise sr.UnknownValueError()

@@ -5,7 +5,7 @@ import logging
 import threading
 
 from intent_parser import parse_intent, split_compound
-from tts import speak, _ai_cancelled, _tts_queue
+from tts import speak, show_or_say, _ai_cancelled, _tts_queue
 import state
 
 from handlers.apps import (
@@ -51,10 +51,19 @@ from handlers.info import (
     handle_weather, handle_weather_web, handle_currency, handle_crypto, handle_stock,
     handle_f1_next, handle_f1_results, handle_f1_standings, handle_translate,
     handle_briefing, handle_sun, handle_air_quality, handle_holiday,
-    handle_sports,
+    handle_sports, handle_f1_alerts,
 )
+from handlers.network import (
+    handle_traceroute, handle_dns_lookup, handle_port_check, handle_network_scan, handle_internet_watch,
+)
+from handlers.downloads import handle_download_watch, handle_download_status
+from handlers.screentime import handle_screen_time
+from handlers.files import handle_find_file, handle_open_found, handle_summarize_file
+from handlers.scheduler import handle_schedule
+from handlers import lecture
+from handlers.dictation import handle_dictation
 from handlers.ai_handler import ask_ai, ask_wolfram, command_from_reply, ROUTE_BLOCKED
-from handlers.hud import handle_hud
+from handlers.hud import handle_hud, handle_card, handle_quiet_mode, handle_resume_speech
 from handlers.diagnostics import handle_diagnostics
 from handlers.routines import handle_goodnight
 from handlers.agenda import handle_calendar
@@ -67,7 +76,6 @@ from handlers.study import (
 )
 from handlers.updates import handle_app_updates, handle_confirm
 from handlers.agenda import handle_deadlines
-from handlers.sensors import handle_temps
 from handlers.clipboard import handle_clipboard_history, ordinal
 from handlers.screen import handle_screen_text, handle_summarize_tab
 from handlers.layouts import handle_layout, apply_for_mode
@@ -81,7 +89,29 @@ import hud_bridge
 log = logging.getLogger("JARVIS")
 
 
+_LONG_ANSWER_CHARS = 220
+
+
+def _is_long(reply: str) -> bool:
+    import re
+    return len(reply) > _LONG_ANSWER_CHARS or len(re.findall(r"[.!?](?:\s|$)", reply)) > 2
+
+
+def _say_answer(question: str, reply: str) -> None:
+    """AI answers: long ones go on the Command Center as a card when it's open
+    (every one in quiet mode), short ones are spoken."""
+    if not (state.quiet_mode or _is_long(reply)):
+        speak(reply)
+        return
+    q = question.strip()
+    card = {"title": "JARVIS", "subtitle": "ANSWER", "body": reply, "text": reply}
+    if 0 < len(q) <= 60:
+        card["caption"] = f"\u201c{q[0].upper() + q[1:]}\u201d"
+    show_or_say(reply, card)
+
+
 def process_command(text: str) -> None:
+    state.bind_command()
     _ai_cancelled.clear()
     log.info(f"\U0001f4e5 {text}")
     if is_quiz_reply(text):
@@ -146,7 +176,6 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "quiz":            handle_quiz(args[0], args[1])
     elif intent == "app_updates":     handle_app_updates(args[0])
     elif intent == "deadlines":       handle_deadlines(args[0])
-    elif intent == "temps":           handle_temps(args[0])
     elif intent == "audio_which":     handle_audio_which()
     elif intent == "clip_history":    handle_clipboard_history(args[0], ordinal(str(args[1])))
     elif intent == "screen_text":     handle_screen_text(args[0], args[1])
@@ -219,7 +248,26 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "window_move":     handle_window_move(args[0])
     elif intent == "clip":            handle_clip()
     elif intent == "open_clips":      handle_open_clips()
+    elif intent == "game_capture" and args[0] == "record_stop" and lecture.active():
+        lecture.handle_lecture("stop")         # "stop recording" during a lecture recording
     elif intent == "game_capture":    handle_game_capture(args[0])
+    elif intent == "lecture":         lecture.handle_lecture(args[0], args[1] or "pc")
+    elif intent == "dictation":       handle_dictation(args[0])
+    elif intent == "schedule":        handle_schedule(*args)
+    elif intent == "net_tool":
+        what, a, b = args
+        if   what == "trace": handle_traceroute(a)
+        elif what == "dns":   handle_dns_lookup(a)
+        elif what == "port":  handle_port_check(a, b)
+        elif what == "scan":  handle_network_scan()
+        else:                 handle_internet_watch()
+    elif intent == "downloads":
+        handle_download_watch() if args[0] == "watch" else handle_download_status()
+    elif intent == "screen_time":     handle_screen_time(args[0], args[1])
+    elif intent == "find_file":
+        handle_find_file(args[1]) if args[0] == "find" else handle_open_found(args[0])
+    elif intent == "summarize_file":  handle_summarize_file(args[0])
+    elif intent == "f1_alerts":       handle_f1_alerts(args[0])
     elif intent == "monitors_off":    handle_monitors_off()
     elif intent == "goodnight":       handle_goodnight()
     elif intent == "steam_game":      handle_steam_game(args[0], args[1])
@@ -232,7 +280,14 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "calendar":        handle_calendar(args[0])
     elif intent == "bus":             handle_bus(args[0], args[1])
     elif intent == "bus_leave":       handle_bus_leave(args[0], args[1])
-    elif intent == "read_selection":  handle_read_selection()
+    elif intent == "read_selection":
+        if not (hud_bridge.card_on_screen() and handle_card("read")):   # "read that" with a card up
+            handle_read_selection()
+    elif intent == "card":
+        if not handle_card(args[0]) and args[0] == "read":
+            handle_read_selection()            # "read it out loud" with no card → selected text
+    elif intent == "quiet_mode":      handle_quiet_mode(args[0])
+    elif intent == "resume_speech":   handle_resume_speech()
     elif intent == "pin_window":      handle_pin_window(args[0])
     elif intent == "whatsapp":        handle_whatsapp_message(args[0], args[1])
     elif intent == "discord_message": handle_discord_message(args[0], args[1])
@@ -298,7 +353,7 @@ def _dispatch(text: str, intent: str, args: list) -> None:
         state.ai_processing = True
         try:
             _tts_queue.join()
-            if _ai_cancelled.is_set():
+            if _ai_cancelled.is_set() or state.superseded():
                 log.info("AI query cancelled — interrupted before Ollama was contacted.")
                 return
             history = state.convo_get_history() or None
@@ -314,10 +369,10 @@ def _dispatch(text: str, intent: str, args: list) -> None:
             if cmd is None:
                 wt.join(timeout=8)
                 reply = wolf.get("r") or reply
-            if _ai_cancelled.is_set() or not reply:
+            if _ai_cancelled.is_set() or not reply or state.superseded():
                 return
             if cmd is None:
-                speak(reply)
+                _say_answer(args[0], reply)
             else:
                 routed, *rargs = parse_intent(cmd)
                 if routed in ROUTE_BLOCKED:

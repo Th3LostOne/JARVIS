@@ -56,6 +56,15 @@ STT_THREADS = 8
 CONVO_TIMEOUT     = 20
 CONVO_HISTORY_MAX = 10
 ECHO_GUARD        = 1.5
+# Talking over JARVIS (voice_listener). A recognised command cuts in even without
+# "Jarvis" when it isn't an echo of what JARVIS just said; off in Discord calls.
+BARGE_IN_NO_WAKE  = True
+# Dip: JARVIS's voice drops to BARGE_DIP_LEVEL × volume the moment the mic hears
+# you over it. Trigger = mic energy above BARGE_DIP_RATIO × its own echo level for
+# ~0.2 s. Raise the ratio if JARVIS dips on its own voice (loud speakers).
+BARGE_DIP         = True
+BARGE_DIP_LEVEL   = 0.3
+BARGE_DIP_RATIO   = 2.5
 
 # ── Phrase sets ───────────────────────────────────────────────────────────────
 _INTERRUPT_PHRASES = frozenset({
@@ -435,7 +444,6 @@ GAME_PROCS = {
 }
 # Steam apps that report as "running" but aren't games (Wallpaper Engine runs all day).
 GAME_WATCH_IGNORE_APPIDS = {"431960"}
-GPU_HOT_C = 85                      # a GPU peak at/above this during a game is mentioned afterwards
 
 # ── Racing setup — "racing mode", or automatically when the iRacing sim starts ─
 RACE_AUTO_SETUP     = True          # apply the setup when the sim starts
@@ -577,14 +585,14 @@ _STEAM_SKIP = re.compile(r"redistributable|proton|steam linux runtime|steamvr|"
                          r"dedicated server|soundtrack|sdk\b", re.I)
 
 
-def _scan_steam_games() -> dict:
-    games: dict = {}
+def steam_libraries() -> list:
+    """Every Steam library folder (the install dir first), each once. [] without Steam."""
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
             steam = winreg.QueryValueEx(k, "SteamPath")[0]
     except OSError:
-        return games
+        return []
     libs = [os.path.normpath(steam)]
     try:
         with open(os.path.join(steam, "steamapps", "libraryfolders.vdf"), encoding="utf-8") as f:
@@ -592,7 +600,13 @@ def _scan_steam_games() -> dict:
                      for p in re.findall(r'"path"\s+"(.+?)"', f.read())]
     except OSError:
         pass
-    for lib in dict.fromkeys(libs):
+    # The registry path is lower-case, the .vdf one isn't — same folder.
+    return list({os.path.normcase(x): x for x in reversed(libs)}.values())[::-1]
+
+
+def _scan_steam_games() -> dict:
+    games: dict = {}
+    for lib in steam_libraries():
         apps = os.path.join(lib, "steamapps")
         try:
             names = [n for n in os.listdir(apps) if n.startswith("appmanifest_")]
@@ -758,3 +772,19 @@ SPORTS_TEAMS = [   # (league, espn id, full name, nickname) from ESPN, static
     ('mlb', '14', 'Toronto Blue Jays', 'blue jays'),
     ('mlb', '20', 'Washington Nationals', 'nationals'),
 ]
+
+
+# ── Round 4: lectures, schedules, F1 alerts, network tools, screen time, files ──
+F1_ALERT_MINUTES   = 15             # spoken heads-up this long before each F1 session
+SCREEN_TIME_SAMPLE = 5              # seconds between foreground-app samples
+SCREEN_TIME_IDLE   = 300            # no keyboard/mouse this long → not counted
+SCREEN_TIME_DAYS   = 35             # days of screen time kept
+_DOCS = next((d for d in (os.path.join(os.path.expanduser("~"), "OneDrive", "Documents"),
+                          os.path.join(os.path.expanduser("~"), "Documents")) if os.path.isdir(d)),
+             os.path.expanduser("~"))
+LECTURE_DIR        = os.path.join(_DOCS, "JARVIS Lectures")   # transcripts + summaries (yours, backed up)
+LECTURE_MAX_HOURS  = 4              # a forgotten recording stops itself
+# Where "find my …" looks (missing folders are skipped)
+FILE_SEARCH_DIRS = [os.path.join(os.path.expanduser("~"), d) for d in
+                    ("Desktop", "Documents", "Downloads", "OneDrive\\Desktop", "OneDrive\\Documents",
+                     "OneDrive\\Pictures", "Pictures", "Videos", "Music")]

@@ -18,7 +18,7 @@ import threading
 import time
 
 import state
-from config import GAME_PROCS, GAME_WATCH_IGNORE_APPIDS, GPU_HOT_C, STEAM_GAMES
+from config import GAME_PROCS, GAME_WATCH_IGNORE_APPIDS, STEAM_GAMES
 from paths import data
 from tts import speak
 
@@ -29,10 +29,6 @@ HELD_REMINDER = data(".held_reminders.json")    # written by timer_app.py
 _POLL         = 5                                # seconds
 _END_GRACE    = 2                                # polls without the game before "closed"
 IRACING       = "iRacing"
-_TEMP_EVERY   = 6                                # polls between GPU temperature reads (~30 s)
-
-# Hottest GPU reading during the current / last game: {"game", "name", "peak"}.
-gpu_peak: dict = {}
 
 
 def _steam_running_game() -> str | None:
@@ -95,28 +91,7 @@ def announce_held(game: str | None) -> None:
             m if m.endswith((".", "!", "?")) else m + "." for m in msgs))
 
 
-def _sample_gpu(game: str) -> None:
-    try:
-        from handlers.sensors import main_gpu
-        g = main_gpu()
-    except Exception as e:
-        log.debug(f"GPU temperature sample failed: {e}")
-        return
-    if g and g["temp"] > gpu_peak.get("peak", 0):
-        gpu_peak.update(game=game, name=g["name"], peak=g["temp"])
-
-
-def _gpu_note(game: str) -> str | None:
-    if gpu_peak.get("game") == game and gpu_peak.get("peak", 0) >= GPU_HOT_C:
-        from handlers.sensors import short_gpu_name
-        return (f"Your {short_gpu_name(gpu_peak['name'])} peaked at {gpu_peak['peak']:.0f} degrees "
-                f"in {game}. Worth checking your fans.")
-    return None
-
-
 def _on_start(game: str) -> None:
-    gpu_peak.clear()
-    gpu_peak.update(game=game, peak=0)
     state.game_active = game
     _touch_flag(game)
     log.info(f"🎮 Game started: {game} — holding reminders until it closes.")
@@ -132,14 +107,11 @@ def _on_stop(game: str) -> None:
     if game == IRACING:
         from handlers import racing
         racing.on_sim_stop()
-    note = _gpu_note(game)
-    if note:
-        state.held_messages.append(note)
     announce_held(game)
 
 
 def _loop() -> None:
-    current, misses, ticks = None, 0, 0
+    current, misses = None, 0
     while True:
         try:
             game = detect_game()
@@ -152,9 +124,6 @@ def _loop() -> None:
                     current = game
                     _on_start(game)
                 _touch_flag(game)
-                ticks += 1
-                if ticks % _TEMP_EVERY == 1:
-                    _sample_gpu(game)
             elif current:
                 misses += 1
                 if misses >= _END_GRACE:

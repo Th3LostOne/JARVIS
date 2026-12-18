@@ -22,7 +22,8 @@ MODES_FILE = data("custom_modes.json")
 
 # Names that already mean something else — "dark mode", "party mode", …
 RESERVED = {"dark", "light", "night", "party", "discord", "focus", "sleep", "repair",
-            "debug", "airplane", "night time", "nighttime", "conversation", "startup"}
+            "debug", "airplane", "night time", "nighttime", "conversation", "startup",
+            "quiet", "silent", "screen", "voice"}
 
 _lock = threading.Lock()
 _cache: dict = {}

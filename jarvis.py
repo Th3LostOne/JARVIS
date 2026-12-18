@@ -51,13 +51,15 @@ if __name__ == "__main__":
         ducking.restore_leftovers()          # a crash mid-sentence left apps quiet
     except Exception:
         pass
-    if _prev == "unclean":
-        log.warning("Previous session ended unexpectedly (crash or killed) — "
-                    "say 'run diagnostics' for a full report.")
+    if _prev == "stopped":
+        log.info("Previous session was ended without a clean exit (no crash report) — "
+                 "Windows shutdown/sign-out or killed; not announced.")
+    if _prev == "crash":
+        log.warning("Previous session crashed — say 'run diagnostics' for a full report.")
 
         def _announce_recovery():
             time.sleep(12)          # after "Online."
-            speak("Heads up. I didn't shut down cleanly last time. "
+            speak("Heads up. I crashed last time. "
                   "Say run diagnostics if anything seems off.")
         threading.Thread(target=_announce_recovery, daemon=True, name="recovery-notice").start()
     threading.Thread(target=_check_ollama_startup, daemon=True, name="ollama-check").start()
@@ -73,6 +75,13 @@ if __name__ == "__main__":
         start_clipboard_watch()
     except Exception as e:
         log.warning(f"Clipboard history not started: {e}")
+    for _mod, _fn, _what in (("handlers.scheduler", "start_schedule_watch", "Scheduled commands"),
+                             ("handlers.info", "start_f1_watch", "F1 alerts"),
+                             ("handlers.screentime", "start_screen_time", "Screen time")):
+        try:
+            getattr(__import__(_mod, fromlist=[_fn]), _fn)()
+        except Exception as e:
+            log.warning(f"{_what} not started: {e}")
 
     def _start_listener():
         def _watchdog():

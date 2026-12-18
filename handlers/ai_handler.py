@@ -55,7 +55,7 @@ def _strip_lore(reply: str, prompt: str) -> str:
 # Never reachable this way: anything that powers off, reboots or deletes.
 ROUTE_BLOCKED = {"shutdown", "restart", "sleep", "restart_jarvis", "recycle_bin",
                  "clear_notes", "send_pending", "ai", "confirm", "mode_edit",
-                 "layout", "clip_history",
+                 "layout", "clip_history", "schedule", "dictation",
                  # closes or deletes things — only when you say it yourself
                  "close_app", "close_sequence", "forget_fact", "tab_close_current",
                  "tab_close_others", "tab_close_named"}

@@ -775,9 +775,6 @@ class Round2Routing(unittest.TestCase):
         ("use the speakers", ("audio_switch", "speakers")),
         ("play audio through the monitor", ("audio_switch", "monitor")),
         ("what audio device am i using", ("audio_which",)),
-        ("how hot is my gpu", ("temps", "gpu")),
-        ("what's my cpu temp", ("temps", "cpu")),
-        ("is my pc overheating", ("temps", "all")),
         ("what did i copy before that", ("clip_history", "read", 2)),
         ("read my clipboard history", ("clip_history", "list", 1)),
         ("paste the second last thing", ("clip_history", "paste", "second")),
@@ -871,51 +868,6 @@ class Round2Units(unittest.TestCase):
         pairs = {h: s["title"] for h, s in _match(saved, current)}
         self.assertEqual(pairs, {2: "YouTube - Brave", 1: "Gmail - Brave"})
 
-    def test_gpu_name(self):
-        from handlers.sensors import short_gpu_name
-        self.assertEqual(short_gpu_name("AMD Radeon RX 9070"), "RX 9070")
-        self.assertEqual(short_gpu_name("NVIDIA GeForce RTX 4070"), "RTX 4070")
-
-    def test_hot_gpu_noted_after_game(self):
-        import game_watch as G
-        G.gpu_peak.clear()
-        G.gpu_peak.update(game="iRacing", name="AMD Radeon RX 9070", peak=91)
-        self.assertIn("91 degrees", G._gpu_note("iRacing"))
-        G.gpu_peak.update(peak=70)
-        self.assertIsNone(G._gpu_note("iRacing"))
-
-
-class LhmWebParsing(unittest.TestCase):
-    def test_picks_tctl_and_cpu_name(self):
-        import io
-        import json
-        import hwtemps
-        tree = {"Text": "Sensor", "Children": [{"Text": "PC", "Children": [
-            {"Text": "AMD Ryzen 7 7800X3D", "Children": [{"Text": "Temperatures", "Children": [
-                {"Text": "CCD1 (Tdie)", "SensorId": "/amdcpu/0/temperature/3", "Value": "43.3 °C"},
-                {"Text": "Core (Tctl/Tdie)", "SensorId": "/amdcpu/0/temperature/2", "Value": "52,9 °C"}]}]},
-            {"Text": "AMD Radeon RX 9070", "Children": [
-                {"Text": "GPU Core", "SensorId": "/gpu-amd/5/temperature/0", "Value": "51.0 °C"}]}]}]}
-        old = hwtemps.urllib.request.urlopen
-        hwtemps.urllib.request.urlopen = lambda *a, **k: io.BytesIO(json.dumps(tree).encode())
-        try:
-            self.assertEqual(hwtemps._lhm_web(), (52.9, "AMD Ryzen 7 7800X3D"))
-        finally:
-            hwtemps.urllib.request.urlopen = old
-
-    def test_unreachable_is_none(self):
-        import hwtemps
-
-        def boom(*a, **k):
-            raise OSError("refused")
-        old = hwtemps.urllib.request.urlopen
-        hwtemps.urllib.request.urlopen = boom
-        try:
-            self.assertIsNone(hwtemps._lhm_web())
-        finally:
-            hwtemps.urllib.request.urlopen = old
-
-
 class ReviewFixes(unittest.TestCase):
     def test_stt_keeps_ampm_and_domains(self):
         from stt import _clean
@@ -984,6 +936,434 @@ class ReviewFixes(unittest.TestCase):
                 mock.patch.object(apps, "_close_explorer_windows", return_value=0):
             self.assertFalse(apps._close_quietly("explorer"))
         run.assert_not_called()
+
+
+
+class WeatherCardAndCutIn(unittest.TestCase):
+    _DATA = {
+        "current": {"temperature_2m": -3.4, "apparent_temperature": -8.0,
+                    "weather_code": 71, "wind_speed_10m": 14.6},
+        "daily": {"time": ["2026-12-17", "2026-12-18", "2026-12-19"],
+                  "weather_code": [71, 3, 61],
+                  "temperature_2m_max": [-1.0, 2.2, 5.0],
+                  "temperature_2m_min": [-6.0, -2.0, 1.0],
+                  "precipitation_probability_max": [80, None, 40]},
+    }
+
+    def test_weather_card_now(self):
+        from handlers import info
+        card = info._weather_card(self._DATA, "Halifax", "now", "sentence")
+        self.assertEqual(card["big"], "\u22123\u00b0")
+        self.assertEqual(card["caption"], "Light snow")
+        self.assertIn(["FEELS", "\u22128\u00b0"], card["details"])
+        self.assertIn(["RAIN", "80%"], card["details"])
+        self.assertEqual(len(card["rows"]), 3)
+        self.assertEqual(card["rows"][0][0], "TODAY")
+        self.assertEqual(card["rows"][1][4], "\u2014")      # missing rain chance
+        self.assertEqual(card["text"], "sentence")
+
+    def test_weather_card_tomorrow(self):
+        from handlers import info
+        card = info._weather_card(self._DATA, "Halifax", "tomorrow", "s")
+        self.assertEqual(card["big"], "2\u00b0")
+        labels = [d[0] for d in card["details"]]
+        self.assertNotIn("FEELS", labels)
+        self.assertNotIn("RAIN", labels)                    # tomorrow's chance is unknown
+
+    def test_weather_spoken_when_hud_closed(self):
+        from unittest import mock
+        from handlers import info
+        import hud_bridge
+        import tts
+        with mock.patch.object(info, "_home_location", return_value={"name": "Halifax", "lat": 1, "lon": 2}), \
+                mock.patch.object(info, "_fetch_weather", return_value=self._DATA), \
+                mock.patch.object(hud_bridge, "hud_visible", return_value=False), \
+                mock.patch.object(tts, "speak") as speak:
+            info.handle_weather()
+        speak.assert_called_once()
+
+    def test_weather_silent_when_hud_open(self):
+        from unittest import mock
+        from handlers import info
+        import hud_bridge
+        with mock.patch.object(info, "_home_location", return_value={"name": "Halifax", "lat": 1, "lon": 2}), \
+                mock.patch.object(info, "_fetch_weather", return_value=self._DATA), \
+                mock.patch.object(hud_bridge, "hud_visible", return_value=True), \
+                mock.patch.object(hud_bridge, "_write_atomic") as write, \
+                mock.patch.object(hud_bridge, "publish"), \
+                mock.patch("tts.speak") as speak:
+            info.handle_weather()
+        speak.assert_not_called()
+        self.assertTrue(write.call_args[0][0].endswith(".hud_card.json"))
+
+    def test_echo_detection(self):
+        import state
+        import voice_listener as V
+        state._last_spoken = "Minus 3 degrees and light snow in Halifax. High of minus 1."
+        self.assertTrue(V._is_echo("light snow in halifax"))
+        self.assertTrue(V._is_echo("jarvis light snow in halifax"))
+        self.assertFalse(V._is_echo("jarvis play some music"))
+
+    def test_cut_in_supersedes_old_command_thread(self):
+        import threading
+        import state
+        seen = {}
+
+        def old():
+            state.bind_command()
+            seen["before"] = state.superseded()
+            go.wait(2)
+            seen["after"] = state.superseded()
+
+        go = threading.Event()
+        t = threading.Thread(target=old)
+        t.start()
+        while "before" not in seen:
+            pass
+        state.cut_in()
+        go.set()
+        t.join()
+        self.assertFalse(seen["before"])
+        self.assertTrue(seen["after"])
+        self.assertFalse(state.superseded())     # threads outside a command never are
+
+
+
+class ScreenFirstAndBargeIn(unittest.TestCase):
+    def test_new_intents(self):
+        cases = {
+            "read it out": ("card", "read"), "read the card": ("card", "read"),
+            "keep that up": ("card", "pin"), "pin that": ("card", "pin"),
+            "dismiss": ("card", "hide"), "hide that": ("card", "hide"),
+            "close the card": ("card", "hide"),
+            "quiet mode": ("quiet_mode", True), "turn on silent mode": ("quiet_mode", True),
+            "quiet mode off": ("quiet_mode", False), "talk to me again": ("quiet_mode", False),
+            "carry on": ("resume_speech",), "go on": ("resume_speech",),
+            "keep going": ("resume_speech",), "continue": ("resume_speech",),
+        }
+        for phrase, want in cases.items():
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), want)
+
+    def test_old_meanings_kept(self):
+        self.assertEqual(parse_intent("close that"), ("tab_close_current", None))
+        self.assertEqual(parse_intent("read that out loud"), ("read_selection",))
+        self.assertEqual(parse_intent("pin this window"), ("pin_window", True))
+        self.assertEqual(parse_intent("continue playing")[0], "media")
+        self.assertEqual(parse_intent("resume the timer")[0], "timer_ctl")
+
+    def test_card_seconds_scale_with_content(self):
+        import hud_bridge
+        short = hud_bridge.card_seconds({"big": "42"})
+        table = hud_bridge.card_seconds({"rows": [["a"]] * 7})
+        essay = hud_bridge.card_seconds({"body": "word " * 400})
+        self.assertEqual(short, hud_bridge.CARD_MIN_S)
+        self.assertGreater(table, short)
+        self.assertEqual(essay, hud_bridge.CARD_MAX_S)
+
+    def test_unspoken_part(self):
+        import tts
+        text = "First sentence here. Second one is a bit longer. Third and last."
+        self.assertEqual(tts._unspoken_part(text, 0), text)
+        self.assertTrue(tts._unspoken_part(text, 1.6).startswith("Second"))
+        self.assertEqual(tts._unspoken_part(text, 60), "")
+
+    def test_barge_command_rules(self):
+        import state
+        import voice_listener as V
+        state._last_spoken = "It is minus three degrees and overcast in Ottawa."
+        state.recent_spoken.clear()
+        state.party_mode = False
+        self.assertTrue(V._barge_command("what's the weather tomorrow"))
+        self.assertTrue(V._barge_command("next song"))
+        self.assertFalse(V._barge_command("overcast in ottawa"))          # its own echo
+        self.assertFalse(V._barge_command("shut down"))                   # power: wake word only
+        self.assertFalse(V._barge_command("why is the sky blue"))         # AI question, not a command
+        self.assertFalse(V._barge_command("weather"))                     # one word: too easy to mishear
+        state.party_mode = True
+        self.assertFalse(V._barge_command("what's the weather tomorrow"))  # in a Discord call
+        state.party_mode = False
+
+    def test_barge_detector_dips_on_loud_speech(self):
+        from unittest import mock
+        import state
+        import voice_listener as V
+        d = V._BargeDetector()
+        d.floor = 100
+        with mock.patch.object(V.tts, "dip") as dip, mock.patch.object(V.time, "time") as now:
+            state.jarvis_speaking = True
+            try:
+                t = 1000.0
+                for _ in range(30):                     # JARVIS's echo ~ 400
+                    now.return_value = t
+                    d.feed(400)
+                    t += 0.064
+                dip.assert_not_called()
+                for _ in range(3):                      # you, much louder
+                    now.return_value = t
+                    d.feed(2000)
+                    t += 0.064
+                dip.assert_called_once()
+            finally:
+                state.jarvis_speaking = False
+
+    def test_long_ai_answer_goes_to_card(self):
+        from unittest import mock
+        import handlers
+        long = "One. Two. Three. Four sentences make this a long answer."
+        with mock.patch.object(handlers, "show_or_say") as show, mock.patch.object(handlers, "speak") as speak:
+            handlers._say_answer("why", long)
+            handlers._say_answer("why", "Short answer.")
+        show.assert_called_once()
+        speak.assert_called_once_with("Short answer.")
+
+
+class Round4Routing(unittest.TestCase):
+    CASES = [
+        ("record this lecture", ("lecture", "start", "pc")),
+        ("record this class from my mic", ("lecture", "start", "mic")),
+        ("stop recording the lecture", ("lecture", "stop", None)),
+        ("how long have i been recording", ("lecture", "status", None)),
+        ("open my lecture notes", ("lecture", "open", None)),
+        ("start dictation", ("dictation", True)),
+        ("take dictation", ("dictation", True)),
+        ("stop dictation", ("dictation", False)),
+        ("every weekday at 8 do good morning", ("schedule", "add", "every weekday", "8", "good morning")),
+        ("every day at 11 pm run goodnight", ("schedule", "add", "every day", "11 pm", "goodnight")),
+        ("at 11 pm run goodnight", ("schedule", "add", None, "11 pm", "goodnight")),
+        ("on mondays and fridays at 9 am open discord",
+         ("schedule", "add", "on mondays and fridays", "9 am", "open discord")),
+        ("what's scheduled", ("schedule", "list", None, None, None)),
+        ("cancel the goodnight schedule", ("schedule", "delete", "goodnight", None, None)),
+        ("trace route to google.com", ("net_tool", "trace", "google.com", None)),
+        ("traceroute 1.1.1.1", ("net_tool", "trace", "1.1.1.1", None)),
+        ("dns lookup github.com", ("net_tool", "dns", "github.com", None)),
+        ("what's the ip of google dot com", ("net_tool", "dns", "google dot com", None)),
+        ("is port 22 open on 192.168.2.1", ("net_tool", "port", "22", "192.168.2.1")),
+        ("is port 443 open on google.com", ("net_tool", "port", "443", "google.com")),
+        ("who's on my network", ("net_tool", "scan", None, None)),
+        ("scan my network", ("net_tool", "scan", None, None)),
+        ("tell me when the internet's back", ("net_tool", "watch", None, None)),
+        ("tell me when the download finishes", ("downloads", "watch")),
+        ("tell me when steam is done downloading", ("downloads", "watch")),
+        ("is steam downloading", ("downloads", "status")),
+        ("what did i do today", ("screen_time", "today", None)),
+        ("screen time this week", ("screen_time", "week", None)),
+        ("how long have i been on discord", ("screen_time", "today", "discord")),
+        ("find my subnetting assignment", ("find_file", "find", "subnetting assignment")),
+        ("where's my resume", ("find_file", "find", "resume")),
+        ("search my files for lab report", ("find_file", "find", "lab report")),
+        ("open it", ("find_file", "open", None)),
+        ("summarise it", ("summarize_file", "last")),
+        ("summarise my latest download", ("summarize_file", "latest")),
+        ("summarize my subnetting assignment", ("summarize_file", "subnetting assignment")),
+        ("turn on f1 alerts", ("f1_alerts", "on")),
+        ("f1 alerts off", ("f1_alerts", "off")),
+    ]
+    UNCHANGED = [
+        ("stop recording", "game_capture"), ("start recording", "game_capture"),
+        ("resume", "media"), ("find elden ring on steam", "web_search"), ("what's my ping", "ping_test"),
+        ("what's my ip", "ip_address"), ("open discord", "open_app"), ("summarize this page", "summarize_tab"),
+        ("what did i download", "latest_download"), ("type hello there", "type_text"),
+        ("remind me at 5 pm to call mom", "reminder_at"), ("set an alarm for 7 am", "alarm"),
+        ("good morning", "briefing"), ("what's the next f1 race", "f1_next"),
+        ("how long has my pc been on", "uptime"),
+    ]
+    TO_AI = ["find my phone", "where's my bus going", "every day is a gift", "what's the capital of france"]
+
+    def test_routes(self):
+        for phrase, want in self.CASES:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), want)
+
+    def test_unchanged(self):
+        for phrase, want in self.UNCHANGED:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase)[0], want)
+
+    def test_to_ai(self):
+        for phrase in self.TO_AI:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase)[0], "ai")
+
+    def test_schedule_is_never_split(self):
+        from intent_parser import split_compound
+        self.assertIsNone(split_compound("every day at 8 do good morning and open spotify"))
+
+    def test_ai_cannot_schedule_or_dictate(self):
+        from handlers.ai_handler import ROUTE_BLOCKED
+        self.assertIn("schedule", ROUTE_BLOCKED)
+        self.assertIn("dictation", ROUTE_BLOCKED)
+
+
+class SchedulerTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        import handlers.scheduler as sch
+        import state
+        self.sch, self.state = sch, state
+        self._old = sch.FILE
+        sch.FILE = os.path.join(tempfile.mkdtemp(), "schedules.json")
+        sch._held.clear()
+
+    def tearDown(self):
+        self.sch.FILE = self._old
+        self.state.game_active = None
+        self.sch._held.clear()
+
+    def test_parse_days(self):
+        p = self.sch.parse_days
+        self.assertEqual(p("every weekday"), [0, 1, 2, 3, 4])
+        self.assertEqual(p("every day"), list(range(7)))
+        self.assertEqual(p("weekends"), [5, 6])
+        self.assertEqual(p("on mondays and fridays"), [0, 4])
+        self.assertIsNone(p(None))
+
+    def test_add_and_run_once_per_slot(self):
+        now = datetime.datetime(2026, 12, 21, 7, 0)            # a Monday, 7 am
+        e = self.sch.add("every weekday", "8", "good morning", now=now)
+        self.assertEqual((e["time"], e["days"]), ("08:00", [0, 1, 2, 3, 4]))
+        ran = []
+        self.sch.tick(now=datetime.datetime(2026, 12, 21, 7, 59), run=ran.append)
+        self.assertEqual(ran, [])
+        self.sch.tick(now=datetime.datetime(2026, 12, 21, 8, 0, 20), run=ran.append)
+        self.sch.tick(now=datetime.datetime(2026, 12, 21, 8, 1), run=ran.append)
+        self.assertEqual([r["command"] for r in ran], ["good morning"])
+        ran.clear()                                            # Saturday: not a weekday
+        self.sch.tick(now=datetime.datetime(2026, 12, 26, 8, 0, 5), run=ran.append)
+        self.assertEqual(ran, [])
+
+    def test_one_off_runs_then_disappears(self):
+        now = datetime.datetime(2026, 12, 21, 20, 0)
+        e = self.sch.add(None, "11 pm", "goodnight", now=now)
+        self.assertEqual((e["time"], e["date"]), ("23:00", "2026-12-21"))
+        ran = []
+        self.sch.tick(now=datetime.datetime(2026, 12, 21, 23, 0, 30), run=ran.append)
+        self.assertEqual(len(ran), 1)
+        self.assertEqual(self.sch.load(), [])
+
+    def test_held_during_a_game(self):
+        self.sch.add("every day", "9 pm", "open spotify", now=datetime.datetime(2026, 12, 21, 12, 0))
+        ran = []
+        self.state.game_active = "iRacing"
+        self.sch.tick(now=datetime.datetime(2026, 12, 21, 21, 0, 10), run=ran.append)
+        self.assertEqual(ran, [])
+        self.state.game_active = None
+        self.sch.tick(now=datetime.datetime(2026, 12, 21, 21, 30), run=ran.append)
+        self.assertEqual([r["command"] for r in ran], ["open spotify"])
+
+    def test_refuses_unschedulable(self):
+        self.assertIsInstance(self.sch.add("every day", "8", "send it"), str)
+        self.assertIsInstance(self.sch.add("every day", "8", "every day at 9 do good morning"), str)
+
+
+class DictationFormat(unittest.TestCase):
+    def test_spacing_and_capitals(self):
+        from handlers.dictation import format_phrase, is_stop
+        self.assertEqual(format_phrase("Hello there.", "\n"), "Hello there.")
+        self.assertEqual(format_phrase("And then I said", "e"), " and then I said")
+        self.assertEqual(format_phrase("new line Dear Sam comma", "."), "\nDear Sam,")
+        self.assertTrue(is_stop("jarvis stop dictation"))
+        self.assertFalse(is_stop("stop"))
+
+
+class NetworkHelpers(unittest.TestCase):
+    def test_spoken_host_and_ports(self):
+        from handlers.network import spoken_host, port_number, vendor
+        self.assertEqual(spoken_host("google dot com"), "google.com")
+        self.assertEqual(spoken_host("192 dot 168 dot 1 dot 1"), "192.168.1.1")
+        self.assertEqual((port_number("443"), port_number("ssh"), port_number("99999")), (443, 22, None))
+        self.assertEqual(vendor("BA:E1:42:5C:2E:4F"), "private address")    # randomised MAC
+
+
+class F1Alerts(unittest.TestCase):
+    RACE = {"season": "2027", "round": "1", "raceName": "Australian Grand Prix",
+            "date": "2027-03-14", "time": "04:00:00Z", "Qualifying": {"date": "2027-03-13", "time": "05:00:00Z"}}
+
+    def test_alert_window(self):
+        from handlers.info import f1_sessions, f1_due_alerts
+        q = dict(f1_sessions(self.RACE))["QUALIFYING"]
+        due = f1_due_alerts(self.RACE, q - datetime.timedelta(minutes=10), [], 15)
+        self.assertEqual(len(due), 1)
+        self.assertIn("Qualifying for the Australian Grand Prix starts in 10 minutes", due[0][1])
+        self.assertEqual(f1_due_alerts(self.RACE, q - datetime.timedelta(minutes=30), [], 15), [])
+        self.assertEqual(f1_due_alerts(self.RACE, q - datetime.timedelta(minutes=5), [due[0][0]], 15), [])
+
+
+class SteamDownloads(unittest.TestCase):
+    def test_manifest_states(self):
+        import tempfile
+        from unittest import mock
+        import handlers.downloads as dl
+        lib = tempfile.mkdtemp()
+        apps = os.path.join(lib, "steamapps")
+        os.makedirs(os.path.join(apps, "downloading", "20"))
+        for appid, name, flags in (("10", "Idle Game", 4), ("20", "Busy Game", 1026), ("30", "Queued Game", 6)):
+            with open(os.path.join(apps, f"appmanifest_{appid}.acf"), "w") as f:
+                f.write(f'"AppState"\n{{\n"appid" "{appid}"\n"name" "{name}"\n"StateFlags" "{flags}"\n'
+                        f'"BytesToDownload" "100"\n"BytesDownloaded" "40"\n}}\n')
+        with mock.patch.object(dl, "steam_libraries", return_value=[lib]):
+            active, queued = dl.steam_downloads()
+        self.assertEqual([a["name"] for a in active], ["Busy Game"])
+        self.assertEqual([a["name"] for a in queued], ["Queued Game"])
+        self.assertEqual(dl._nice("C:/x/Unconfirmed 123.crdownload"), "your download")
+
+
+class ScreenTimeTotals(unittest.TestCase):
+    def test_totals_and_names(self):
+        import tempfile
+        import handlers.screentime as st
+        old = (st.FILE, st._days, st._loaded)
+        st.FILE, st._days, st._loaded = os.path.join(tempfile.mkdtemp(), "st.json"), {}, True
+        try:
+            today = datetime.date.today().isoformat()
+            st.record("brave.exe", 3600, today)
+            st.record("discord.exe", 600, today)
+            st.record("brave.exe", 60, (datetime.date.today() - datetime.timedelta(days=1)).isoformat())
+            self.assertEqual(st.totals("today"), {"Brave": 3600, "Discord": 600})
+            self.assertEqual(st.totals("week")["Brave"], 3660)
+            self.assertEqual(st.spoken_time(3900), "1 hour 5 minutes")
+        finally:
+            st.FILE, st._days, st._loaded = old
+
+
+class FileSearch(unittest.TestCase):
+    def test_find_and_extract(self):
+        import tempfile
+        import zipfile
+        from unittest import mock
+        import handlers.files as fl
+        root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(root, "School", "node_modules"))
+        for name in ("Subnetting_Assignment_2.docx", "grocery list.txt", os.path.join("School", "node_modules", "subnetting.js")):
+            open(os.path.join(root, name if os.sep in name else os.path.join("School", name)), "w").close()
+        doc = os.path.join(root, "School", "Subnetting_Assignment_2.docx")
+        with zipfile.ZipFile(doc, "w") as z:
+            z.writestr("word/document.xml", "<w:document><w:p><w:t>A /26 has 62 hosts.</w:t></w:p></w:document>")
+        with mock.patch.object(fl, "FILE_SEARCH_DIRS", [root]):
+            hits = fl.find_files("subnetting assignment")
+        self.assertEqual([os.path.basename(h[2]) for h in hits], ["Subnetting_Assignment_2.docx"])
+        self.assertEqual(fl.extract_text(doc), "A /26 has 62 hosts.")
+
+
+class LectureAudio(unittest.TestCase):
+    def test_resample_and_notes(self):
+        import tempfile
+        import numpy as np
+        from unittest import mock
+        import handlers.lecture as lec
+        stereo48 = np.zeros(48000 * 2, dtype=np.int16)          # 1 s of 48 kHz stereo
+        self.assertEqual(len(lec._to_16k_mono(stereo48, 48000, 2)), 16000)
+        d = tempfile.mkdtemp()
+        with mock.patch.object(lec, "LECTURE_DIR", d):
+            path = lec.write_notes(datetime.datetime(2026, 12, 18, 10, 0), 50,
+                                   [(0, "Hello class."), (70, "That was the intro."), (75, "Subnetting next.")],
+                                   "- key point", "pc")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("**[00:00]** Hello class. That was the intro.", text)
+        self.assertIn("## Summary", text)
+        self.assertIn("**[01:15]** Subnetting next.", text)
 
 
 if __name__ == "__main__":

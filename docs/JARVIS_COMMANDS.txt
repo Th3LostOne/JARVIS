@@ -44,6 +44,26 @@
   The globe pulses GREEN while JARVIS waits for your command
   (after "Jarvis", or in the follow-up window) and spins up AMBER
   while it speaks.
+  While it's open, answers that are easier to read than hear show as
+  a card instead of being spoken: weather, prices, currency, F1, sports,
+  bus times (live countdowns), calendar, deadlines (red = due within
+  24 h, amber = 3 days), long AI answers, and "good morning" as a
+  dashboard. Cards stay up 6–45 s depending on how much is on them.
+  "read it out"                 Speak the card on screen
+  "keep that up" / "pin that"   Keep it until dismissed
+  "dismiss" / "hide that"       Take it down (or click it / Esc)
+  "quiet mode"                  Always answer on screen (opens the
+                                Command Center; spoken while gaming)
+  "quiet mode off"              Talk again ("talk to me again")
+
+  TALKING OVER JARVIS
+  "Jarvis, [command]"           Stops it and runs the new command
+  "Jarvis"                      Stops it and asks "Yes?"
+  "[command]"                   A clear command cuts in without
+                                "Jarvis" too (not in Discord calls;
+                                never power, sending, closing, typing)
+  "carry on" / "go on"          Finish what it was saying
+  JARVIS's voice dips the moment you start talking over it.
   Never opens from the wake word alone — only when you ask.
   In the HUD: type to search · click a module to filter ·
   click a command to copy it · F11 windowed/full screen · Esc close
@@ -484,7 +504,8 @@
   "am i connected"              ↑ same
   "what's my ip"                Speaks local IP address
   "what's my public ip"         Speaks external IP address
-  "what's the weather"          Spoken: now, feels-like, high/low, rain %
+  "what's the weather"          Now, feels-like, high/low, rain %
+                                (silent card on the Command Center if open)
   "weather tomorrow"            Tomorrow's forecast
   "weather this week"           7-day range + wettest day
   "weather in tokyo"            Any city worldwide
@@ -968,7 +989,7 @@
   "clear clipboard history"
 
 ════════════════════════════════════════════════════════════════════
-  AUDIO DEVICE, TEMPERATURES, WINDOW LAYOUTS
+  AUDIO DEVICE, WINDOW LAYOUTS
 ════════════════════════════════════════════════════════════════════
 
   "switch to my headphones"          Also speakers, monitor, arctis, chat…
@@ -976,17 +997,57 @@
   "what audio device am i using"
   "switch audio"                     Still cycles devices (SoundSwitch)
 
-  "how hot is my gpu"                Any GPU brand, no extra software
-  "what's my cpu temp"               Needs LibreHardwareMonitor running as
-                                     admin, with Options → Remote Web Server
-                                     on (127.0.0.1:8085). Windows doesn't
-                                     expose CPU temperature on its own.
-  "my temps"                         Both
-  If your GPU passes 85 °C during a game (GPU_HOT_C), you're told
-  after the game, not during it.
-
   "save this layout as study"        Remembers every window's monitor,
                                      position and size
   "restore my study layout"          Puts them back
   "what layouts do i have" / "delete the study layout"
   A layout named after a mode is applied whenever that mode opens.
+
+════════════════════════════════════════════════════════════════════
+  LECTURES, DICTATION, SCHEDULES
+════════════════════════════════════════════════════════════════════
+
+  "record this lecture"              Records what the PC is playing
+  "record this class from my mic"    Records the room instead
+  "stop recording" / "stop recording the lecture"
+                                     Transcribed on this PC, AI study notes
+                                     saved to Documents\JARVIS Lectures
+  "open my lecture notes"            "how long have i been recording"
+
+  "start dictation"                  Everything you say is typed into the
+                                     window you're in. "Jarvis, <command>"
+                                     still works. "stop dictation" ends it.
+
+  "every weekday at 8 do good morning"
+  "every day at 11 pm run goodnight"
+  "on mondays and fridays at 9 am open discord"
+  "at 11 pm run goodnight"           Once, later today
+  "what's scheduled"                 "cancel the goodnight schedule"
+  Scheduled commands wait until a game closes. Missed ones (PC off)
+  are skipped.
+
+════════════════════════════════════════════════════════════════════
+  NETWORK, DOWNLOADS, SCREEN TIME, FILES
+════════════════════════════════════════════════════════════════════
+
+  "trace route to google.com"        Hops + latency
+  "dns lookup github.com"            Also "what's the ip of google dot com"
+  "is port 443 open on google.com"   Open / closed / filtered
+  "who's on my network"              Devices, names and makers
+  "tell me when the internet's back"
+
+  "tell me when the download finishes"   Steam or browser downloads
+  "is steam downloading"
+
+  "what did i do today"              Screen time by app (also yesterday,
+  "screen time this week"            this week). Only app names and
+  "how long have i been on discord"  minutes are kept, on this PC.
+
+  "find my subnetting assignment"    Searches Desktop, Documents, Downloads…
+  "open it" / "show it in the folder"
+  "summarise it"                     AI summary: PDF, Word, PowerPoint, text
+  "summarise my latest download"
+
+  "turn on f1 alerts"                Heads-up 15 min before every session
+  "turn off f1 alerts"               (skipped if you're away from the PC)
+

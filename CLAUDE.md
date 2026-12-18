@@ -18,7 +18,9 @@ Run with: `py -3.10 jarvis.py`
 - **System control:** `pycaw` (volume), `screen-brightness-control` (DDC/CI brightness), `pyperclip`; `nircmd` is only a fallback
 - **Free web APIs (no key):** Open-Meteo, Frankfurter, CoinGecko, Yahoo Finance (unofficial), Jolpica F1, MyMemory, ipinfo.io
 - **Optional keyed API:** Wolfram|Alpha (`WOLFRAM_APP_ID`) — factual questions before Ollama;
-  Transit app / Google Routes (`TRANSIT_API_KEY`, `GOOGLE_MAPS_API_KEY`, `BUS_HOME`) — bus times- **Deps note:** `numpy<2.0` required — PyTorch 2.2.2 crashes on numpy 2.x
+  Transit app / Google Routes (`TRANSIT_API_KEY`, `GOOGLE_MAPS_API_KEY`, `BUS_HOME`) — bus times
+- **Documents:** `pypdf` (PDF text for "summarise"); Word/PowerPoint are read from their XML, no package
+- **Deps note:** `numpy<2.0` required — PyTorch 2.2.2 crashes on numpy 2.x
 
 ---
 
@@ -48,8 +50,6 @@ Jarvis/
 ├── game_watch.py          # Detects a running game (GAME_PROCS / Steam RunningAppID): holds
 │                          #   reminders + alerts, iRacing → race setup + telemetry
 ├── modes.py               # all_modes() = SEQUENCES + voice-made modes (custom_modes.json)
-├── hwtemps.py             # GPU (D3DKMT) / CPU (LibreHardwareMonitor web server 127.0.0.1:8085) temps — no project imports,
-│                          #   shared by handlers/sensors.py and hud_app.py's THERMALS gauges
 │
 # ── Command Handlers ─────────────────────────────────────────────────────────
 ├── handlers/
@@ -75,13 +75,18 @@ Jarvis/
 │   ├── racing.py          # race setup/restore (RACE_* in config) + live iRacing info (pyirsdk)
 │   ├── study.py           # subnet maths, binary/hex, spoken subnetting quiz (state.quiz)
 │   ├── updates.py         # winget app updates; installs only after "yes" (state.pending_action)
-│   ├── sensors.py         # "how hot is my gpu" — speaks hwtemps.py readings
-│   │                      #   (CPU temp needs LibreHardwareMonitor 0.9.6+ running as admin, PawnIO driver,
-│   │                      #    web server on 127.0.0.1 — it no longer publishes WMI)
 │   ├── clipboard.py       # clipboard history (clipboard-watch thread, memory only, honours exclude flags)
 │   ├── screen.py          # Windows OCR of window/screen; Brave tab URL (UIA) → page/captions → AI summary
 │   ├── layouts.py         # save/restore window placements; auto-applied when a same-named mode opens
 │   ├── notes.py           # note/read/clear notes (plain text file)
+│   ├── lecture.py         # record PC audio (WASAPI loopback) or mic → local Whisper transcript + Ollama
+│   │                      #   notes → LECTURE_DIR (Documents\JARVIS Lectures); "stop recording" ends it
+│   ├── dictation.py       # dictation mode: voice_listener._dictate types phrases (stt raw=True) until "stop dictation"
+│   ├── scheduler.py       # "every weekday at 8 do <command>": schedules.json + schedule-watch thread
+│   ├── network.py         # traceroute, DNS, port check, LAN scan (ping sweep + arp + IEEE OUI), internet-back watch
+│   ├── downloads.py       # Steam (appmanifest StateFlags) + browser (.crdownload) download status / finish alert
+│   ├── screentime.py      # screen-time thread: foreground process every 5 s, idle/locked not counted
+│   ├── files.py           # "find my X" (names in FILE_SEARCH_DIRS) + summarise PDF/Word/PowerPoint/text via Ollama
 │   └── misc.py            # math, unit convert, define, Wikipedia, news, jokes, random
 │
 # ── Companion App ────────────────────────────────────────────────────────────
@@ -122,12 +127,17 @@ OneDrive-synced repo — never build a runtime path from `BASE_DIR`:
 ├── diagnostics/           # diag_*.txt reports (last 20)
 ├── .session_active        # present while running; left behind = last exit was a crash
 ├── .duck_state.json       # apps currently ducked; left behind = restored at next start
-├── .timer_*.json, .reminders.json, .hud_*   # IPC with timer_app.py / hud_app.py
+├── .timer_*.json, .reminders.json, .hud_*   # IPC (.hud_card.json = info card) with timer_app.py / hud_app.py
 ├── .game_active           # game_watch heartbeat; timer_app holds reminder pop-ups while it's fresh
 ├── .held_reminders.json   # reminders that fired mid-game, read out when the game closes
 ├── custom_modes.json      # modes made by voice
 ├── layouts.json           # saved window layouts
 ├── .deadline_alerts.json  # deadlines already announced
+├── schedules.json         # scheduled commands
+├── screen_time.json       # seconds per process per day (no window titles), SCREEN_TIME_DAYS kept
+├── .f1_alerts.json        # F1 alerts on/off + sessions already announced
+├── oui.csv                # IEEE MAC-prefix → manufacturer list (LAN scan), refreshed every 90 days
+├── lecture_*.wav          # a recording in progress / awaiting transcription (deleted once transcribed)
 ```
 
 ---
@@ -155,7 +165,6 @@ ducking         ← config
 tts             ← config, state, logging_config, hud_bridge, ducking
 command_catalog ← (nothing; selftest() lazily imports intent_parser)
 modes           ← config, paths
-hwtemps         ← (nothing)
 intent_parser   ← config, modes
 presence        ← state, logging_config
 handlers/*      ← config, state, tts, logging_config, modes  (never import each other at load;
@@ -189,7 +198,24 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **Command Center catalog**: when adding/renaming a voice command, update `command_catalog.py` too (the AI router learns it from there automatically) and run `py -3.10 -c "import command_catalog as c; raise SystemExit(c.selftest())"` — it checks every listed phrase routes to its declared intent.
 - **HUD full screen** is native (strip WS_CAPTION, SetWindowPos to the monitor rect). Tk 8.6's `-fullscreen` always fills the *primary* monitor. Target monitor = EDID code in `hud_app.TARGET_MONITOR_IDS` (HP = `HPN`/`HWP`).
 - **Crash handling** lives in `logging_config.py`: `threading.excepthook` + `sys.excepthook` log CRITICAL with traceback → `_CrashReportHandler` writes `crash_reports/`. `recent_problems()` is an in-memory WARNING+ buffer (diagnostics reads that, never `jarvis.log`). Deliberate exits must call `end_session()` first, or the next start reports a crash.
-- **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`, `game-watch`, `deadline-watch`, `clipboard-watch`).
+- **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`, `game-watch`, `deadline-watch`, `clipboard-watch`,
+  `schedule-watch`, `f1-watch`, `screen-time`).
+- **Screen-first answers**: handlers answer with `tts.show_or_say(text, card)` — a Command Center card when
+  the HUD is visible (or `state.quiet_mode`, which opens it; never while a game runs), else spoken. Card schema
+  is in `hud_bridge.show_card` (rows, sections, colours, `{"until": epoch}` live countdowns); display time is
+  `card_seconds()` (6–45 s by content). The HUD deletes `.hud_card.json` when a card times out/is dismissed,
+  so `card_on_screen()` is reliable. Weather, currency, crypto, stocks, F1, sports, bus, calendar, deadlines,
+  long AI answers (`handlers._say_answer`) and the briefing dashboard use it; card `text` is what "read it out" says.
+- **Cut-in**: "Jarvis, <command>" while JARVIS speaks/thinks stops it and runs the new command
+  (`voice_listener._cut_in`); a bare "Jarvis" stops it and asks "Yes?". Without the wake word a phrase
+  cuts in only via `_barge_command`: not an echo of recent speech (`_is_echo` over `state.recent_spoken`),
+  ≥2 words, parses to an intent outside `_NO_WAKE_BLOCKED`, not in party mode (`BARGE_IN_NO_WAKE`).
+  `state.cut_in()` marks the old command thread superseded: its `speak()` calls are dropped and it must not
+  act on a late AI reply (`state.superseded()`). `_stop_tts()` saves the unsaid rest in
+  `state.resume_speech` for "carry on".
+- **Dip**: `voice_listener._MicTap` wraps the mic stream; `_BargeDetector` compares each chunk's energy with
+  JARVIS's own echo level and calls `tts.dip()` (undipped after 5 s or when the phrase wasn't a command).
+  Tune with `BARGE_DIP_RATIO` / `BARGE_DIP_LEVEL` in config.
 - **Wake word** matching is whole-word over `config.WAKE_ALIASES` (common STT mishearings) via `voice_listener._wake_command()`.
 - **Discord messages** drive the desktop app (no user-account API; never use a user token — against Discord ToS). Send only if the window title still matches the chat the draft was typed into. `send_pending` dispatches on `pending_message["app"]`.
 - **Messaging apps need the foreground**: WhatsApp Desktop (WinUI + WebView2) and Discord ignore UIA `SetValue` and posted key messages while in the background (tested). Wrap typing in `winfocus.borrowed(hwnd)` so focus returns to the user's window/game. A true background path needs `--remote-debugging-port` on those apps, which exposes the logged-in session to any local process — not done without the user's say-so.
@@ -233,3 +259,19 @@ Never read or modify these — they are runtime-generated (in `%LOCALAPPDATA%\JA
 `crew chief`, `moza`, `riot client`, `proton vpn`, `steelseries`, `wireshark`,
 `vmware`, `packet tracer`, `xampp`, `malwarebytes`, `revo uninstaller`,
 `outlook`, `whatsapp`
+
+---
+
+## Round 4 notes (lectures, dictation, schedules, network, downloads, screen time, files)
+
+- **Scheduled commands** run through `process_command()` and must not open the follow-up window
+  (`scheduler._run` ends it). Held while `state.game_active`; a missed time (PC off) is skipped.
+  `schedule`/`dictation` are in `ROUTE_BLOCKED` — the AI router can't create them. Parsed before
+  everything else (`_schedule_request`), and `schedule` is a `_TEXT_INTENTS` member so "… and …" stays one command.
+- **Dictation** never types JARVIS's own voice (skipped inside `ECHO_GUARD`). A phrase runs as a command only if it
+  *starts* with the wake word and parses to a non-`ai` intent — "I told Jarvis…" is typed.
+- **Lecture transcription** shares `stt._model` with the listener (CTranslate2 serialises calls), so commands are a
+  little slower while a lecture is being transcribed. Loopback delivers no frames during silence — poll
+  `get_read_available()`, never block on `read()`. "stop recording" goes to the lecture when one is recording.
+- **F1 alerts** are skipped when the PC has been idle 15 min (overnight sessions), and held during games.
+- **LAN scan** names makers from the MAC prefix; a "locally administered" MAC (phones with Wi-Fi privacy) has none.
