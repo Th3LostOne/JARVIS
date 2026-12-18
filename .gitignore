@@ -49,3 +49,7 @@ desktop.ini
 .duck_state.json
 .jarvis_memory.json
 .jarvis_memory.json.tmp
+
+
+# spotipy's default token file (JARVIS uses .spotify_token_cache)
+.cache

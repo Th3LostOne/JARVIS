@@ -5,7 +5,9 @@ import time
 import logging
 import subprocess
 
-_LOG_FILE  = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jarvis.log")
+from paths import data   # runtime files live in %LOCALAPPDATA%\JARVIS
+
+_LOG_FILE  = data("jarvis.log")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
 
@@ -41,8 +43,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("JARVIS")
 
-_BASE = os.path.dirname(os.path.abspath(__file__))
-CRASH_DIR = os.path.join(_BASE, "crash_reports")
+CRASH_DIR = data("crash_reports")
 _MAX_CRASH_REPORTS = 30
 
 
@@ -134,14 +135,27 @@ _threading.excepthook = _thread_exc_hook
 
 
 # ── Session marker — detects a crash / kill since the last clean exit ────────
-SESSION_FILE = os.path.join(_BASE, ".session_active")
-last_session = "first"     # "clean" | "unclean" | "reboot" | "first" — set by begin_session()
+SESSION_FILE = data(".session_active")
+# "clean" | "crash" | "stopped" | "reboot" | "first" — set by begin_session()
+last_session = "first"
+
+
+def _crashed_since(t: float) -> bool:
+    """True if a crash report was written after time t."""
+    try:
+        return any(os.path.getmtime(os.path.join(CRASH_DIR, f)) > t
+                   for f in os.listdir(CRASH_DIR) if f.startswith("crash_"))
+    except OSError:
+        return False
 
 
 def begin_session() -> str:
     """Call once at startup. A leftover marker means the previous run never
-    reached end_session(): it crashed or was killed — unless the PC rebooted
-    since, in which case that's just a shutdown."""
+    reached end_session(). That only counts as a crash ("crash") if it left a
+    crash report; otherwise it was just ended from outside ("stopped") —
+    Windows shutting down or signing out kills JARVIS without a clean exit,
+    and with Fast Startup the boot time doesn't change, so the reboot check
+    alone flagged every normal day as a crash."""
     global last_session
     try:
         if os.path.exists(SESSION_FILE):
@@ -151,9 +165,12 @@ def begin_session() -> str:
                 rebooted = psutil.boot_time() > marker_time
             except Exception:
                 rebooted = False
-            last_session = "reboot" if rebooted else "unclean"
+            if _crashed_since(marker_time):
+                last_session = "crash"
+            else:
+                last_session = "reboot" if rebooted else "stopped"
         else:
-            last_session = "clean" if os.path.exists(os.path.join(_BASE, "jarvis.log")) else "first"
+            last_session = "clean" if os.path.exists(_LOG_FILE) else "first"
         with open(SESSION_FILE, "w", encoding="utf-8") as f:
             f.write(f"{os.getpid()} {time.time():.0f}")
     except OSError:

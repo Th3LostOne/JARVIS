@@ -31,6 +31,12 @@ except ImportError as e:
     )
     sys.exit(1)
 
+# ── Speech model first: it's the slowest thing to load, so it loads while
+#    everything below is imported (listen_loop's own call is then a no-op) ──────
+if __name__ == "__main__":
+    import stt
+    stt.load_async()
+
 # ── Module imports (logging + config run at import time) ──────────────────────
 from logging_config import log, begin_session
 from tts import speak
@@ -38,6 +44,7 @@ from handlers.ai_handler import _check_ollama_startup
 from tray import build_tray
 from voice_listener import listen_loop
 import presence
+import game_watch
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":
@@ -50,17 +57,38 @@ if __name__ == "__main__":
         ducking.restore_leftovers()          # a crash mid-sentence left apps quiet
     except Exception:
         pass
-    if _prev == "unclean":
-        log.warning("Previous session ended unexpectedly (crash or killed) — "
-                    "say 'run diagnostics' for a full report.")
+    if _prev == "stopped":
+        log.info("Previous session was ended without a clean exit (no crash report) — "
+                 "Windows shutdown/sign-out or killed; not announced.")
+    if _prev == "crash":
+        log.warning("Previous session crashed — say 'run diagnostics' for a full report.")
 
         def _announce_recovery():
             time.sleep(12)          # after "Online."
-            speak("Heads up. I didn't shut down cleanly last time. "
+            speak("Heads up. I crashed last time. "
                   "Say run diagnostics if anything seems off.")
         threading.Thread(target=_announce_recovery, daemon=True, name="recovery-notice").start()
     threading.Thread(target=_check_ollama_startup, daemon=True, name="ollama-check").start()
     presence.start()
+    game_watch.start()
+    try:
+        from handlers.agenda import start_deadline_watch
+        start_deadline_watch()
+    except Exception as e:
+        log.warning(f"Deadline watch not started: {e}")
+    try:
+        from handlers.clipboard import start_clipboard_watch
+        start_clipboard_watch()
+    except Exception as e:
+        log.warning(f"Clipboard history not started: {e}")
+    for _mod, _fn, _what in (("handlers.scheduler", "start_schedule_watch", "Scheduled commands"),
+                             ("handlers.inbox", "start_message_watch", "New-message watch"),
+                             ("handlers.info", "start_f1_watch", "F1 alerts"),
+                             ("handlers.screentime", "start_screen_time", "Screen time")):
+        try:
+            getattr(__import__(_mod, fromlist=[_fn]), _fn)()
+        except Exception as e:
+            log.warning(f"{_what} not started: {e}")
 
     def _start_listener():
         def _watchdog():

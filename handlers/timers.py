@@ -14,7 +14,6 @@ from config import (
     _TIMER_APP, _TIMER_QUEUE, _TIMER_STATE, _TIMER_PID,
     PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE,
 )
-from logging_config import _NO_WINDOW
 from tts import speak
 
 log = logging.getLogger("JARVIS")
@@ -59,20 +58,31 @@ def _timer_launch() -> None:
         log.error(f"Failed to launch timer app: {e}")
 
 
+_queue_lock = threading.Lock()
+
+
 def _timer_send(cmd: dict) -> None:
-    try:
-        q: list = []
-        if os.path.exists(_TIMER_QUEUE):
-            with open(_TIMER_QUEUE) as f:
-                q = json.load(f)
-    except Exception:
-        q = []
-    q.append(cmd)
-    try:
-        with open(_TIMER_QUEUE, "w") as f:
-            json.dump(q, f)
-    except Exception as e:
-        log.error(f"Timer queue write failed: {e}")
+    """Append to the queue timer_app drains. Written atomically (temp + os.replace) so
+    the timer app never reads half a file; each entry has a qid so one that's read
+    twice (the app took the queue between our read and our replace) runs once."""
+    import uuid
+    cmd = {**cmd, "qid": uuid.uuid4().hex}
+    with _queue_lock:
+        try:
+            q: list = []
+            if os.path.exists(_TIMER_QUEUE):
+                with open(_TIMER_QUEUE, encoding="utf-8") as f:
+                    q = json.load(f)
+        except Exception:
+            q = []
+        q.append(cmd)
+        tmp = _TIMER_QUEUE + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(q, f)
+            os.replace(tmp, _TIMER_QUEUE)
+        except Exception as e:
+            log.error(f"Timer queue write failed: {e}")
     _timer_launch()
 
 
@@ -207,7 +217,11 @@ def handle_alarm(when_text: str) -> None:
     log.info(f"Alarm queued for {at:%Y-%m-%d %H:%M} ({secs}s).")
 
 
-def handle_reminder_at(when_text: str, message: str) -> None:
+def handle_reminder_at(when_text: str | None, message: str) -> None:
+    if not when_text:
+        speak(f"When should I remind you? Say, for example, remind me to {message} in 10 minutes, "
+              f"or at 5 pm.")
+        return
     at = parse_clock(when_text)
     if not at:
         speak("I didn't catch the time for that reminder.")

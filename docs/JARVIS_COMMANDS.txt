@@ -44,6 +44,26 @@
   The globe pulses GREEN while JARVIS waits for your command
   (after "Jarvis", or in the follow-up window) and spins up AMBER
   while it speaks.
+  While it's open, answers that are easier to read than hear show as
+  a card instead of being spoken: weather, prices, currency, F1, sports,
+  bus times (live countdowns), calendar, deadlines (red = due within
+  24 h, amber = 3 days), long AI answers, and "good morning" as a
+  dashboard. Cards stay up 6–45 s depending on how much is on them.
+  "read it out"                 Speak the card on screen
+  "keep that up" / "pin that"   Keep it until dismissed
+  "dismiss" / "hide that"       Take it down (or click it / Esc)
+  "quiet mode"                  Always answer on screen (opens the
+                                Command Center; spoken while gaming)
+  "quiet mode off"              Talk again ("talk to me again")
+
+  TALKING OVER JARVIS
+  "Jarvis, [command]"           Stops it and runs the new command
+  "Jarvis"                      Stops it and asks "Yes?"
+  "[command]"                   A clear command cuts in without
+                                "Jarvis" too (not in Discord calls;
+                                never power, sending, closing, typing)
+  "carry on" / "go on"          Finish what it was saying
+  JARVIS's voice dips the moment you start talking over it.
   Never opens from the wake word alone — only when you ask.
   In the HUD: type to search · click a module to filter ·
   click a command to copy it · F11 windowed/full screen · Esc close
@@ -113,7 +133,6 @@
   "open nokia"                   Nokia MPLS Student Guide (PDF)
   "open nokia services"          Nokia Services Architecture Guide (PDF)
   "open anime"                   aniwatchtv.to
-  "open micheal"                 web.ncf.ca/andersonm/
 
   Tip: say any domain directly — "go to twitch.tv", "open github.com"
 
@@ -138,15 +157,28 @@
 
   "work mode"        Discord  +  Brave  +  Spotify
   "gaming mode"      Discord  +  Spotify  +  Steam  +  League
-  "research mode"    Wikipedia  +  Google Scholar  +  Google
-  "exam mode"        YouTube  +  Brightspace (both)  +  Nokia guides
-                     +  Micheal's site
   "movie mode"       xprime.stream  +  aether.mom
   "anime mode"       AniWatch  +  Discord
+  "normal mode"      Brave  +  Discord
+  "racing mode"      iRacing  +  Garage 61  +  Crew Chief  +  Moza,
+                     then the race setup (see RACING below)
 
-  Tip: "mode" is flexible — "exam time", "gaming session",
+  Tip: "mode" is flexible — "gaming session", "normal setup",
        "work setup" all work the same way.
   Tip: saying two mode names at once launches both simultaneously.
+
+  Closing a mode (closes its apps; websites stay open):
+  "close gaming mode" / "end work mode" / "I'm done gaming"
+
+  Your own modes (saved in %LOCALAPPDATA%\JARVIS\custom_modes.json):
+  "make a mode called study with vs code, packet tracer and youtube"
+  "create a chill mode with spotify and discord"
+  "change work mode to brave and spotify"   replaces a built-in too
+  "add spotify to chill mode" / "remove discord from chill mode"
+  "delete chill mode"                       a built-in comes back
+  "what modes do i have" / "what's in work mode"
+  Apps are any app JARVIS knows; sites are saved site names
+  (youtube, github…) or a web address ("github.com").
 
 ════════════════════════════════════════════════════════════════════
   MEDIA CONTROLS
@@ -286,6 +318,9 @@
   "play my liked songs"         Your Liked Songs ("shuffle my liked songs")
   "like this song"              Saves what's playing to Liked Songs
                                 ("unlike this song" removes it)
+  "save this song"              New song? Adds it to Liked Songs. Says so if it's
+                                already liked or in one of your playlists
+                                (also "add this song", "keep this track")
   "repeat this song"            Also "repeat the playlist", "repeat off"
   "shuffle on" / "shuffle off"
   "play" / "play it"            Resume — generic phrases still play/pause
@@ -437,6 +472,8 @@
   "maximize window"             Win + Up arrow
   "fullscreen"                  ↑ same
   "close window"                Alt + F4
+  "keep this window on top"     Pin the focused window above everything ("unpin" to undo)
+  "read this"                   Reads the selected text aloud (clipboard is restored)
 
   BROWSER TAB MANAGEMENT
   ────────────────────────────────────────────
@@ -470,7 +507,8 @@
   "am i connected"              ↑ same
   "what's my ip"                Speaks local IP address
   "what's my public ip"         Speaks external IP address
-  "what's the weather"          Spoken: now, feels-like, high/low, rain %
+  "what's the weather"          Now, feels-like, high/low, rain %
+                                (silent card on the Command Center if open)
   "weather tomorrow"            Tomorrow's forecast
   "weather this week"           7-day range + wettest day
   "weather in tokyo"            Any city worldwide
@@ -493,6 +531,33 @@
   "what's my next meeting"      Also "what do i have next"
   "am i free tomorrow"          Also "do i have anything today"
   The morning briefing includes today's events once it's connected.
+
+  Bus times (Transit app or Google Maps key + BUS_HOME in local_secrets.py):
+  "when's the bus coming"       Live departures at the stops near BUS_HOME
+  "when's the 88 coming"        Just one route
+  "next bus to carleton"        Next trip there + arrival time (Google Maps key)
+  "tell me when to leave for the bus"   Alert timed to your walk (BUS_WALK_MINUTES in config.py)
+  "cancel the bus alert"
+  No key? It opens Google Maps transit directions instead.
+
+  WhatsApp (contacts in WHATSAPP_CONTACTS, or "remember mom's number is …"):
+  "message mom on whatsapp saying i'm on my way"   Drafts it in WhatsApp
+  "send it" / "don't send it"   Nothing is sent until you confirm
+  "open my chat with mom on whatsapp"
+
+  Morse code (pop-out window — type text, or paste morse to decode; Play / Copy):
+  "open the morse code translator"
+  "translate hello to morse"    Shown in the window and beeped out
+  "what's sos in morse code"
+  "decode dot dot dot space dash dash dash"   Say "space" between letters
+
+  New messages (Discord DMs + WhatsApp, read from their Windows notifications):
+  "any new messages"            Who wrote and what they said, since you last asked
+  "what's new on whatsapp"      One app only — also "who messaged me on discord",
+                                "read my messages", "did anyone message me"
+                                Needs the apps' notifications on. Discord server
+                                messages are only counted; WhatsApp chats you've
+                                already opened don't count.
   "what time is sunrise tomorrow"
   "sunset in tokyo"             Any city
   "what's the air quality"      Air quality index (US AQI) + advice
@@ -780,7 +845,7 @@
   CONVERSATIONAL MODE  —  multi-turn chat without repeating "JARVIS"
 ════════════════════════════════════════════════════════════════════
 
-  After any AI / Ollama response, JARVIS opens a 20-second window.
+  After any AI / Ollama response, JARVIS opens a 10-second window.
   Within that window you can speak follow-ups naturally — no wake
   word needed.  The 20 seconds starts after JARVIS finishes talking,
   so long responses never eat into your reply time.
@@ -844,3 +909,162 @@
   SoundSwitch:   must be running in the system tray for audio switching
 
 ════════════════════════════════════════════════════════════════════
+
+
+════════════════════════════════════════════════════════════════════
+  RACING  —  iRacing setup + live info
+════════════════════════════════════════════════════════════════════
+
+  Race setup — on "racing mode", and automatically when the iRacing
+  sim starts: opens Garage 61 / Crew Chief / Moza if they aren't
+  running, party mode on (wake word for every command, so the spotter
+  isn't taken as a command), Discord at 50 %, and your "racing"
+  playlist if nothing is playing. All undone when the sim closes or
+  you say "close racing mode". Settings: RACE_* in config.py.
+
+  "what's my position"          P4 (and class position in multiclass)
+  "how much fuel do i have"     Litres + laps left (learned lap by lap)
+  "gap to the car ahead"        Also "gap to the car behind" / "to the leader"
+  "what was my last lap"        Also "what's my best lap"
+  "how many laps are left"      Or time left in a timed session
+  "how many incidents do i have"
+
+════════════════════════════════════════════════════════════════════
+  GAMING  —  Do Not Disturb
+════════════════════════════════════════════════════════════════════
+
+  While any game runs (Steam games are detected automatically),
+  reminder pop-ups and deadline alerts are held instead of popping
+  over the game. When you quit, JARVIS reads them out together:
+  "While you were in iRacing, 2 things…". Timers and alarms still ring.
+  For Windows' own notifications: Settings → System → Notifications →
+  "Turn on do not disturb automatically" → "When playing a game".
+
+════════════════════════════════════════════════════════════════════
+  DEADLINES  —  assignments from Brightspace
+════════════════════════════════════════════════════════════════════
+
+  Set BRIGHTSPACE_ICS_URL in local_secrets.py (Brightspace →
+  Calendar → Subscribe → copy the link; two schools = two links
+  separated by a space). Without it, calendar events whose titles
+  look like coursework ("Assignment", "Lab", "Quiz"…) are used.
+
+  "what's due this week"        Next 7 days — also today / tomorrow /
+                                next week
+  "when's my next assignment due"
+  The morning briefing lists what's due in the next 3 days, and JARVIS
+  gives a spoken heads-up 24 hours before each deadline.
+
+════════════════════════════════════════════════════════════════════
+  NETWORKING STUDY
+════════════════════════════════════════════════════════════════════
+
+  Exact answers, worked out on this PC (never guessed by the AI):
+  "what's the subnet mask for a /27"      255.255.255.224, 30 hosts
+  "how many hosts in a slash 26"
+  "what's the cidr for 255.255.255.192"   slash 26
+  "network address of 10.1.2.77/20"       network, broadcast, usable range
+  "what's 192 in binary"                  also "in hex"
+  "convert 11000000 to decimal"           also hex → decimal
+
+  "quiz me on subnetting"   spoken quiz: answer out loud, "skip",
+                            "stop the quiz" for your score
+  "binary quiz"             binary ↔ decimal
+  Concepts ("explain OSPF areas") go to the AI as usual.
+
+════════════════════════════════════════════════════════════════════
+  APP UPDATES
+════════════════════════════════════════════════════════════════════
+
+  "check for updates" / "update my apps"
+      Lists apps with updates (winget), then asks — say "yes" /
+      "do it" to install, "no" to leave them. Python and the py
+      launcher are always skipped (JARVIS runs on them; WINGET_SKIP
+      in config.py). Some installers show an admin prompt.
+
+════════════════════════════════════════════════════════════════════
+  SCREEN, PAGES & CLIPBOARD
+════════════════════════════════════════════════════════════════════
+
+  Screen text — Windows' own text recognition, on this PC:
+  "read this window"                 Reads the focused window aloud
+  "read what's on my screen"         The whole monitor it's on
+  "copy the text from this window"   Text you can't select → clipboard
+  "explain this error"               The AI explains what's on screen
+  "summarize my screen"
+
+  Brave tab summaries (local AI):
+  "summarize this page"              The open tab's text
+  "summarize this video"             A YouTube video, from its captions
+  "what's this video about"
+  Pages behind a login (Brightspace) are read from the screen instead.
+
+  Clipboard history — last 20 copies, memory only, never saved.
+  Password-manager copies are skipped (same rule as Win+V):
+  "what did i copy before that"      "read my clipboard history"
+  "paste the second last thing"      "copy back the 3rd thing i copied"
+  "clear clipboard history"
+
+════════════════════════════════════════════════════════════════════
+  AUDIO DEVICE, WINDOW LAYOUTS
+════════════════════════════════════════════════════════════════════
+
+  "switch to my headphones"          Also speakers, monitor, arctis, chat…
+  "use the speakers"                 Names: AUDIO_DEVICE_ALIASES in config.py
+  "what audio device am i using"
+  "switch audio"                     Still cycles devices (SoundSwitch)
+
+  "save this layout as study"        Remembers every window's monitor,
+                                     position and size
+  "restore my study layout"          Puts them back
+  "what layouts do i have" / "delete the study layout"
+  A layout named after a mode is applied whenever that mode opens.
+
+════════════════════════════════════════════════════════════════════
+  LECTURES, DICTATION, SCHEDULES
+════════════════════════════════════════════════════════════════════
+
+  "record this lecture"              Records what the PC is playing
+  "record this class from my mic"    Records the room instead
+  "stop recording" / "stop recording the lecture"
+                                     Transcribed on this PC, AI study notes
+                                     saved to Documents\JARVIS Lectures
+  "open my lecture notes"            "how long have i been recording"
+
+  "start dictation"                  Everything you say is typed into the
+                                     window you're in. "Jarvis, <command>"
+                                     still works. "stop dictation" ends it.
+
+  "every weekday at 8 do good morning"
+  "every day at 11 pm run goodnight"
+  "on mondays and fridays at 9 am open discord"
+  "at 11 pm run goodnight"           Once, later today
+  "what's scheduled"                 "cancel the goodnight schedule"
+  Scheduled commands wait until a game closes. Missed ones (PC off)
+  are skipped.
+
+════════════════════════════════════════════════════════════════════
+  NETWORK, DOWNLOADS, SCREEN TIME, FILES
+════════════════════════════════════════════════════════════════════
+
+  "trace route to google.com"        Hops + latency
+  "dns lookup github.com"            Also "what's the ip of google dot com"
+  "is port 443 open on google.com"   Open / closed / filtered
+  "who's on my network"              Devices, names and makers
+  "tell me when the internet's back"
+
+  "tell me when the download finishes"   Steam or browser downloads
+  "is steam downloading"
+
+  "what did i do today"              Screen time by app (also yesterday,
+  "screen time this week"            this week). Only app names and
+  "how long have i been on discord"  minutes are kept, on this PC.
+
+  "find my subnetting assignment"    Searches Desktop, Documents, Downloads…
+  "open it" / "show it in the folder"
+  "summarise it"                     AI summary: PDF, Word, PowerPoint, text
+  "summarise my latest download"
+
+  "turn on f1 alerts"                Heads-up 15 min before every session
+  "turn off f1 alerts"               (skipped if you're away from the PC)
+

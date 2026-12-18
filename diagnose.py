@@ -56,8 +56,9 @@ def main() -> int:
             _say(f"── {name} " + "─" * 50)
             _say(tb)
         if "handlers" not in sys.modules:
-            os.makedirs(os.path.join(HERE, "diagnostics"), exist_ok=True)
-            path = os.path.join(HERE, "diagnostics", f"diag_{time.strftime('%Y%m%d_%H%M%S')}_import.txt")
+            from paths import data
+            os.makedirs(data("diagnostics"), exist_ok=True)
+            path = os.path.join(data("diagnostics"), f"diag_{time.strftime('%Y%m%d_%H%M%S')}_import.txt")
             with open(path, "w", encoding="utf-8") as f:
                 f.write("JARVIS — IMPORT FAILURE\n\n")
                 for name, tb in broken:

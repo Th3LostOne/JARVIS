@@ -7,6 +7,7 @@ import logging
 import datetime
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -15,7 +16,7 @@ import requests
 from config import (
     FOLDER_MAP, BASE_DIR,
     VK_WIN, VK_DOWN, VK_UP, VK_F4, VK_ALT, VK_F11, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_G,
-    VK_R, VK_SNAPSHOT,
+    VK_R, VK_SNAPSHOT, VK_CTRL,
     KEYEVENTF_KEYDOWN, KEYEVENTF_KEYUP,
 )
 from logging_config import _NO_WINDOW, end_session
@@ -141,10 +142,8 @@ def handle_screenshot(custom_name: str | None, folder_arg: tuple | None) -> None
         from PIL import ImageGrab
         img = ImageGrab.grab()
         img.save(save_path)
-        if custom_name:
-            speak(f"Saved as {file_name}.")
-        else:
-            speak("Saved.")
+        where = "" if folder_arg is None else f" in {dir_label}"      # say where, if you picked a folder
+        speak(f"Saved as {file_name}{where}." if custom_name else f"Saved{where}.")
         log.info(f"Screenshot saved: {save_path}")
     except Exception as e:
         speak("Screenshot failed.")
@@ -604,7 +603,7 @@ _clip_lock = threading.Lock()
 
 
 def captures_dir() -> str:
-    """Game Bar saves to <Videos known folder>\Captures (OneDrive-redirected here)."""
+    """Game Bar saves to <Videos known folder>\\Captures (OneDrive-redirected here)."""
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
@@ -813,6 +812,61 @@ def handle_type_text(text: str) -> None:
     log.info(f"Typed {len(out)} chars.")
 
 
+def handle_read_selection() -> None:
+    """Copy whatever is selected in the focused window and read it aloud.
+    The previous clipboard contents are put back afterwards."""
+    import pyperclip
+    try:
+        previous = pyperclip.paste()
+    except Exception:
+        previous = None
+    sentinel = f"__jarvis_{time.time()}__"
+    try:
+        pyperclip.copy(sentinel)
+        _press(VK_CTRL, ord("C"))
+        text = ""
+        for _ in range(12):                       # up to ~0.6 s for the app to answer
+            time.sleep(0.05)
+            text = pyperclip.paste()
+            if text != sentinel:
+                break
+    finally:
+        if previous is not None:
+            try:
+                pyperclip.copy(previous)
+            except Exception:
+                pass
+    text = " ".join((text or "").split()) if text != sentinel else ""
+    if not text:
+        speak("Select some text first, then ask me again.")
+        return
+    if len(text) > 1500:
+        text = text[:1500].rsplit(" ", 1)[0] + ". That's the first part."
+    speak(text)
+    log.info(f"Read selection aloud ({len(text)} chars).")
+
+
+_HWND_TOPMOST, _HWND_NOTOPMOST = -1, -2
+_SWP_KEEP = 0x0001 | 0x0002 | 0x0010            # NOSIZE | NOMOVE | NOACTIVATE
+
+
+def handle_pin_window(on: bool) -> None:
+    import win32gui
+    hwnd = win32gui.GetForegroundWindow()
+    if not hwnd or win32gui.GetClassName(hwnd) in ("Progman", "WorkerW", "Shell_TrayWnd"):
+        speak("Click the window you want first.")
+        return
+    title = win32gui.GetWindowText(hwnd).rsplit(" - ", 1)[-1].strip() or "that window"
+    try:   # pywin32, not ctypes: HWND_TOPMOST (-1) must be pointer-width on x64
+        win32gui.SetWindowPos(hwnd, _HWND_TOPMOST if on else _HWND_NOTOPMOST, 0, 0, 0, 0, _SWP_KEEP)
+    except Exception as e:
+        log.warning(f"Pin window failed: {e}")
+        speak("Windows wouldn't let me change that one.")   # e.g. an elevated app
+        return
+    speak(f"{title} stays on top." if on else f"{title} is back to normal.")
+    log.info(f"Pin window {'on' if on else 'off'}: {title!r}")
+
+
 def handle_press_key(name: str) -> None:
     vk = _NAMED_KEYS.get(name)
     if vk:
@@ -820,17 +874,61 @@ def handle_press_key(name: str) -> None:
         log.info(f"Pressed {name}.")
 
 
-# ── Start with Windows (HKCU Run key — no admin, no shortcut files) ─────────
+# ── Start with Windows ───────────────────────────────────────────────────────
+# A logon scheduled task (no admin needed) starts the moment you log in. The Run
+# key and Startup folder are held back by Explorer's startup delay and queued
+# behind every other startup app, so they're only cleaned up as legacy entries.
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _RUN_NAME = "JARVIS"
+_TASK_NAME = "JARVIS"
+_STARTUP_VBS = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows",
+                            "Start Menu", "Programs", "Startup", "jarvis_startup.vbs")
+
+
+def _pythonw() -> str:
+    return os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
 
 
 def _autostart_command() -> str:
-    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-    return f'"{pyw}" "{os.path.join(BASE_DIR, "jarvis.py")}"'
+    return f'"{_pythonw()}" "{os.path.join(BASE_DIR, "jarvis.py")}"'
 
 
-def autostart_enabled() -> bool:
+def _task_xml() -> str:
+    from xml.sax.saxutils import escape
+    user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}"
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Start JARVIS at logon</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{escape(user)}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{escape(user)}</UserId>
+    <LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author"><Exec>
+    <Command>{escape(_pythonw())}</Command>
+    <Arguments>"{escape(os.path.join(BASE_DIR, "jarvis.py"))}"</Arguments>
+    <WorkingDirectory>{escape(BASE_DIR)}</WorkingDirectory>
+  </Exec></Actions>
+</Task>"""
+
+
+def _schtasks(*args: str) -> bool:
+    r = subprocess.run(["schtasks", *args], capture_output=True, text=True,
+                       creationflags=_NO_WINDOW)
+    return r.returncode == 0
+
+
+def _task_exists() -> bool:
+    return _schtasks("/Query", "/TN", _TASK_NAME)
+
+
+def _run_key_set() -> bool:
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as k:
@@ -839,27 +937,60 @@ def autostart_enabled() -> bool:
         return False
 
 
-def handle_autostart(action: str) -> None:
+def _remove_legacy_autostart() -> None:
     import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, _RUN_NAME)
+    except OSError:
+        pass
+    try:
+        os.remove(_STARTUP_VBS)
+    except OSError:
+        pass
+
+
+def autostart_enabled() -> bool:
+    return _task_exists() or _run_key_set() or os.path.exists(_STARTUP_VBS)
+
+
+def enable_fast_autostart() -> bool:
+    """Register the logon task, then drop the slower Run-key / Startup-folder entries."""
+    xml_path = os.path.join(tempfile.gettempdir(), "jarvis_task.xml")
+    with open(xml_path, "w", encoding="utf-16") as f:
+        f.write(_task_xml())
+    try:
+        ok = _schtasks("/Create", "/TN", _TASK_NAME, "/XML", xml_path, "/F")
+    finally:
+        try:
+            os.remove(xml_path)
+        except OSError:
+            pass
+    if ok:
+        _remove_legacy_autostart()
+    return ok
+
+
+def handle_autostart(action: str) -> None:
     on = autostart_enabled()
     if action == "status":
         speak("Yes, I start with Windows." if on else "No, I don't start with Windows yet.")
         return
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-            if action == "on":
-                winreg.SetValueEx(k, _RUN_NAME, 0, winreg.REG_SZ, _autostart_command())
-                speak("Done. I'll start whenever you log in." if not on else
-                      "I already start with Windows.")
-            else:
-                if on:
-                    winreg.DeleteValue(k, _RUN_NAME)
-                speak("Okay, I won't start with Windows." if on else
-                      "I wasn't set to start with Windows.")
-        log.info(f"Autostart {action}.")
-    except OSError as e:
-        log.error(f"Autostart change failed: {e}")
-        speak("Windows wouldn't let me change that.")
+    if action == "on":
+        if enable_fast_autostart():
+            speak("Done. I'll start the moment you log in." if not on else
+                  "I already start with Windows.")
+            log.info("Autostart on (logon task).")
+        else:
+            log.error("Autostart: could not create the logon task.")
+            speak("Windows wouldn't let me change that.")
+        return
+    if _task_exists():
+        _schtasks("/Delete", "/TN", _TASK_NAME, "/F")
+    _remove_legacy_autostart()
+    speak("Okay, I won't start with Windows." if on else
+          "I wasn't set to start with Windows.")
+    log.info("Autostart off.")
 
 
 def handle_open_clips() -> None:
@@ -871,21 +1002,100 @@ def handle_open_clips() -> None:
     os.startfile(folder)
 
 
+def _output_devices() -> list:
+    """[(id, friendly name)] of active playback devices."""
+    import comtypes
+    from pycaw.pycaw import AudioUtilities
+    comtypes.CoInitialize()
+    out = []
+    for d in AudioUtilities.GetAllDevices():
+        try:
+            if d.id.startswith("{0.0.0.") and str(d.state).endswith("Active") and d.FriendlyName:
+                out.append((d.id, d.FriendlyName))
+        except Exception:
+            continue
+    return out
+
+
+def _default_output_id() -> str | None:
+    import comtypes
+    from comtypes import CLSCTX_ALL, CoCreateInstance, GUID
+    from pycaw.pycaw import IMMDeviceEnumerator
+    comtypes.CoInitialize()
+    enum = CoCreateInstance(GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}"), IMMDeviceEnumerator, CLSCTX_ALL)
+    return enum.GetDefaultAudioEndpoint(0, 1).GetId()       # eRender, eMultimedia
+
+
+def _device_label(name: str) -> str:
+    """'Headphones (SteelSeries Arctis Pro Game)' → 'Arctis Pro Game headphones'."""
+    m = re.match(r"(.+?)\s*\((.+)\)$", name)
+    if not m:
+        return name
+    kind, dev = m.group(1).strip(), m.group(2).strip()
+    dev = re.sub(r"^(?:SteelSeries|Realtek\(R\)|AMD|NVIDIA|Sony)\s+", "", dev)
+    dev = re.sub(r"\s*(?:High Definition Audio Device|Audio)$", "", dev).strip()
+    kind_l = kind.lower()
+    mon = re.match(r"^\d+\s*-\s*(.+)", kind)            # "2 - MSI MAG275CQF" (a monitor's speakers)
+    if mon:
+        return f"{mon.group(1).strip()} monitor"
+    return f"{dev} {kind_l}" if dev else kind_l
+
+
+def match_output_device(spoken: str, devices: list) -> tuple | None:
+    """Best (id, name) for "headphones", "speakers", "arctis", "the monitor"…"""
+    from config import AUDIO_DEVICE_ALIASES
+    s = re.sub(r"^(?:the|my)\s+", "", spoken.lower().strip())
+    s = re.sub(r"\s+(?:speakers?|audio|output)$", "", s) if s not in ("speaker", "speakers") else s
+    want = AUDIO_DEVICE_ALIASES.get(s, s)
+    words = [w for w in re.split(r"\W+", want.lower()) if w]
+    if not words:
+        return None
+    def score(dev):
+        n = dev[1].lower()
+        hits = sum(1 for w in words if re.search(rf"\b{re.escape(w.rstrip('s'))}", n))
+        return (hits, "game" in n, -len(n))      # Arctis "Game" over "Chat"; shorter names win ties
+    best = max(devices, key=score, default=None)
+    return best if best and score(best)[0] else None
+
+
 def handle_audio_switch(device: str | None = None) -> None:
-    import random
-    speak(random.choice([
-        "Switching output.",
-        "Cycling audio.",
-        "Done.",
-    ]))
-    if device:
-        log.info(f"Audio switch: specific device '{device}' requested but not supported; cycling instead.")
-    user32 = ctypes.windll.user32
-    user32.keybd_event(VK_ALT, 0, KEYEVENTF_KEYDOWN, 0)
-    user32.keybd_event(VK_F11, 0, KEYEVENTF_KEYDOWN, 0)
-    user32.keybd_event(VK_F11, 0, KEYEVENTF_KEYUP,   0)
-    user32.keybd_event(VK_ALT, 0, KEYEVENTF_KEYUP,   0)
-    log.info("Audio switch triggered via Alt+F11 (SoundSwitch hotkey).")
+    if not device:
+        speak("Switching audio.")
+        user32 = ctypes.windll.user32
+        user32.keybd_event(VK_ALT, 0, KEYEVENTF_KEYDOWN, 0)
+        user32.keybd_event(VK_F11, 0, KEYEVENTF_KEYDOWN, 0)
+        user32.keybd_event(VK_F11, 0, KEYEVENTF_KEYUP,   0)
+        user32.keybd_event(VK_ALT, 0, KEYEVENTF_KEYUP,   0)
+        log.info("Audio switch triggered via Alt+F11 (SoundSwitch hotkey).")
+        return
+    try:
+        devices = _output_devices()
+        hit = match_output_device(device, devices)
+        if not hit:
+            names = ", ".join(_device_label(n) for _, n in devices[:5])
+            speak(f"I don't have an audio device called {device}. You have: {names}.")
+            return
+        from pycaw.pycaw import AudioUtilities
+        from pycaw.constants import ERole
+        if hit[0] == _default_output_id():
+            speak(f"You're already on the {_device_label(hit[1])}.")
+            return
+        AudioUtilities.SetDefaultDevice(hit[0], [ERole.eConsole, ERole.eMultimedia])
+        speak(f"Switched to the {_device_label(hit[1])}.")
+        log.info(f"Audio output → {hit[1]}")
+    except Exception as e:
+        log.error(f"Audio switch to {device!r} failed: {type(e).__name__}: {e}")
+        speak("I couldn't switch the audio device.")
+
+
+def handle_audio_which() -> None:
+    try:
+        cur = _default_output_id()
+        name = next((n for i, n in _output_devices() if i == cur), None)
+    except Exception as e:
+        log.warning(f"Audio device lookup failed: {e}")
+        name = None
+    speak(f"Sound is going to the {_device_label(name)}." if name else "I couldn't tell which device is playing.")
 
 
 # ── Uptime / running apps / last screenshot ───────────────────────────────────

@@ -7,7 +7,6 @@ plus a morning briefing that combines them.
 import datetime
 import html
 import logging
-import random
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +16,7 @@ import requests
 from config import (
     HOME_CITY, HOME_REGION, HOME_CURRENCY, SPORTS_TEAMS, SPORTS_ALIASES, SPORTS_LEAGUES, TEMP_UNIT, INFO_UA, NOTES_FILE, TRANSLATE_LANGS,
 )
-from tts import speak
+from tts import speak, show_or_say
 
 log = logging.getLogger("JARVIS")
 
@@ -479,14 +478,62 @@ def get_weather_sentence(location: str | None = None, when: str = "now") -> str 
     return _weather_sentence(_fetch_weather(loc), loc["name"], when)
 
 
+# ── Weather card (Command Center) ─────────────────────────────────────────────
+def _t(v) -> str:
+    """Temperature for the screen: real minus sign, degree symbol."""
+    n = round(v)
+    return f"\u2212{abs(n)}\u00b0" if n < 0 else f"{n}\u00b0"
+
+
+def _weather_card(data: dict, place: str, when: str, sentence: str) -> dict:
+    cur, day = data["current"], data["daily"]
+    probs = day.get("precipitation_probability_max") or [None] * len(day["time"])
+    wind_unit = "mph" if TEMP_UNIT == "fahrenheit" else "km/h"
+    rows = []
+    for i, iso in enumerate(day["time"]):
+        d = datetime.date.fromisoformat(iso)
+        name = "TODAY" if i == 0 else "TMRW" if i == 1 else d.strftime("%a").upper()
+        p = probs[i]
+        rows.append([name, _WMO.get(day["weather_code"][i], "mixed").capitalize(),
+                     _t(day["temperature_2m_max"][i]), _t(day["temperature_2m_min"][i]),
+                     f"{p}%" if p is not None else "\u2014"])
+    card = {"title": "WEATHER", "subtitle": place.upper(), "rows": rows,
+            "rows_title": f"{len(rows)}-DAY", "text": sentence}
+    i = 1 if when == "tomorrow" else 0
+    if when == "tomorrow":
+        card.update(big=_t(day["temperature_2m_max"][1]),
+                    caption=f"Tomorrow \u00b7 {_WMO.get(day['weather_code'][1], 'mixed').capitalize()}")
+    else:
+        card.update(big=_t(cur["temperature_2m"]),
+                    caption=_WMO.get(cur["weather_code"], "mixed").capitalize())
+    details = []
+    if when != "tomorrow":
+        details.append(["FEELS", _t(cur["apparent_temperature"])])
+    details += [["HIGH", _t(day["temperature_2m_max"][i])], ["LOW", _t(day["temperature_2m_min"][i])]]
+    if probs[i] is not None:
+        details.append(["RAIN", f"{probs[i]}%"])
+    if when != "tomorrow" and cur.get("wind_speed_10m") is not None:
+        details.append(["WIND", f"{round(cur['wind_speed_10m'])} {wind_unit}"])
+    card["details"] = details
+    return card
+
+
 def handle_weather(location: str | None = None, when: str = "now") -> None:
+    """Shown on the Command Center when it's open (or quiet mode); spoken otherwise."""
     try:
-        msg = get_weather_sentence(location, when)
-        if msg is None:
+        loc = _geocode(location) if location else _home_location()
+        if not loc:
             speak(f"I couldn't find {location}." if location else "I couldn't work out where you are.")
             return
-        speak(msg)
+        if when == "rain":
+            msg = _rain_sentence(loc)
+            card = {"title": "RAIN", "subtitle": loc["name"].upper(), "caption": msg, "text": msg}
+        else:
+            data = _fetch_weather(loc)
+            msg = _weather_sentence(data, loc["name"], when)
+            card = _weather_card(data, loc["name"], when, msg)
         log.info(f"Weather: {msg}")
+        show_or_say(msg, card)
     except Exception as e:
         log.error(f"Weather error: {e}")
         speak("Weather service is down. Opening the forecast instead.")
@@ -510,12 +557,34 @@ def handle_currency(amount: float, src: str, dst: str) -> None:
         r.raise_for_status()
         result = r.json()["rates"][dst]
         amt = f"{amount:g}"
-        speak(f"{amt} {_CURRENCY_SPOKEN.get(src, src)} is "
-              f"{_money(result)} {_CURRENCY_SPOKEN.get(dst, dst)}.")
+        msg = (f"{amt} {_CURRENCY_SPOKEN.get(src, src)} is "
+               f"{_money(result)} {_CURRENCY_SPOKEN.get(dst, dst)}.")
+        rate = result / amount if amount else 0
+        show_or_say(msg, {"title": "CURRENCY", "subtitle": f"{src} \u2192 {dst}",
+                          "big": f"{result:,.2f}", "caption": dst,
+                          "details": [["AMOUNT", f"{amount:,.2f} {src}"],
+                                      ["RATE", f"1 {src} = {rate:,.4f} {dst}"],
+                                      ["SOURCE", "ECB"]],
+                          "text": msg})
         log.info(f"Currency: {amount} {src} → {result} {dst}")
     except Exception as e:
         log.error(f"Currency error: {e}")
         speak("Exchange rates are unavailable right now.")
+
+
+# ── Price cards (crypto / stocks) ─────────────────────────────────────────────
+def _price_card(title: str, name: str, price: float, currency: str, change: float | None,
+                period: str, text: str, extra: list | None = None) -> dict:
+    big = f"{price:,.2f}" if price < 100_000 else f"{price:,.0f}"
+    card = {"title": title, "subtitle": name, "big": big, "caption": currency, "text": text}
+    details = []
+    if change is not None:
+        arrow = "\u25b2" if change >= 0 else "\u25bc"
+        details.append([f"CHANGE {period}", f"{arrow} {abs(change):.2f}%"])
+    card["details"] = details + (extra or [])
+    if change is not None:
+        card["caption"] = f"{currency}   {'up' if change >= 0 else 'down'} {abs(change):.1f}%"
+    return card
 
 
 # ── Crypto ────────────────────────────────────────────────────────────────────
@@ -532,7 +601,8 @@ def handle_crypto(coin_id: str, spoken: str) -> None:
         msg = f"{spoken.title()} is at {_money(price)} {_CURRENCY_SPOKEN.get(HOME_CURRENCY, HOME_CURRENCY)}"
         if change is not None:
             msg += f", {'up' if change >= 0 else 'down'} {abs(change):.1f} percent in 24 hours"
-        speak(msg + ".")
+        show_or_say(msg + ".", _price_card("CRYPTO", spoken.upper(), price, HOME_CURRENCY,
+                                           change, "24H", msg + "."))
         log.info(f"Crypto: {coin_id} {price} {vs} ({change})")
     except Exception as e:
         log.error(f"Crypto error: {e}")
@@ -571,7 +641,13 @@ def handle_stock(query: str, symbol: str | None = None) -> None:
         cur = meta.get("currency", "")
         unit = "points" if symbol.startswith("^") else _CURRENCY_SPOKEN.get(cur, cur)
         change = _pct_change(price, prev)
-        speak(f"{name} is at {_money(price)} {unit}" + (f", {change}." if change else "."))
+        msg = f"{name} is at {_money(price)} {unit}" + (f", {change}." if change else ".")
+        pct = (price - prev) / prev * 100 if prev else None
+        extra = [["PREV CLOSE", f"{prev:,.2f}"]] if prev else []
+        if meta.get("regularMarketDayHigh") and meta.get("regularMarketDayLow"):
+            extra.append(["DAY RANGE", f"{meta['regularMarketDayLow']:,.2f} \u2013 {meta['regularMarketDayHigh']:,.2f}"])
+        show_or_say(msg, _price_card("MARKETS", f"{name} \u00b7 {symbol}".upper()[:40], price,
+                                     "PTS" if symbol.startswith("^") else cur, pct, "TODAY", msg, extra))
         log.info(f"Stock: {symbol} {price} {cur} prev {prev}")
     except Exception as e:
         log.error(f"Stock error: {e}")
@@ -594,12 +670,18 @@ def _race_start_local(race: dict) -> datetime.datetime:
     return datetime.datetime.fromisoformat(f"{race['date']}T{t}").astimezone()
 
 
-def get_f1_next_sentence(within_days: int | None = None) -> str | None:
+def _f1_next_race() -> tuple:
     table = _f1_get("current/next.json")["RaceTable"]
     races = table.get("Races") or []
-    if not races:
-        return None if within_days else f"The {table.get('season')} calendar isn't out yet."
-    race = races[0]
+    return (races[0] if races else None), table.get("season")
+
+
+def get_f1_next_sentence(within_days: int | None = None, race: dict | None = None) -> str | None:
+    season = None
+    if race is None:
+        race, season = _f1_next_race()
+    if not race:
+        return None if within_days else f"The {season} calendar isn't out yet."
     start = _race_start_local(race)
     days = (start.date() - datetime.date.today()).days
     if within_days is not None and days > within_days:
@@ -610,23 +692,170 @@ def get_f1_next_sentence(within_days: int | None = None) -> str | None:
     return f"The {race['raceName']} is {when}, lights out at {hour}."
 
 
+_F1_SESSIONS = (("FirstPractice", "PRACTICE 1"), ("SecondPractice", "PRACTICE 2"),
+                ("ThirdPractice", "PRACTICE 3"), ("SprintQualifying", "SPRINT QUALI"),
+                ("SprintShootout", "SPRINT QUALI"), ("Sprint", "SPRINT"),
+                ("Qualifying", "QUALIFYING"))
+
+
+def _f1_next_card(race: dict, sentence: str) -> dict:
+    sessions = [(lab, _race_start_local(race[key])) for key, lab in _F1_SESSIONS if race.get(key)]
+    sessions.append(("RACE", _race_start_local(race)))
+    now = datetime.datetime.now().astimezone()
+    rows, colors = [], []
+    for lab, dt in sorted(sessions, key=lambda x: x[1]):
+        done = dt < now - datetime.timedelta(hours=2)
+        rows.append([lab, f"{dt:%a %d %b  %H:%M}".upper(),
+                     "DONE" if done else {"until": dt.timestamp()}])
+        colors.append("dim" if done else "amber" if lab == "RACE" else None)
+    circuit = race.get("Circuit", {})
+    where = ", ".join(x for x in (circuit.get("Location", {}).get("locality"),
+                                  circuit.get("Location", {}).get("country")) if x)
+    return {"title": "FORMULA 1", "subtitle": f"ROUND {race.get('round', '?')}",
+            "caption": race["raceName"], "body": f"{circuit.get('circuitName', '')} \u00b7 {where}",
+            "rows": rows, "row_colors": colors, "cols": [[0, "w"], [0.34, "w"], [1.0, "e"]],
+            "rows_title": "WEEKEND (LOCAL TIME)", "text": sentence}
+
+
 def handle_f1_next() -> None:
     try:
-        speak(get_f1_next_sentence())
+        race, season = _f1_next_race()
+        msg = get_f1_next_sentence(race=race) if race else f"The {season} calendar isn't out yet."
+        if race:
+            show_or_say(msg, _f1_next_card(race, msg))
+        else:
+            speak(msg)
     except Exception as e:
         log.error(f"F1 next-race error: {e}")
         speak("F1 data is unavailable right now.")
 
 
+# ── F1 session alerts ("f1-watch" thread) ──────────────────────────────────────
+_F1_ALERT_FILE = None
+_F1_SPOKEN = {"PRACTICE 1": "First practice", "PRACTICE 2": "Second practice",
+              "PRACTICE 3": "Third practice", "SPRINT QUALI": "Sprint qualifying",
+              "SPRINT": "The sprint", "QUALIFYING": "Qualifying", "RACE": "The race"}
+
+
+def _f1_alert_state() -> dict:
+    import json
+    global _F1_ALERT_FILE
+    if _F1_ALERT_FILE is None:
+        from paths import data
+        _F1_ALERT_FILE = data(".f1_alerts.json")
+    try:
+        with open(_F1_ALERT_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"enabled": True, "said": []}
+
+
+def _f1_alert_save(st: dict) -> None:
+    import json
+    st["said"] = st.get("said", [])[-40:]
+    with open(_F1_ALERT_FILE, "w", encoding="utf-8") as f:
+        json.dump(st, f)
+
+
+def f1_sessions(race: dict) -> list:
+    """[(label, local datetime)] for a race weekend, in order."""
+    out = [(lab, _race_start_local(race[key])) for key, lab in _F1_SESSIONS if race.get(key)]
+    out.append(("RACE", _race_start_local(race)))
+    return sorted(out, key=lambda x: x[1])
+
+
+def f1_due_alerts(race: dict, now: datetime.datetime, said: list, minutes: int) -> list:
+    """[(key, sentence)] for sessions starting within `minutes` that haven't been announced."""
+    out = []
+    for lab, dt in f1_sessions(race):
+        key = f"{race.get('season')}-{race.get('round')}-{lab}"
+        left = (dt - now).total_seconds() / 60
+        if 0 < left <= minutes and key not in said:
+            mins = max(1, round(left))
+            out.append((key, f"Heads up. {_F1_SPOKEN.get(lab, lab.title())} for the {race['raceName']} "
+                             f"starts in {mins} minute{'s' * (mins != 1)}."))
+    return out
+
+
+def _f1_watch_loop() -> None:
+    import time as _t
+    from config import F1_ALERT_MINUTES
+    import state
+    race, fetched = None, 0.0
+    while True:
+        try:
+            st = _f1_alert_state()
+            if st.get("enabled", True):
+                if _t.time() - fetched > 3 * 3600:
+                    race, _ = _f1_next_race()
+                    fetched = _t.time()
+                if race:
+                    now = datetime.datetime.now().astimezone()
+                    for key, msg in f1_due_alerts(race, now, st.get("said", []), F1_ALERT_MINUTES):
+                        st.setdefault("said", []).append(key)
+                        _f1_alert_save(st)
+                        from handlers.screentime import _idle_seconds   # lazy
+                        if _idle_seconds() > 900:
+                            # Nobody at the PC (asleep for a 1 a.m. session) — don't talk to an empty room.
+                            log.info(f"F1 alert skipped (PC idle): {msg}")
+                            continue
+                        log.info(f"F1 alert: {msg}")
+                        if not state.say_or_hold(msg):
+                            speak(msg)
+                    if now > _race_start_local(race) + datetime.timedelta(hours=3):
+                        fetched = 0.0                 # weekend over — fetch the next one
+        except Exception as e:
+            log.warning(f"F1 alert check failed: {e}")
+            fetched = _t.time() - 3 * 3600 + 900     # retry in 15 min, not every minute
+        _t.sleep(60)
+
+
+def start_f1_watch() -> None:
+    threading.Thread(target=_f1_watch_loop, daemon=True, name="f1-watch").start()
+
+
+def handle_f1_alerts(action: str) -> None:
+    from config import F1_ALERT_MINUTES
+    st = _f1_alert_state()
+    if action in ("on", "off"):
+        st["enabled"] = action == "on"
+        _f1_alert_save(st)
+        speak(f"F1 alerts on. I'll warn you {F1_ALERT_MINUTES} minutes before every session."
+              if action == "on" else "F1 alerts off.")
+        return
+    if not st.get("enabled", True):
+        speak("F1 alerts are off. Say turn on F1 alerts.")
+        return
+    try:
+        race, _ = _f1_next_race()
+    except Exception:
+        race = None
+    now = datetime.datetime.now().astimezone()
+    nxt = next(((lab, dt) for lab, dt in f1_sessions(race) if dt > now), None) if race else None
+    if not nxt:
+        speak(f"F1 alerts are on, {F1_ALERT_MINUTES} minutes before each session. Nothing is scheduled yet.")
+        return
+    lab, dt = nxt
+    when = dt.strftime("%A at %I:%M %p").replace(" 0", " ")
+    speak(f"F1 alerts are on. Next up: {_F1_SPOKEN.get(lab, lab).lower() if lab != 'RACE' else 'the race'} "
+          f"for the {race['raceName']}, {when}.")
+
+
 def handle_f1_results() -> None:
     try:
-        race = _f1_get("current/last/results.json?limit=3")["RaceTable"]["Races"][0]
+        race = _f1_get("current/last/results.json?limit=10")["RaceTable"]["Races"][0]
         res = race["Results"]
         names = [x["Driver"]["familyName"] for x in res]
         msg = f"{names[0]} won the {race['season']} {race['raceName']}"
         if len(names) >= 3:
             msg += f", ahead of {names[1]} and {names[2]}"
-        speak(msg + ".")
+        rows = [[f"P{x['position']}", f"{x['Driver']['givenName'][0]}. {x['Driver']['familyName']}",
+                 x["Constructor"]["name"], (x.get("Time") or {}).get("time") or x.get("status", ""),
+                 f"+{x['points']}"] for x in res]
+        show_or_say(msg + ".", {"title": "FORMULA 1", "subtitle": "RESULT",
+                                "caption": f"{race['season']} {race['raceName']}", "rows": rows,
+                                "cols": [[0, "w"], [0.1, "w"], [0.42, "w"], [0.86, "e"], [1.0, "e"]],
+                                "row_colors": ["amber"], "text": msg + "."})
         log.info(f"F1 results: {race['raceName']} {names}")
     except Exception as e:
         log.error(f"F1 results error: {e}")
@@ -636,10 +865,10 @@ def handle_f1_results() -> None:
 def handle_f1_standings(kind: str = "drivers") -> None:
     ep = "driverstandings" if kind == "drivers" else "constructorstandings"
     try:
-        lists = _f1_get(f"current/{ep}.json?limit=3")["StandingsTable"]["StandingsLists"]
+        lists = _f1_get(f"current/{ep}.json?limit=10")["StandingsTable"]["StandingsLists"]
         if not lists:  # new season, no races yet — use last year's final table
             year = datetime.date.today().year - 1
-            lists = _f1_get(f"{year}/{ep}.json?limit=3")["StandingsTable"]["StandingsLists"]
+            lists = _f1_get(f"{year}/{ep}.json?limit=10")["StandingsTable"]["StandingsLists"]
         sl = lists[0]
         key = "DriverStandings" if kind == "drivers" else "ConstructorStandings"
         rows = sl[key]
@@ -648,7 +877,18 @@ def handle_f1_standings(kind: str = "drivers") -> None:
         msg = f"{who[0][0]} leads the {sl['season']} {'drivers' if kind == 'drivers' else 'constructors'} championship on {who[0][1]} points"
         if len(who) >= 3:
             msg += f", {who[1][0]} second on {who[1][1]}, {who[2][0]} third on {who[2][1]}"
-        speak(msg + ".")
+        if kind == "drivers":
+            table = [[f"P{r['position']}", f"{r['Driver']['givenName'][0]}. {r['Driver']['familyName']}",
+                      (r.get("Constructors") or [{}])[-1].get("name", ""), r["points"]] for r in rows]
+            cols = [[0, "w"], [0.1, "w"], [0.5, "w"], [1.0, "e"]]
+        else:
+            table = [[f"P{r['position']}", r["Constructor"]["name"], f"{r.get('wins', 0)} wins", r["points"]]
+                     for r in rows]
+            cols = [[0, "w"], [0.1, "w"], [0.75, "e"], [1.0, "e"]]
+        show_or_say(msg + ".", {"title": "FORMULA 1",
+                                "subtitle": f"{sl['season']} {'DRIVERS' if kind == 'drivers' else 'CONSTRUCTORS'}",
+                                "caption": f"After round {sl.get('round', '?')}", "rows": table,
+                                "cols": cols, "row_colors": ["amber"], "text": msg + "."})
         log.info(f"F1 standings ({kind}): {who}")
     except Exception as e:
         log.error(f"F1 standings error: {e}")
@@ -689,14 +929,25 @@ def _note_count() -> int:
         return 0
 
 
+def _weather_now_bundle():
+    loc = _home_location()
+    return (loc, _fetch_weather(loc)) if loc else None
+
+
 def handle_briefing() -> None:
+    """Spoken rundown — or, with the Command Center on screen (or quiet mode),
+    a one-line greeting and the whole day as a dashboard card."""
+    import hud_bridge
+    import state
     from handlers.misc import _fetch_headlines
 
     now = datetime.datetime.now()
     greet = ("Good morning" if now.hour < 12 else
              "Good afternoon" if now.hour < 18 else "Good evening")
-    speak(f"{greet}. It's {now.strftime('%A, %B')} {now.day}, "
-          f"{now.strftime('%I:%M %p').lstrip('0')}.")
+    opening = (f"{greet}. It's {now.strftime('%A, %B')} {now.day}, "
+               f"{now.strftime('%I:%M %p').lstrip('0')}.")
+    dashboard = (state.quiet_mode and not state.game_active) or hud_bridge.hud_visible()
+    speak(f"{greet}. Here's your day." if dashboard else opening)
 
     def _safe(fn, *a):
         try:
@@ -705,27 +956,66 @@ def handle_briefing() -> None:
             log.warning(f"Briefing part failed ({fn.__name__}): {e}")
             return None
 
-    from handlers.agenda import agenda_sentence
+    from handlers.agenda import agenda_sentence, deadlines_sentence, agenda_section, deadlines_section
+    from handlers.transit import bus_sentence, bus_section
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        weather = pool.submit(_safe, get_weather_sentence, None, "now")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        wx      = pool.submit(_safe, _weather_now_bundle)
         f1      = pool.submit(_safe, get_f1_next_sentence, 7)
         news    = pool.submit(_safe, _fetch_headlines, 1)
         agenda  = pool.submit(_safe, agenda_sentence, 0)
-        weather, f1, news, agenda = weather.result(), f1.result(), news.result(), agenda.result()
+        due     = pool.submit(_safe, deadlines_sentence, 3)
+        if dashboard:
+            bus_sec = pool.submit(_safe, bus_section)
+            ag_sec  = pool.submit(_safe, agenda_section, 0)
+            due_sec = pool.submit(_safe, deadlines_section, 3)
+        else:
+            bus = pool.submit(_safe, bus_sentence)
+        wx, f1, news, agenda, due = wx.result(), f1.result(), news.result(), agenda.result(), due.result()
+        weather = _weather_sentence(wx[1], wx[0]["name"], "now") if wx else None
+        if dashboard:
+            bus_sec, ag_sec, due_sec = bus_sec.result(), ag_sec.result(), due_sec.result()
+            bus = None
+            if bus_sec:
+                d0 = bus_sec["rows"][0]
+                bus = f"Next bus: the {d0[0]}{' to ' + d0[1] if d0[1] else ''}."
+        else:
+            bus = bus.result()
 
-    if weather:
-        speak(weather)
-    if agenda:
-        speak(agenda)
-    if f1:
-        speak(f1)
     notes = _note_count()
-    if notes:
-        speak(f"You have {notes} note{'s' if notes != 1 else ''} saved.")
-    if news:
-        speak("Top headlines: " + ". ".join(t for t, _ in news[:3]) + ".")
-    speak(random.choice(["That's the rundown.", "That's everything.", "All caught up."]))
+    notes_line = f"You have {notes} note{'s' if notes != 1 else ''} saved." if notes else None
+    news_line = ("Top headlines: " + ". ".join(t for t, _ in news[:3]) + ".") if news else None
+    parts = [p for p in (weather, agenda, due, bus, f1, notes_line, news_line) if p]
+
+    if dashboard:
+        card = {"title": "BRIEFING", "subtitle": f"{now:%A %d %B}".upper(),
+                "text": " ".join([opening] + parts), "sections": []}
+        if wx:
+            wcard = _weather_card(wx[1], wx[0]["name"], "now", weather)
+            card.update(big=wcard["big"], caption=f"{wcard['caption']} \u00b7 {wx[0]['name']}",
+                        details=wcard["details"][:4])
+        secs = card["sections"]
+        if ag_sec:
+            secs.append(ag_sec)
+        elif agenda:
+            secs.append({"heading": "TODAY", "body": agenda})
+        if due_sec:
+            secs.append(due_sec)
+        if bus_sec:
+            secs.append(bus_sec)
+        if f1:
+            secs.append({"heading": "FORMULA 1", "body": f1})
+        if news:
+            secs.append({"heading": "HEADLINES", "rows": [[t] for t, _ in news[:4]],
+                         "right": f"{notes} NOTE{'S' * (notes != 1)}" if notes else ""})
+        if show_or_say(" ".join(parts) or opening, card):    # spoken only if the card can't show
+            log.info("Briefing shown as a dashboard.")
+            return
+        log.info("Briefing delivered (dashboard unavailable — spoken).")
+        return
+
+    for p in parts:
+        speak(p)
     log.info("Briefing delivered.")
 
 
@@ -834,6 +1124,42 @@ def _describe_game(e: dict, tid: str, full: str) -> str:
     return f"The {nick} play the {opp} {_local_when(_event_dt(e))}."
 
 
+def _game_row(e: dict, tid: str) -> tuple:
+    """([date, opponent, result/time], colour) for a team card."""
+    comp = e["competitions"][0]
+    st = comp["status"]["type"]
+    us = next(c for c in comp["competitors"] if c["team"]["id"] == tid)
+    them = next(c for c in comp["competitors"] if c["team"]["id"] != tid)
+    opp = ("vs " if us.get("homeAway") == "home" else "@ ") + (
+        them["team"].get("shortDisplayName") or them["team"]["displayName"])
+    when = _event_dt(e).astimezone()
+    a, b = _score(us), _score(them)
+    if st.get("state") == "in":
+        return [f"{when:%a %d}".upper(), opp, f"LIVE {a}\u2013{b}"], "green"
+    if st.get("completed"):
+        res = "W" if a > b else "L" if a < b else "T"
+        return ([f"{when:%a %d}".upper(), opp, f"{res} {a}\u2013{b}"],
+                "green" if res == "W" else "red" if res == "L" else None)
+    return [f"{when:%a %d}".upper(), opp, f"{when:%H:%M}"], "dim"
+
+
+def _team_card(lg: str, tid: str, full: str, events: list, text: str) -> dict:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    st = lambda e: e["competitions"][0]["status"]["type"]
+    past = sorted((e for e in events if st(e).get("completed") or st(e).get("state") == "in"),
+                  key=_event_dt)[-4:]
+    ahead = sorted((e for e in events if not st(e).get("completed") and st(e).get("state") != "in"
+                    and _event_dt(e) > now - datetime.timedelta(hours=1)), key=_event_dt)[:3]
+    rows, colors = [], []
+    for e in past + ahead:
+        row, col = _game_row(e, tid)
+        rows.append(row)
+        colors.append(col)
+    return {"title": lg.upper(), "subtitle": full.upper(), "caption": text, "rows": rows,
+            "row_colors": colors, "cols": [[0, "w"], [0.2, "w"], [1.0, "e"]],
+            "rows_title": "RECENT & UPCOMING", "text": text}
+
+
 def handle_sports(kind: str, team: str | None = None, league: str | None = None) -> None:
     try:
         if kind == "scoreboard":
@@ -848,27 +1174,28 @@ def handle_sports(kind: str, team: str | None = None, league: str | None = None)
             speak(f"I couldn't find the {full} schedule.")
             return
         now = datetime.datetime.now(datetime.timezone.utc)
+        say = lambda msg: show_or_say(msg, _team_card(lg, tid, full, events, msg))
         live = [e for e in events if e["competitions"][0]["status"]["type"].get("state") == "in"]
         done = [e for e in events if e["competitions"][0]["status"]["type"].get("completed")]
         upcoming = sorted((e for e in events if not e["competitions"][0]["status"]["type"].get("completed")
                            and _event_dt(e) > now - datetime.timedelta(hours=1)), key=_event_dt)
         if kind == "next":
             if live:
-                speak("They're playing right now. " + _describe_game(live[0], tid, full))
+                say("They're playing right now. " + _describe_game(live[0], tid, full))
             elif upcoming:
-                speak(_describe_game(upcoming[0], tid, full))
+                say(_describe_game(upcoming[0], tid, full))
             else:
-                speak(f"The {full} have no games scheduled.")
+                say(f"The {full} have no games scheduled.")
             return
         if live:
-            speak(_describe_game(live[0], tid, full))
+            say(_describe_game(live[0], tid, full))
         elif done:
             msg = _describe_game(max(done, key=_event_dt), tid, full)
             if upcoming and (_event_dt(upcoming[0]) - now).days < 3:
                 msg += " Next: " + _describe_game(upcoming[0], tid, full).split(" play ", 1)[-1]
-            speak(msg)
+            say(msg)
         else:
-            speak(f"The {full} haven't played yet this season.")
+            say(f"The {full} haven't played yet this season.")
         log.info(f"Sports {kind}: {full}")
     except Exception as e:
         log.warning(f"Sports lookup failed: {e}")
@@ -893,5 +1220,21 @@ def _sports_scoreboard(league: str) -> None:
             lines.append(f"{a} {_score(away)}, {h} {_score(home)}"
                          + ("" if st.get("completed") else " live"))
     more = f" And {len(events) - 6} more." if len(events) > 6 else ""
-    speak(f"{len(events)} {league.upper()} game{'s' * (len(events) != 1)} today. "
-          + ". ".join(lines) + "." + more)
+    msg = (f"{len(events)} {league.upper()} game{'s' * (len(events) != 1)} today. "
+           + ". ".join(lines) + "." + more)
+    rows, colors = [], []
+    for e in events:
+        comp = e["competitions"][0]
+        st = comp["status"]["type"]
+        home = next(c for c in comp["competitors"] if c["homeAway"] == "home")
+        away = next(c for c in comp["competitors"] if c["homeAway"] == "away")
+        match = f"{away['team']['shortDisplayName']} @ {home['team']['shortDisplayName']}"
+        if st.get("state") == "pre":
+            rows.append([match, "", f"{_event_dt(e).astimezone():%H:%M}"])
+            colors.append("dim")
+        else:
+            rows.append([match, f"{_score(away)} \u2013 {_score(home)}",
+                         "FINAL" if st.get("completed") else (st.get("shortDetail") or "LIVE").upper()])
+            colors.append(None if st.get("completed") else "green")
+    show_or_say(msg, {"title": league.upper(), "subtitle": "TODAY", "rows": rows, "row_colors": colors,
+                      "cols": [[0, "w"], [0.68, "e"], [1.0, "e"]], "text": msg})

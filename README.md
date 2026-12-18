@@ -31,8 +31,9 @@
 JARVIS runs quietly in the Windows system tray and listens for its wake word. Say
 **"Jarvis"** followed by a command, or say "Jarvis" alone and it waits for a follow-up.
 
-- **Local first.** Speech is matched to commands by a fast rule-based parser; anything it
-  doesn't recognise goes to a local Ollama model, so conversations stay on your PC.
+- **Local first.** Speech is recognised on your PC (faster-whisper), matched to commands by a
+  fast rule-based parser, and anything it doesn't recognise goes to a local Ollama model.
+  Lectures, dictation, screen time and file summaries never leave the machine either.
 - **Free live data.** Weather, currency, crypto, stocks, F1, translation, sunrise/sunset
   and air quality come from free public APIs with no sign-ups or keys.
 - **Native system control.** Volume, per-monitor brightness, dark mode, night light,
@@ -47,11 +48,49 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 ### Apps, sites and modes
 
 - Launch any installed Steam game by name ("launch monster hunter wilds", "play subnautica two").
-- Open or close 38 auto-discovered apps: Spotify, Brave, Discord, Steam, VS Code,
+- Open or close 40 auto-discovered apps: Spotify, Brave, Discord, Steam, VS Code,
   iRacing, Assetto Corsa, Wireshark, VMware and more.
 - Open websites by name ("open youtube") or by domain ("go to twitch.tv").
 - Site search: "search youtube for lo-fi", "search github for pystray".
-- Modes launch several things at once: work, gaming, research, movie and anime mode.
+- Modes launch several things at once: work, gaming, movie, anime, normal and racing mode.
+  "Close gaming mode" / "I'm done gaming" closes them again.
+- Make your own by voice: "make a mode called study with vs code, packet tracer and youtube",
+  "add spotify to study mode", "delete study mode".
+
+### Racing and gaming
+
+- Racing setup on "racing mode", or automatically when the iRacing sim starts: companion apps
+  (Garage 61, Crew Chief, Moza), party mode, Discord quieter, racing playlist; undone when
+  the sim closes.
+- Live iRacing info by voice: position, fuel and laps left, gap ahead/behind, last and best
+  lap, laps or time left, incidents (pyirsdk, local).
+- Do Not Disturb while any game runs: reminder pop-ups and deadline alerts wait, then are
+  read out when you quit.
+- "Tell me when the download finishes": Steam game updates or browser downloads;
+  "is steam downloading" for the current state.
+- Window layouts: "save this layout as study"; a layout named after a mode is restored
+  whenever that mode opens.
+
+### Screen, pages and clipboard
+
+- "Read this window", "copy the text from this window", "explain this error": Windows'
+  built-in OCR, on this PC.
+- "Summarize this page" / "summarize this video": the open Brave tab (YouTube via captions),
+  summarised by the local AI.
+- Clipboard history: "what did I copy before that", "paste the second last thing"
+  (memory only; password-manager copies skipped).
+
+### Lectures, files and dictation
+
+- **Lecture recorder:** "record this lecture" records what the PC is playing (or "from my mic"
+  for a class in the room). "Stop recording" transcribes it locally with Whisper and the local AI
+  writes study notes; transcript + summary land in `Documents\JARVIS Lectures`.
+- **Dictation:** "start dictation" types everything you say into the focused window, with
+  punctuation, until "stop dictation". "Jarvis, …" still runs commands meanwhile.
+- **Find files:** "find my subnetting assignment" searches Desktop, Documents, Downloads and
+  OneDrive by name; then "open it", "show it in the folder" or "summarise it".
+- **Summarise documents:** "summarise my latest download": PDF, Word, PowerPoint or text,
+  summarised by the local AI (long files are summarised part by part).
 
 ### Media
 
@@ -70,7 +109,8 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 
 - **Weather:** now, tomorrow or this week, for home or any city.
 - **Money:** currency conversion, crypto prices, stocks and market indexes.
-- **F1:** next race, last results, driver and constructor standings.
+- **F1:** next race, last results, driver and constructor standings, and a spoken heads-up
+  15 minutes before every session ("turn on f1 alerts"; skipped if you're away from the PC).
 - **Sky:** sunrise, sunset and daylight length; air quality index.
 - **Holidays:** next public holiday for your province or state, and countdowns
   ("how many days until christmas").
@@ -93,11 +133,19 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 - Rain nowcast: "will it rain in the next hour", "when will the rain stop".
 - Forgiving wake word: "Jervis", "Javis" and other common mishearings still wake it.
 - Focus sessions: "start a pomodoro" (25 min focus + break, long break every 4th).
+- Scheduled commands: "every weekday at 8 do good morning", "at 11 pm run goodnight",
+  "what's scheduled". Any voice command works; they wait while a game is running.
+- Screen time: "what did I do today", "how long have I been on discord this week"
+  (app names and minutes only, stored on this PC).
 - Everyday math: "what's 15% of 80", "tip on 120 split between 4 people".
 - "When is mother's day", "how many days until my birthday" (from saved facts), moon phase,
   uptime, "is discord running", "open my last screenshot".
 - Quick maths, unit conversion, definitions, Wikipedia summaries, clipboard read-out.
 - "Summarize my clipboard" / "explain what I copied": the local AI reads it for you.
+- Deadlines from Brightspace: "what's due this week", in the morning briefing, and a spoken
+  heads-up 24 hours before each one.
+- Networking study: exact subnet maths ("subnet mask for a /27", "network address of
+  10.1.2.77/20"), binary/hex conversion, and a spoken subnetting quiz.
 
 ### System
 
@@ -105,7 +153,9 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 - Brightness on every monitor, dark/light mode, night light.
 - Window minimise/maximise/close, lock, sleep, hibernate.
 - Shutdown and restart with a 10-second countdown you can cancel by saying "abort".
-- System status, internet check, local and public IP.
+- System status, internet check, local and public IP; "tell me when the internet's back".
+- Network tools: "trace route to google.com", "dns lookup github.com", "is port 443 open on …",
+  and "who's on my network" (every device on your Wi-Fi with its name and maker).
 - Internet speed test, ping/jitter/packet loss with a gaming verdict, free space on every drive.
 - "Move this window to the other monitor", "snap window left".
 - **"Clip that"** while gaming saves the last 30 seconds (Windows Game Bar background
@@ -116,6 +166,9 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
   "start jarvis with windows".
 - "What's using my CPU / RAM": the top apps, grouped (all of Chrome counts as one).
 - Party mode: follow-up listening switches off automatically during Discord calls.
+- "Check for updates": apps with updates (winget), installed only after you say yes;
+  Python is always skipped.
+- "Switch to my headphones" / "use the speakers": output device by name.
 
 ### AI fallback
 
@@ -174,7 +227,7 @@ flowchart TD
 
 | Service | Used for | Key needed |
 |---|---|---|
-| Google Speech API | Speech-to-text | No |
+| faster-whisper (runs locally) | Speech-to-text, lecture transcripts | No (Google only as a fallback if the local model can't load) |
 | Microsoft Edge TTS | Neural voice | No |
 | Open-Meteo | Weather, geocoding, sunrise/sunset, air quality | No |
 | Frankfurter | Currency rates | No |
@@ -190,6 +243,7 @@ flowchart TD
 | Wolfram\|Alpha | Factual answers (optional) | Free App ID |
 | Spotify Web API | Playback and saving songs to playlists (optional) | Free developer app; playback needs Premium |
 | Discord RPC | Joining voice channels (optional) | Free developer app |
+| IEEE OUI list | Device makers in "who's on my network" (downloaded once) | No |
 
 ## Installation
 
@@ -231,6 +285,7 @@ DISCORD_CLIENT_ID     = ""   # discord.com/developers — for joining voice chan
 DISCORD_CLIENT_SECRET = ""
 WOLFRAM_APP_ID        = ""   # developer.wolframalpha.com — factual answers
 CALENDAR_ICS_URL      = ""   # your calendar's private iCal link(s), space-separated
+BRIGHTSPACE_ICS_URL   = ""   # Brightspace → Calendar → Subscribe — for "what's due"
 ```
 
 Environment variables with the same names override the file. Everything else works

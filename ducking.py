@@ -10,11 +10,12 @@ import logging
 import os
 import threading
 
-from config import BASE_DIR, DUCKING, DUCK_LEVEL, DUCK_EXCLUDE
+from paths import data
+from config import DUCKING, DUCK_LEVEL, DUCK_EXCLUDE
 
 log = logging.getLogger("JARVIS")
 
-_STATE_FILE = os.path.join(BASE_DIR, ".duck_state.json")
+_STATE_FILE = data(".duck_state.json")
 _lock = threading.Lock()
 _ducked: dict = {}          # pid → {"orig": float, "set": float, "name": str}
 _gen = 0                    # bumps on every duck; stale restore timers bail out

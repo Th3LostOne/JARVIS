@@ -1,9 +1,8 @@
-"""Media control, audio recognition, Spotify, and Discord handlers."""
+"""Media control, volume, audio recognition and Spotify. Discord voice is in discord_voice.py."""
 import os
 import re
 import difflib
 import sys
-import json
 import wave
 import ctypes
 import logging
@@ -11,15 +10,13 @@ import tempfile
 import shutil
 import subprocess
 import threading
+import random
 import time
 
-import requests
 
 from config import (
     SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, SPOTIFY_REDIRECT_URI,
     SPOTIFY_PLAYLISTS, SPOTIFY_TOKEN_CACHE,
-    DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_REDIRECT_URI,
-    DISCORD_VOICE_CHANNELS, DISCORD_TOKEN_CACHE,
     WM_APPCOMMAND, APPCOMMAND_MEDIA_PLAY_PAUSE, APPCOMMAND_MEDIA_NEXTTRACK,
     APPCOMMAND_MEDIA_PREVTRACK, APPCOMMAND_MEDIA_STOP,
     APP_MAP,
@@ -449,84 +446,105 @@ def _isolate_background_music(wav_path: str) -> str | None:
         shutil.rmtree(out_dir, ignore_errors=True)
 
 
-# ── Discord token helpers ─────────────────────────────────────────────────────
-def _save_discord_token_data(data: dict) -> None:
-    import time as _time
-    cache = {
-        "access_token":  data["access_token"],
-        "refresh_token": data.get("refresh_token", ""),
-        "expires_at":    _time.time() + data.get("expires_in", 604800),
-    }
-    try:
-        with open(DISCORD_TOKEN_CACHE, "w") as f:
-            json.dump(cache, f)
-    except OSError as e:
-        log.error(f"Failed to save Discord token cache — re-auth required next time: {e}")
-
-
-def _refresh_discord_token(refresh_token: str) -> dict | None:
-    try:
-        resp = requests.post(
-            "https://discord.com/api/oauth2/token",
-            data={
-                "client_id":     DISCORD_CLIENT_ID,
-                "client_secret": DISCORD_CLIENT_SECRET,
-                "grant_type":    "refresh_token",
-                "refresh_token": refresh_token,
-            },
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
-        if resp.status_code == 200:
-            return resp.json()
-        log.error(f"Discord token refresh failed: {resp.status_code} {resp.text}")
-    except Exception as e:
-        log.error(f"Discord token refresh error: {e}")
-    return None
-
-
-def _load_discord_token() -> str | None:
-    import time as _time
-    if not os.path.exists(DISCORD_TOKEN_CACHE):
-        return None
-    try:
-        with open(DISCORD_TOKEN_CACHE, "r") as f:
-            data = json.load(f)
-        if _time.time() < data.get("expires_at", 0) - 60:
-            return data["access_token"]
-        refresh = data.get("refresh_token")
-        if refresh:
-            new_data = _refresh_discord_token(refresh)
-            if new_data:
-                _save_discord_token_data(new_data)
-                return new_data["access_token"]
-    except Exception as e:
-        log.error(f"Discord token load error: {e}")
-    return None
-
-
-def _exchange_discord_code(code: str) -> dict | None:
-    try:
-        resp = requests.post(
-            "https://discord.com/api/oauth2/token",
-            data={
-                "client_id":     DISCORD_CLIENT_ID,
-                "client_secret": DISCORD_CLIENT_SECRET,
-                "grant_type":    "authorization_code",
-                "code":          code,
-                "redirect_uri":  DISCORD_REDIRECT_URI,
-            },
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
-        if resp.status_code == 200:
-            return resp.json()
-        log.error(f"Discord code exchange failed: {resp.status_code} {resp.text}")
-    except Exception as e:
-        log.error(f"Discord code exchange error: {e}")
-    return None
-
-
 # ── Handlers ──────────────────────────────────────────────────────────────────
+def _spotify_running() -> bool:
+    try:
+        out = subprocess.check_output(["tasklist", "/fi", "imagename eq Spotify.exe", "/fo", "csv", "/nh"],
+                                      text=True, creationflags=_NO_WINDOW)
+        return "Spotify.exe" in out
+    except Exception:
+        return False
+
+
+def _set_shuffle(sp, on: bool, device: str | None = None, background: bool = True,
+                 tries: int = 8) -> None:
+    """Spotify answers 403 "Restriction violated" to a shuffle sent right after
+    start_playback — the new context isn't loaded yet. Retry until it takes."""
+    def _go():
+        for attempt in range(tries):
+            try:
+                sp.shuffle(on, device_id=device)
+                if attempt:
+                    log.info(f"Spotify: shuffle {'on' if on else 'off'} (after {attempt} retries).")
+                return
+            except Exception as e:
+                retryable = getattr(e, "http_status", None) in (403, 404, 502, 503)
+                if not retryable or attempt == tries - 1:
+                    if tries > 1:               # tries=1 is a best-effort pre-set; quiet
+                        log.warning(f"Spotify: shuffle failed: {e}")
+                    return
+                time.sleep(0.5 + attempt * 0.25)
+    if background:
+        threading.Thread(target=_go, daemon=True, name="spotify-shuffle").start()
+    else:
+        _go()
+
+
+def _liked_context(sp) -> tuple[str, dict | None]:
+    """Liked Songs context + a random start, so shuffle doesn't always open on the newest like."""
+    uri = f"spotify:user:{sp.me()['id']}:collection"
+    try:
+        total = sp.current_user_saved_tracks(limit=1).get("total") or 0
+        if total > 1:
+            return uri, {"position": random.randrange(total)}
+    except Exception:
+        pass
+    return uri, None
+
+
+def _play_liked_shuffled() -> bool:
+    """Nothing to resume: start Liked Songs on shuffle (Web API). False if unavailable."""
+    if not SPOTIFY_CLIENT_ID or not SPOTIFY_CLIENT_SECRET:
+        return False
+    sp = _get_spotify_client()
+    if sp is None:
+        return False
+    try:
+        device = _spotify_device(sp)
+        if not device:
+            return False
+        uri, offset = _liked_context(sp)
+        _set_shuffle(sp, True, device, background=False, tries=1)   # before: first song random too
+        sp.start_playback(device_id=device, context_uri=uri, offset=offset)
+        _set_shuffle(sp, True, device)                      # and after, once the context is loaded
+        return True
+    except Exception as e:
+        log.warning(f"Spotify: couldn't start liked songs: {e}")
+        return False
+
+
 def handle_media(action: str) -> None:
+    """play / pause only ever do that one thing — the Spotify window title says
+    whether it's playing ("Artist - Song") or paused ("Spotify Premium"), so the
+    toggle key is only sent when it moves the right way. play_music also starts
+    something (Liked Songs, shuffled) when there's nothing to resume."""
+    if action in ("play", "pause", "play_music"):
+        playing = _get_spotify_now_playing() is not None
+        if action == "pause":
+            if not playing:
+                speak("Nothing's playing.")
+                return
+            action = "playpause"
+        elif playing:
+            speak("Already playing.")
+            return
+        elif action == "play_music":
+            # Spotify closed, or open with nothing loaded → start liked songs.
+            # Open and paused on a track → just resume it.
+            fresh = not _spotify_running()
+            if not fresh and SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET:
+                sp = _get_spotify_client()
+                try:
+                    fresh = sp is not None and not (sp.current_playback() or {}).get("item")
+                except Exception:
+                    pass
+            if fresh:
+                speak("Playing your liked songs.")
+                if _play_liked_shuffled():
+                    return
+            action = "playpause"
+        else:
+            action = "playpause"
     speak(_q(_QUIPS_MEDIA.get(action, _QUIPS_DONE)))
     try:
         sent = _control_spotify(action)
@@ -848,13 +866,96 @@ def _relevant(item: dict, words: set) -> bool:
     return hits * 2 >= len(words)
 
 
+_own_cache: dict = {"at": 0.0, "items": []}
+
+
+def _own_playlists(sp) -> list:
+    """[(name, uri)]: SPOTIFY_PLAYLISTS names + every playlist in your library (cached 10 min)."""
+    if time.time() - _own_cache["at"] > 600:
+        items = []
+        try:
+            page = sp.current_user_playlists(limit=50)
+            while page:
+                items += [(pl["name"], pl["uri"]) for pl in page.get("items", []) if pl and pl.get("name")]
+                page = sp.next(page) if page.get("next") and len(items) < 300 else None
+        except Exception as e:
+            log.warning(f"Spotify: couldn't list your playlists: {e}")
+        _own_cache.update(at=time.time(), items=items)
+    return [(k, f"spotify:playlist:{v}") for k, v in SPOTIFY_PLAYLISTS.items()] + _own_cache["items"]
+
+
+def _sounds(text: str) -> str:
+    """Rough sound-alike spelling: "high" → "hi", "hype" → "hip", "phonk" → "fonk"."""
+    out = []
+    for w in text.split():
+        w = re.sub(r"igh", "i", w)
+        w = w.replace("gh", "").replace("ph", "f").replace("ck", "k").replace("qu", "kw")
+        w = w[:1] + w[1:].replace("y", "i")
+        if len(w) > 3 and w.endswith("e"):
+            w = w[:-1]
+        out.append(re.sub(r"(.)\1+", r"\1", w))
+    return " ".join(out)
+
+
+def _sound_score(heard: str, name: str) -> float:
+    """How alike a heard playlist name is to a real one, 0..1. Speech-to-text keeps the
+    first sound and the length roughly ("high" for "hype"), so those earn a bonus."""
+    a = " ".join(_query_words(heard)) or heard.lower()
+    b = " ".join(_query_words(re.sub(r"[^\w\s']", " ", name))) or name.lower()
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    score = max(difflib.SequenceMatcher(None, a, b).ratio(),
+                difflib.SequenceMatcher(None, _sounds(a), _sounds(b)).ratio())
+    if a in b.split() or b in a.split():
+        score = max(score, 0.85)
+    if a[0] == b[0]:
+        score += 0.1
+    if abs(len(a) - len(b)) <= 1:
+        score += 0.05
+    return min(score, 0.99)
+
+
+def _match_own_playlist(sp, query: str, cutoff: float) -> dict | None:
+    """Closest of your playlists to what was heard, if it scores at least cutoff and
+    clearly beats the runner-up."""
+    best: dict = {}
+    for name, uri in _own_playlists(sp):
+        s = _sound_score(query, name)
+        if s > best.get(uri, (0, ""))[0]:
+            best[uri] = (s, name)
+    ranked = sorted(((s, n, u) for u, (s, n) in best.items()), reverse=True)
+    if not ranked or ranked[0][0] < cutoff:
+        return None
+    if len(ranked) > 1 and ranked[0][0] < 0.95 and ranked[0][0] - ranked[1][0] < 0.08:
+        return None                                       # two equally close: don't guess
+    s, name, uri = ranked[0]
+    if s < 1.0:
+        log.info(f"Spotify: heard playlist {query!r}, playing your {name!r} ({s:.2f}).")
+    return {"uri": uri, "name": f"your {name} playlist", "by": ""}
+
+
 def _spotify_find(sp, kind: str, query: str) -> dict | None:
     """Best match as {'uri', 'name', 'by', 'album_uri'} — or None."""
+    if kind in ("my_playlist", "mine"):
+        # "my high playlist" → your hype playlist. Never a stranger's public playlist.
+        key = _normalize_playlist_name(query)
+        if key in SPOTIFY_PLAYLISTS:
+            return {"uri": f"spotify:playlist:{SPOTIFY_PLAYLISTS[key]}",
+                    "name": f"your {key} playlist", "by": ""}
+        hit = _match_own_playlist(sp, key or query, 0.45 if kind == "my_playlist" else 0.7)
+        if hit or kind == "my_playlist":
+            return hit
+        return None
     if kind == "playlist":
         key = _normalize_playlist_name(query)
         if key in SPOTIFY_PLAYLISTS:
             return {"uri": f"spotify:playlist:{SPOTIFY_PLAYLISTS[key]}",
                     "name": f"your {key} playlist", "by": ""}
+        hit = _match_own_playlist(sp, key or query, 0.75)
+        if hit:
+            return hit
         q = query.lower()
         try:
             for pl in sp.current_user_playlists(limit=50).get("items", []):
@@ -910,10 +1011,19 @@ def handle_spotify_play(kind: str, query: str, mode: str = "play") -> None:
         import spotipy
         if kind == "liked":
             # Liked Songs has no playlist id; the user's "collection" context plays it.
-            hit = {"uri": f"spotify:user:{sp.me()['id']}:collection",
-                   "name": "your liked songs", "by": ""}
+            uri, liked_offset = _liked_context(sp)
+            hit = {"uri": uri, "name": "your liked songs", "by": "",
+                   "offset": liked_offset if mode == "shuffle" else None}
         else:
             hit = _spotify_find(sp, kind, query)
+            if not hit and kind == "mine":
+                # "play my heart will go on": not a playlist of yours — a song (or artist).
+                kind = "artist" if mode == "shuffle" else "track"
+                hit = _spotify_find(sp, kind, query)
+        if not hit and kind == "my_playlist":
+            names = _playlist_names()
+            speak(f"You don't have a playlist called {query}." + (f" Yours are {names}." if names else ""))
+            return
         if not hit:
             speak(f"I couldn't find {query} on Spotify.")
             return
@@ -934,11 +1044,11 @@ def handle_spotify_play(kind: str, query: str, mode: str = "play") -> None:
                 else:
                     sp.start_playback(device_id=device, uris=[hit["uri"]])
             else:
-                sp.start_playback(device_id=device, context_uri=hit["uri"])
-            try:
-                sp.shuffle(mode == "shuffle", device_id=device)
-            except Exception:
-                pass
+                if mode == "shuffle":
+                    _set_shuffle(sp, True, device, background=False, tries=1)
+                sp.start_playback(device_id=device, context_uri=hit["uri"],
+                                  offset=hit.get("offset"))
+            _set_shuffle(sp, mode == "shuffle", device)
             speak(f"{'Shuffling' if mode == 'shuffle' else 'Playing'} {spoken}.")
         log.info(f"Spotify {mode}: {kind} {query!r} → {hit['uri']}")
     except spotipy.SpotifyException as e:
@@ -997,8 +1107,10 @@ def handle_spotify_control(action: str) -> None:
                        "repeat_off": "off"}[action])
             speak(_CTL_SAID[action])
         elif action.startswith("shuffle_"):
-            sp.shuffle(action == "shuffle_on")
+            _set_shuffle(sp, action == "shuffle_on", background=False)
             speak(_CTL_SAID[action])
+        elif action == "save":
+            _save_song(sp)
         log.info(f"Spotify control: {action}")
     except spotipy.SpotifyException as e:
         log.warning(f"Spotify control error: {e}")
@@ -1007,6 +1119,65 @@ def handle_spotify_control(action: str) -> None:
     except Exception as e:
         log.error(f"Spotify control error: {e}")
         speak("Spotify didn't respond.")
+
+
+def _playlist_track_ids(sp, playlist_id: str) -> set:
+    ids, page = set(), sp.playlist_items(playlist_id, fields="items(track(id)),next",
+                                         additional_types=("track",), limit=100)
+    while page:
+        ids.update((it.get("track") or {}).get("id") for it in page.get("items", []))
+        page = sp.next(page) if page.get("next") else None
+    ids.discard(None)
+    return ids
+
+
+def _find_in_playlists(sp, track_id: str) -> str | None:
+    """Name of the first of your playlists (SPOTIFY_PLAYLISTS) that has this track."""
+    seen = set()
+    for name, pid in SPOTIFY_PLAYLISTS.items():
+        if pid in seen:
+            continue
+        seen.add(pid)
+        try:
+            if track_id in _playlist_track_ids(sp, pid):
+                return name
+        except Exception as e:
+            log.warning(f"Spotify: couldn't read the {name} playlist: {e}")
+    return None
+
+
+def _save_song(sp) -> None:
+    """"save this song": what's playing (else the last song identified) goes into Liked
+    Songs — unless it's already there or in one of your playlists."""
+    cur = sp.current_playback() or {}
+    item = cur.get("item")
+    if not item or item.get("type") != "track":
+        with state.state_lock:
+            song = state._last_identified_song
+        if not song:
+            speak("Nothing's playing on Spotify.")
+            return
+        uri = song.get("spotify_uri") or ""
+        if uri.startswith("spotify:track:"):
+            item = sp.track(uri.split(":")[-1])
+        else:
+            found = sp.search(q=f"track:{song.get('title', '')} artist:{song.get('artist', '')}",
+                              type="track", limit=1).get("tracks", {}).get("items", [])
+            item = found[0] if found else None
+        if not item:
+            speak(f"I couldn't find {song.get('title', 'that song')} on Spotify.")
+            return
+    name = f"{item['name']} by {item['artists'][0]['name']}"
+    if sp.current_user_saved_tracks_contains([item["id"]])[0]:
+        speak(f"{name} is already in your liked songs.")
+        return
+    where = _find_in_playlists(sp, item["id"])
+    if where:
+        speak(f"{name} is already in your {where} playlist.")
+        return
+    sp.current_user_saved_tracks_add([item["id"]])
+    log.info(f"Spotify: saved new song '{name}' to Liked Songs.")
+    speak(f"That's a new one — added {name} to your liked songs.")
 
 
 def handle_spotify_auth() -> None:
@@ -1088,55 +1259,3 @@ def handle_add_to_playlist(playlist_trigger: str | None) -> None:
     else:
         speak("Add failed.")
         log.error(f"Playlist add failed: {detail}")
-
-
-def handle_discord_join(channel: str) -> None:
-    if not channel:
-        speak("Which channel?")
-        return
-    threading.Thread(
-        target=_discord_join_voice_channel, args=(channel,), daemon=True
-    ).start()
-
-
-def _discord_join_voice_channel(channel_name: str) -> None:
-    channel_name = channel_name.lower().strip()
-    channel_id   = DISCORD_VOICE_CHANNELS.get(channel_name)
-    if not channel_id:
-        available = ", ".join(DISCORD_VOICE_CHANNELS.keys())
-        speak(f"No channel called {channel_name}. Options: {available}.")
-        return
-    try:
-        from pypresence import Client as _DiscordClient
-    except ImportError:
-        speak("pypresence not installed.")
-        return
-    dc = None
-    try:
-        dc = _DiscordClient(DISCORD_CLIENT_ID)
-        dc.start()
-        access_token = _load_discord_token()
-        if not access_token:
-            log.info("No cached Discord token — starting OAuth2 authorisation flow.")
-            speak("Authorising Discord.")
-            auth_resp = dc.authorize(DISCORD_CLIENT_ID, ["rpc", "rpc.voice.write"])
-            code       = auth_resp["data"]["code"]
-            token_data = _exchange_discord_code(code)
-            if not token_data:
-                speak("Discord auth failed.")
-                return
-            _save_discord_token_data(token_data)
-            access_token = token_data["access_token"]
-        dc.authenticate(access_token)
-        dc.select_voice_channel(channel_id)
-        speak(f"Joining {channel_name}.")
-        log.info(f"Discord RPC: joined voice channel '{channel_name}' ({channel_id}).")
-    except Exception as e:
-        log.error(f"Discord RPC error: {e}")
-        speak("Discord error.")
-    finally:
-        if dc is not None:
-            try:
-                dc.close()
-            except Exception:
-                pass

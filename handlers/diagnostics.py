@@ -32,12 +32,13 @@ from config import (
 )
 import logging_config
 from logging_config import _NO_WINDOW
+from paths import data
 
 log = logging.getLogger("JARVIS")
 
 OK, WARN, FAIL, INFO = "OK", "WARN", "FAIL", "INFO"
 _ICON = {OK: "✓", WARN: "!", FAIL: "✗", INFO: "·"}
-REPORT_DIR = os.path.join(BASE_DIR, "diagnostics")
+REPORT_DIR = data("diagnostics")
 _KEEP_REPORTS = 20
 
 _REQUIRED_PKGS = [
@@ -60,6 +61,8 @@ _OPTIONAL_PKGS = [
     ("shazamio", "shazamio", "song recognition"),
     ("pyaudiowpatch", "PyAudioWPatch", "system-audio capture"),
     ("pypresence", "pypresence", "Discord voice join"),
+    ("faster_whisper", "faster-whisper", "speech recognition on this PC"),
+    ("uiautomation", "uiautomation", "WhatsApp messages by contact name"),
     ("icalendar", "icalendar", "calendar"),
     ("recurring_ical_events", "recurring-ical-events", "calendar (repeating events)"),
     ("demucs", "demucs", "anime OST vocal removal"),
@@ -274,16 +277,23 @@ def _check_voice(rep: Report) -> None:
         rep.add(OK, "Internet", f"connected ({int((time.perf_counter() - t0) * 1000)} ms)")
     except OSError:
         rep.add(FAIL, "Internet", "no connection",
-                "Speech recognition, voice and all live info need the internet")
+                "The voice and all live info need the internet")
         return
     try:
         socket.getaddrinfo("www.google.com", 443)
         rep.add(OK, "DNS", "resolving")
     except OSError:
         rep.add(FAIL, "DNS", "can't resolve names", "Check DNS / VPN (Proton VPN?)")
-    ok, d = _http_ok("https://www.google.com/generate_204")
-    rep.add(OK if ok else FAIL, "Google speech service", d,
-            "" if ok else "Speech recognition uses Google — check firewall/VPN")
+    try:
+        import stt
+        from config import STT_MODEL
+        eng = stt.engine()
+        rep.add(OK if eng == "local" else WARN, "Speech recognition",
+                f"on this PC ({STT_MODEL})" if eng == "local" else
+                f"{eng} — local model not loaded, using Google",
+                "" if eng == "local" else "pip install faster-whisper, then restart JARVIS")
+    except Exception as e:
+        rep.add(WARN, "Speech recognition", f"check failed ({type(e).__name__})")
     try:
         socket.getaddrinfo("speech.platform.bing.com", 443)
         rep.add(OK, "Edge TTS service", "reachable")
@@ -305,7 +315,7 @@ def _check_voice(rep: Report) -> None:
                 rep.add(OK, "TTS engine", "edge-tts (neural voice)")
         else:
             rep.add(WARN, "TTS engine", "pyttsx3 fallback (edge-tts unavailable)")
-        cache = os.path.join(BASE_DIR, ".tts_cache")
+        cache = data(".tts_cache")
         n = len(os.listdir(cache)) if os.path.isdir(cache) else 0
         rep.add(INFO, "TTS cache", f"{n} clips")
 
@@ -392,6 +402,72 @@ def _check_services(rep: Report) -> None:
             rep.add(INFO, "Calendar", "not connected (optional — CALENDAR_ICS_URL)")
     except Exception as e:
         rep.add(WARN, "Calendar", f"check failed ({type(e).__name__})")
+    try:
+        from config import TRANSIT_API_KEY, GOOGLE_MAPS_API_KEY, BUS_HOME
+        srcs = [n for n, k in (("Transit app", TRANSIT_API_KEY), ("Google Maps", GOOGLE_MAPS_API_KEY)) if k]
+        if srcs and not BUS_HOME:
+            rep.add(WARN, "Bus times", f"{' + '.join(srcs)} key set but no BUS_HOME",
+                    "Set BUS_HOME (your stop as \"lat,lon\") in local_secrets.py")
+        else:
+            rep.add(OK if srcs else INFO, "Bus times",
+                    f"{' + '.join(srcs)}" if srcs else "no key — opens Google Maps (optional — TRANSIT_API_KEY)")
+    except Exception as e:
+        rep.add(WARN, "Bus times", f"check failed ({type(e).__name__})")
+    try:
+        from config import WHATSAPP_CONTACTS, APP_MAP as _AM
+        rep.add(OK if "whatsapp" in _AM else INFO, "WhatsApp",
+                ("desktop app found" if "whatsapp" in _AM else "desktop app not found")
+                + f", {len(WHATSAPP_CONTACTS)} contact(s) in local_secrets.py")
+    except Exception as e:
+        rep.add(WARN, "WhatsApp", f"check failed ({type(e).__name__})")
+    try:
+        from config import BRIGHTSPACE_ICS_URLS, CALENDAR_ICS_URLS as _CAL
+        if BRIGHTSPACE_ICS_URLS:
+            from handlers.agenda import _calendars
+            n = len(_calendars(BRIGHTSPACE_ICS_URLS))
+            rep.add(OK if n == len(BRIGHTSPACE_ICS_URLS) else WARN, "Deadlines (Brightspace)",
+                    f"{n}/{len(BRIGHTSPACE_ICS_URLS)} link(s) readable",
+                    "" if n == len(BRIGHTSPACE_ICS_URLS) else "Check BRIGHTSPACE_ICS_URL in local_secrets.py")
+        else:
+            rep.add(INFO, "Deadlines", "from calendar event titles" if _CAL else
+                    "not connected (optional — BRIGHTSPACE_ICS_URL)")
+    except Exception as e:
+        rep.add(WARN, "Deadlines", f"check failed ({type(e).__name__})")
+    try:
+        import irsdk  # noqa: F401
+        rep.add(OK, "iRacing telemetry", "pyirsdk installed")
+    except ImportError:
+        rep.add(INFO, "iRacing telemetry", "pyirsdk not installed (optional)",
+                "py -3.10 -m pip install pyirsdk")
+    try:
+        from handlers.screen import ocr_available
+        rep.add(OK if ocr_available() else WARN, "Screen reading (OCR)",
+                "Windows OCR ready" if ocr_available() else "unavailable",
+                "" if ocr_available() else "Run the installer (winrt OCR packages)")
+    except Exception as e:
+        rep.add(WARN, "Screen reading (OCR)", f"check failed ({type(e).__name__})")
+    try:
+        import youtube_transcript_api  # noqa: F401
+        rep.add(OK, "Video summaries", "youtube-transcript-api installed")
+    except ImportError:
+        rep.add(INFO, "Video summaries", "youtube-transcript-api not installed — pages only")
+    try:
+        from handlers.layouts import _load as _layouts
+        lay = _layouts()
+        rep.add(OK, "Window layouts", f"{len(lay)} saved" + (f": {', '.join(lay)}" if lay else ""))
+    except Exception as e:
+        rep.add(WARN, "Window layouts", f"check failed ({type(e).__name__})")
+    rep.add(OK if shutil.which("winget") else INFO, "App updates",
+            "winget available" if shutil.which("winget") else "winget not found (App Installer)")
+    try:
+        import modes
+        custom = modes.custom_modes()
+        bad = os.path.exists(modes.MODES_FILE) and not custom and os.path.getsize(modes.MODES_FILE) > 2
+        rep.add(WARN if bad else OK, "Custom modes",
+                "custom_modes.json unreadable — it's being ignored" if bad else
+                f"{len(custom)} custom mode(s)" + (f": {', '.join(custom)}" if custom else ""))
+    except Exception as e:
+        rep.add(WARN, "Custom modes", f"check failed ({type(e).__name__})")
     rep.add(OK if DISCORD_CLIENT_ID else WARN, "Discord",
             ("credentials set" + (", authorised" if os.path.exists(DISCORD_TOKEN_CACHE) else
                                   ", not yet authorised")) if DISCORD_CLIENT_ID
@@ -429,10 +505,23 @@ def _check_runtime(rep: Report) -> None:
     import hud_bridge
     names = {t.name: t for t in threading.enumerate()}
     for tname, what in (("listen-watchdog", "Voice listener"), ("tts-worker", "Voice output worker"),
-                        ("discord-presence", "Discord call detector")):
+                        ("discord-presence", "Discord call detector"), ("game-watch", "Game detector"),
+                        ("clipboard-watch", "Clipboard history"), ("schedule-watch", "Scheduled commands"),
+                        ("f1-watch", "F1 session alerts"), ("screen-time", "Screen time"),
+                        ("message-watch", "New-message watch")):
         alive = tname in names and names[tname].is_alive()
         rep.add(OK if alive else FAIL, what, "running" if alive else "NOT RUNNING",
                 "" if alive else "Say “restart jarvis” (or tray → Restart JARVIS)")
+    try:
+        from handlers.agenda import deadlines_configured
+        if deadlines_configured():
+            alive = "deadline-watch" in names and names["deadline-watch"].is_alive()
+            rep.add(OK if alive else WARN, "Deadline alerts", "running" if alive else "not running",
+                    "" if alive else "Say “restart jarvis”")
+    except Exception:
+        pass
+    rep.add(INFO, "Game", f"{state.game_active} running — reminders held "
+                          f"({len(state.held_messages)} waiting)" if state.game_active else "none running")
     qsize = tts._tts_queue.qsize()
     rep.add(OK if qsize < 5 else WARN, "Speech queue", f"{qsize} waiting",
             "" if qsize < 5 else "Backlog — say “stop” to flush it")
@@ -560,18 +649,23 @@ def _check_health_history(rep: Report) -> None:
     rep.section("Crash history")
     ls = logging_config.last_session
     if rep.live:
-        rep.add(WARN if ls == "unclean" else OK, "Last shutdown",
-                {"unclean": "previous session CRASHED or was killed",
+        rep.add(WARN if ls == "crash" else OK, "Last shutdown",
+                {"crash": "previous session CRASHED",
+                 "stopped": "ended by Windows shutdown/sign-out or killed (no crash)",
                  "reboot": "PC was restarted (fine)", "clean": "clean",
                  "first": "first run"}.get(ls, ls),
-                "See crash reports below / jarvis.log" if ls == "unclean" else "")
+                "See crash reports below / jarvis.log" if ls == "crash" else "")
     else:
         running = _running_jarvis_pids()
         if running:
             rep.add(INFO, "JARVIS process", f"running now (pid {', '.join(map(str, running))})")
         elif os.path.exists(logging_config.SESSION_FILE):
-            rep.add(WARN, "Last shutdown", "JARVIS did not exit cleanly — it crashed or was killed",
-                    "See crash reports below / jarvis.log")
+            if logging_config._crashed_since(os.path.getmtime(logging_config.SESSION_FILE)):
+                rep.add(WARN, "Last shutdown", "JARVIS crashed last session",
+                        "See crash reports below / jarvis.log")
+            else:
+                rep.add(OK, "Last shutdown",
+                        "ended by Windows shutdown/sign-out or killed (no crash)")
         else:
             rep.add(OK, "Last shutdown", "clean")
     reports = []

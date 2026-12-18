@@ -2,9 +2,11 @@
 import re
 import difflib
 
+import modes
 from config import (
-    APP_NAMES, APP_MAP, SITE_MAP, FOLDER_MAP, SEQUENCES, DISCORD_VOICE_CHANNELS,
+    APP_NAMES, APP_MAP, SITE_MAP, FOLDER_MAP, DISCORD_VOICE_CHANNELS,
     TRANSLATE_LANGS, CURRENCY_NAMES, CRYPTO_IDS, MARKET_INDEXES, STEAM_GAMES, SPORTS_TEAMS, SPORTS_ALIASES, SPORTS_LEAGUE_WORDS,
+    WHATSAPP_CONTACTS,
 )
 
 # ── Action-verb synonym groups ────────────────────────────────────────────────
@@ -194,8 +196,12 @@ def _spotify_control(t: str):
                     r"|remove\s+(?:this|that)(?:\s+(?:song|track))?\s+from\s+(?:my\s+)?liked\s+songs", t):
         return ("spotify_ctl", "unlike")
     # Bare "save that" is a game clip; saving a song needs the word song/track.
+    # "save/add/keep this song": into Liked Songs unless it's already in a playlist of yours.
+    if re.fullmatch(r"(?:save|add|keep)\s+(?:this|that|the)\s+(?:song|track|tune)"
+                    r"(?:\s+(?:on spotify|if it's new|if it is new|if it's not saved|if i don't have it))?"
+                    r"|is\s+(?:this|that)\s+(?:song|track)\s+(?:saved|in my (?:playlists?|library))", t):
+        return ("spotify_ctl", "save")
     if (re.fullmatch(r"(?:like|love|heart)\s+(?:this|that|the)(?:\s+(?:song|track|tune))?(?:\s+on spotify)?"
-                     r"|save\s+(?:this|that|the)\s+(?:song|track|tune)(?:\s+on spotify)?"
                      r"|(?:add|save|put)\s+(?:this|that)(?:\s+(?:song|track))?\s+(?:to|in)\s+"
                      r"(?:my\s+)?(?:liked songs|likes|favorites|favourites|library)", t)
             or t in ("i like this song", "i love this song", "i love this", "i like this")):
@@ -214,6 +220,73 @@ def _spotify_control(t: str):
                     r"(?:enable|disable)\s+shuffle", t):
         on = ("on" in t.split() and "off" not in t.split()) or t.startswith("enable")
         return ("spotify_ctl", "shuffle_on" if on else "shuffle_off")
+    return None
+
+
+_CLOCK = (r"(?:noon|midday|midnight|\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|o'?clock)?)"
+          r"(?:\s+(?:tomorrow|tonight|today|in the morning|in the afternoon|in the evening|at night))?")
+
+
+def _reminder_request(t: str):
+    """Alarms and reminders. Parsed early: the reminder text can hold any command
+    ("remind me to open discord in 5 minutes" used to open Discord right away)."""
+    t = re.sub(r"^(?:please\s+)?(?:set|create|make|add|put)\s+(?:a\s+|me\s+a\s+)?reminder\s+(?:to|for)\s+",
+               "remind me to ", t)
+    t = re.sub(r"^(?:can|could|would)\s+you\s+remind me", "remind me", t)
+    # ── Alarm / clock-time reminders (before duration reminders & timers) ────
+    _alarm = re.fullmatch(r"(?:(?:please\s+)?(?:set|make|create|put)\s+(?:an?\s+|my\s+)?alarm"
+                          r"|alarm|wake me(?:\s+up)?)\s+(?:for|at)\s+(" + _CLOCK + r")(?:\s+please)?", t)
+    if _alarm:
+        return ("alarm", _alarm.group(1))
+    _rat = (re.fullmatch(r"remind me\s+(?:at|by)\s+(" + _CLOCK + r")\s+to\s+(.+)", t)
+            or re.fullmatch(r"remind me\s+to\s+(.+?)\s+(?:at|by)\s+(" + _CLOCK + r")", t))
+    if _rat:
+        a, b = _rat.group(1), _rat.group(2)
+        return ("reminder_at", a, b) if t.startswith(("remind me at", "remind me by")) \
+            else ("reminder_at", b, a)
+
+    # ── Reminder (before timers — "remind me in 10 minutes" has a duration) ──
+    _remind = re.search(r"remind me\s+in\s+(.+?)\s+to\s+(.+)", t)
+    if _remind:
+        return ("reminder", _remind.group(1), _remind.group(2))
+    _remind = re.fullmatch(r"remind me\s+to\s+(.+?)\s+in\s+((?:\d+|an?|half an?|a quarter of an?)\s+"
+                           r"(?:and a half\s+)?(?:hours?|minutes?|mins?|seconds?|secs?)"
+                           r"(?:\s+(?:and\s+)?\d+\s+(?:minutes?|mins?|seconds?|secs?))?)", t)
+    if _remind:
+        return ("reminder", _remind.group(2), _remind.group(1))
+    _later = re.fullmatch(r"remind me\s+(?:to|about)\s+(.+)", t)
+    if _later:                     # no time we can read: ask, never run the text as a command
+        return ("reminder_at", None, _later.group(1))
+    return None
+
+
+_MORSE = r"(?:morse|mores|moss|morris|horse)(?:\s+code)?"      # STT hears "morse" many ways
+
+
+def _morse_request(t: str):
+    """"open the morse code translator", "translate hello to morse", "decode dot dot dash"."""
+    if not re.search(r"\b(?:morse|mores|morris)\b|\b(?:moss|horse)\s+code\b", t):
+        m = re.fullmatch(r"(?:decode|translate|what\s+(?:does|is))\s+(?:this\s+)?(.+?)(?:\s+(?:say|mean|spell))?", t)
+        if m:
+            import morse_code
+            if morse_code.spoken_symbols(m.group(1)):
+                return ("morse", "decode", m.group(1))
+        return None
+    if re.fullmatch(rf"(?:(?:open|show|launch|start|bring\s+up|pull\s+up|give\s+me)\s+)?(?:me\s+)?(?:the\s+|a\s+|my\s+)?"
+                    rf"{_MORSE}(?:\s+(?:translator|translation|converter|decoder|encoder|window|app|tool|pad))?", t):
+        return ("morse", "open", None)
+    m = (re.fullmatch(rf"(?:decode|translate|read|what\s+(?:does|is))\s+(?:this\s+|the\s+)?(?:{_MORSE}\s+)?(.+?)"
+                      rf"(?:\s+(?:in|from)\s+{_MORSE})?(?:\s+(?:say|mean|spell))?", t))
+    if m:
+        import morse_code
+        if morse_code.spoken_symbols(m.group(1)):
+            return ("morse", "decode", m.group(1))
+    m = (re.fullmatch(rf"(?:translate|convert|turn|put|change|write|spell|say|type)\s+(.+?)\s+(?:to|into|in|as)\s+{_MORSE}", t)
+         or re.fullmatch(rf"(?:what(?:'s|s|\s+is)|how\s+(?:do\s+(?:you|i)|would\s+(?:you|i))\s+(?:say|write|spell|do))"
+                         rf"\s+(.+?)\s+in\s+{_MORSE}", t)
+         or re.fullmatch(rf"{_MORSE}\s+(?:for|of)\s+(.+)", t))
+    if m:
+        return ("morse", "encode", m.group(1).strip(" '\""))
     return None
 
 
@@ -242,7 +315,8 @@ def _spotify_request(t: str):
         return ("open_app", q, APP_MAP.get(q))
     mode = "shuffle" if verb == "shuffle" else "play"
     for rx, kind in (
-            (r"(?:my|the)\s+(.+?)\s+playlist", "playlist"),
+            (r"my\s+(.+?)\s+playlist", "my_playlist"),        # must be one of yours
+            (r"(?:the)\s+(.+?)\s+playlist", "playlist"),
             (r"(?:the\s+)?playlist\s+(?:called\s+)?(.+)", "playlist"),
             (r"(.+?)\s+playlist", "playlist"),
             (r"(?:the\s+)?album\s+(.+)", "album"),
@@ -254,6 +328,9 @@ def _spotify_request(t: str):
         mk = re.fullmatch(rx, q)
         if mk:
             return ("spotify_play", kind, mk.group(1).strip(), mode)
+    mine = re.fullmatch(r"my\s+(.+)", q)
+    if mine:                                                # "shuffle my hype": a playlist of yours, if close
+        return ("spotify_play", "mine", mine.group(1).strip(), mode)
     if mode == "shuffle":                                   # "shuffle drake" → the artist
         return ("spotify_play", "artist", q, mode)
     return ("spotify_play", "track", q, mode)
@@ -386,7 +463,590 @@ _FUZZY_CANONICAL_COMMANDS = (
     "start recording", "stop recording", "play my liked songs", "open my latest download",
     "nhl scores", "pause the timer", "resume the timer", "what's on my calendar today",
     "what do you know about me", "start a pomodoro", "moon phase", "uptime",
+    "when's the next bus",
 )
+
+
+# ── Bus / email / WhatsApp ───────────────────────────────────────────────────
+_ROUTE = r"(\d{1,3}[a-z]?)"
+_BUS_ASK = re.compile(r"\b(?:when|what\s+time|how\s+long|next|times?|schedule|coming|arriving|leaving|due)\b")
+_BUS_VERBS = r"(?:coming|arriving|getting\s+here|here|come|arrive|get\s+here|leaving|leave|due)"
+
+
+def _bus_request(t: str):
+    """("bus", route|None, destination|None) — "when's the next bus", "when's the 88 coming"."""
+    if re.search(r"\b(?:cancel|stop|turn\s+off|clear)\s+(?:the\s+|my\s+)?bus\s+(?:alert|reminder|alarm)\b", t):
+        return ("bus_leave", "cancel", None)
+    m = re.fullmatch(r"(?:(?:tell|let)\s+me\s+(?:know\s+)?|remind\s+me\s+|alert\s+me\s+)?when\s+"
+                     r"(?:to|i\s+should|should\s+i|do\s+i\s+(?:need|have)\s+to|i\s+(?:need|have)\s+to)\s+leave"
+                     rf"\s+(?:for|to\s+catch)\s+(?:the\s+)?(?:next\s+)?(?:(?:bus\s+)?{_ROUTE}(?:\s+bus)?|bus)", t)
+    if m or re.fullmatch(r"(?:set\s+(?:a|the)\s+)?bus\s+(?:alert|reminder)", t):
+        return ("bus_leave", "start", m.group(1) if m else None)
+    if re.search(r"\bbus(?:es)?\b", t) and _BUS_ASK.search(t) and not re.search(r"\bschool\s+bus\b|\bbus\s+driver\b", t):
+        m = (re.search(rf"\b{_ROUTE}\s+bus\b", t)
+             or re.search(rf"\bbus\s+(?:route\s+|number\s+)?{_ROUTE}\b", t))
+        route = m.group(1) if m else None
+        d = re.search(r"\bbus(?:es)?\b.*?\b(?:to|for)\s+(?!be\b|come\b|get\b|arrive\b|leave\b|me\b)(.+)$", t)
+        dest = None
+        if d:
+            dest = re.sub(rf"\s+(?:{_BUS_VERBS}|today|tonight|now|right\s+now)$", "", d.group(1)).strip() or None
+        return ("bus", route, dest)
+    m = re.fullmatch(rf"when(?:'s|\s+is|\s+does|\s+will)\s+(?:the\s+)?(?:next\s+)?(?:route\s+)?{_ROUTE}\s+{_BUS_VERBS}"
+                     r"(?:\s+(?:to|for)\s+(.+))?", t)
+    if m:
+        return ("bus", m.group(1), m.group(2))
+    return None
+
+
+
+_WA = r"(?:whatsapp|whats\s*app|what'?s\s+app)"
+_NAME = r"(?:my\s+)?([a-z][a-z' ]{0,28}?)"
+_SAY = r"(?:\s*,?\s+(?:saying|that\s+says|to\s+say|and\s+say|telling\s+(?:him|her|them)|that)\s+(.+))?"
+
+
+def _split_contact(words: str) -> tuple:
+    """"mom i'll be late" → ("mom", "i'll be late"): a known contact prefix, else the first word."""
+    parts = words.split()
+    for n in range(min(3, len(parts) - 1), 0, -1):
+        if " ".join(parts[:n]) in WHATSAPP_CONTACTS:
+            return " ".join(parts[:n]), " ".join(parts[n:])
+    return parts[0], " ".join(parts[1:])
+
+
+def _whatsapp_request(t: str):
+    if re.fullmatch(r"(?:yes\s+|yeah\s+|ok(?:ay)?\s+)?(?:send\s+it|send\s+that|send\s+(?:the\s+)?message|send|yes\s+send(?:\s+it)?)", t):
+        return ("send_pending", True)
+    if re.fullmatch(r"(?:no\s+)?(?:don't|do\s+not)\s+send(?:\s+it|\s+that|\s+the\s+message)?|cancel\s+(?:the\s+)?(?:message|text)", t):
+        return ("send_pending", False)
+    if not re.search(rf"\b{_WA}\b", t):
+        return None
+    m = (re.fullmatch(rf"(?:send\s+(?:a\s+)?{_WA}(?:\s+message)?\s+to|(?:send\s+a\s+)?(?:message|text)|{_WA})\s+"
+                      rf"{_NAME}(?:\s+on\s+{_WA})?{_SAY}", t)
+         or re.fullmatch(rf"(?:send\s+a\s+)?(?:message|text)\s+(?:to\s+)?{_NAME}\s+on\s+{_WA}{_SAY}", t)
+         or re.fullmatch(rf"{_WA}\s+(?:message\s+)?(?:to\s+)?{_NAME}{_SAY}", t)
+         or re.fullmatch(rf"send\s+{_NAME}\s+a\s+{_WA}(?:\s+message)?{_SAY}", t))
+    if m:
+        name, text = m.group(1).strip(), (m.group(2) or "").strip() or None
+        if not text and " " in name:
+            name, text = _split_contact(name)
+        return ("whatsapp", name, text)
+    m = re.fullmatch(rf"(?:open|show|pull\s+up)\s+(?:my\s+)?(?:{_WA}\s+)?(?:chat|messages|conversation)\s+with\s+"
+                     rf"{_NAME}(?:\s+on\s+{_WA})?", t)
+    if m:
+        return ("whatsapp", m.group(1).strip(), None)
+    return None
+
+
+_DC = r"(?:discord|this\s+cord|the\s+cord)"          # common STT mishearings
+
+
+_MSGS = r"(?:messages?|dms?|texts?|pms?|direct\s+messages)"
+
+
+def _new_messages_request(t: str):
+    """"any new messages", "what's new on whatsapp", "who messaged me on discord"."""
+    app = r"(?:\s+(?:on|in|from)\s+(?:my\s+)?(?:(?P<wa>" + _WA + r")|(?P<dc>" + _DC + r")))?"
+    sent = r"(?:\s+(?:that\s+)?(?:were|was|got|have\s+been|been)?\s*sent\s+to\s+me|\s+(?:did|have|do)\s+i\s+(?:get|got|have))?"
+    pats = (
+        rf"(?:do\s+i\s+have|have\s+i\s+got|did\s+i\s+get|did\s+i\s+miss|i\s+got|got|any|are\s+there)\s+(?:any\s+)?"
+        rf"(?:new\s+|unread\s+)?{_MSGS}{sent}{app}",
+        rf"(?:what(?:'s|s|\s+is|\s+are)?\s+)?(?:my\s+)?(?:new|unread|latest)\s+{_MSGS}{sent}{app}",
+        rf"(?:read|check|show|tell\s+me|read\s+me|go\s+through)\s+(?:me\s+)?(?:my\s+)?(?:new\s+|unread\s+|latest\s+)?{_MSGS}{app}",
+        rf"(?:what(?:'s|s|\s+is)|anything)\s+new\s+(?:on|in)\s+(?:my\s+)?(?:(?P<wa>{_WA})|(?P<dc>{_DC}))",
+        rf"(?:did|has)\s+(?:anyone|anybody|someone|somebody)\s+(?:message|messaged|text|texted|dm|dmed|dm'd|pm|write\s+to|written\s+to)(?:\s+me)?{app}",
+        rf"who\s+(?:has\s+)?(?:messaged|texted|dmed|dm'd|wrote\s+to|written\s+to)\s+me{app}",
+        rf"what\s+{_MSGS}{sent}{app}",
+        rf"(?:check|read)\s+(?:my\s+)?(?:(?P<wa>{_WA})|(?P<dc>{_DC}))(?:\s+(?:messages|dms))?",
+    )
+    for p in pats:
+        m = re.fullmatch(p, t)
+        if m:
+            return ("new_messages", "whatsapp" if m.group("wa") else "discord" if m.group("dc") else None)
+    return None
+_DC_TARGET = r"(?:my\s+)?([a-z#][a-z0-9#' -]{0,38}?)"
+
+
+def _discord_message_request(t: str):
+    """"message alex on discord saying on in 5" → ("discord_message", "alex", "on in 5")."""
+    if not re.search(rf"\b{_DC}\b", t):
+        return None
+    m = (re.fullmatch(rf"(?:send\s+(?:a\s+)?(?:message|text|dm)\s+to|send|message|dm|text|tell|ping)\s+"
+                      rf"{_DC_TARGET}\s+on\s+{_DC}{_SAY}", t)
+         or re.fullmatch(rf"(?:send\s+(?:a\s+)?)?{_DC}\s+(?:message|dm|text)\s+(?:to\s+)?{_DC_TARGET}{_SAY}", t)
+         or re.fullmatch(rf"(?:send\s+(?:a\s+)?)?(?:message|dm|text)\s+(?:to\s+)?{_DC_TARGET}\s+on\s+{_DC}{_SAY}", t)
+         or re.fullmatch(rf"(?:on\s+{_DC}\s*,?\s+)(?:message|dm|text|tell)\s+{_DC_TARGET}{_SAY}", t))
+    if m and m.group(2):
+        return ("discord_message", m.group(1).strip(), m.group(2).strip())
+    m = re.fullmatch(rf"(?:send\s+(?:a\s+)?(?:message|dm)\s+to|message|dm|tell|text)\s+{_DC_TARGET}"
+                     rf"\s+on\s+{_DC}\s*,?\s+(.+)", t)        # no "saying": rest is the message
+    if m:
+        return ("discord_message", m.group(1).strip(), m.group(2).strip())
+    m = re.fullmatch(rf"(?:open|show|pull\s+up)\s+(?:my\s+)?(?:{_DC}\s+)?(?:chat|dms?|messages|conversation)\s+"
+                     rf"with\s+{_DC_TARGET}(?:\s+on\s+{_DC})?", t)
+    if m:
+        return ("discord_message", m.group(1).strip(), None)
+    return None
+
+
+# ── Compound commands: "join gaming on discord and open league of legends" ──
+# Intents whose argument is free text: "and" inside them is part of the text.
+_TEXT_INTENTS = {"discord_message", "whatsapp", "note", "type_text", "translate", "reminder",
+                 "reminder_at", "remember_fact", "web_search", "define", "wikipedia", "mode_edit",
+                 "layout", "schedule", "find_file", "summarize_file", "morse"}
+# Never fired as part of a compound — say these on their own.
+_NO_COMPOUND = {"ai", "shutdown", "restart", "sleep", "restart_jarvis", "recycle_bin",
+                "send_pending", "multi_sequence", "confirm", "app_updates"}
+_AND_SPLIT = re.compile(r"\s*,?\s+(?:and\s+then|and\s+also|and|then|also|plus)\s+|\s*,\s+(?=\w)")
+_LEAD_VERB = re.compile(r"^(open|close|launch|start|quit|kill|mute|unmute)\s+")
+
+
+def split_compound(text: str) -> list | None:
+    """["join gaming on discord", "open league of legends"] when text is several
+    commands joined by and/then, else None. Every part must parse to a real
+    command, so 'search for salt and pepper' stays one search. 'open spotify and
+    discord' carries the verb over: ['open spotify', 'open discord']."""
+    t = text.lower().strip().rstrip(".!?")
+    if not _AND_SPLIT.search(t):
+        return None
+    whole = parse_intent(t)[0]
+    if whole in _TEXT_INTENTS or whole == "multi_sequence":
+        return None
+    raw = [p.strip() for p in _AND_SPLIT.split(t) if p.strip()]
+    if len(raw) < 2 or len(raw) > 4:
+        return None
+    parts, verb = [], None
+    for p in raw:
+        m = _LEAD_VERB.match(p)
+        if m:
+            verb = m.group(1)
+        intent = parse_intent(p)[0]
+        if intent in ("ai", "open_site") and verb and not m:    # "…and discord" → "open discord"
+            alt = f"{verb} {p}"
+            if parse_intent(alt)[0] not in _NO_COMPOUND:
+                p, intent = alt, parse_intent(alt)[0]
+        if intent in _NO_COMPOUND:
+            return None
+        parts.append(p)
+    return parts
+
+
+# ── Modes you make / close, racing telemetry, study, updates, deadlines ─────
+_MODE_NAME = r"([a-z0-9][a-z0-9' ]{0,24}?)"
+_IP = r"(\d{1,3}(?:\.\d{1,3}){3})"
+_RACE_INFO = [
+    (r"(?:what(?:'s|\s+is)\s+my\s+(?:race\s+|current\s+)?position|what\s+(?:position|place|pos)\s+am\s+i(?:\s+in)?"
+     r"|where\s+am\s+i\s+(?:running|placed|sitting)|what\s+p\s+am\s+i)", "position"),
+    (r"(?:how\s+much\s+fuel(?:\s+(?:do\s+i\s+have|have\s+i\s+got|is\s+left|left|do\s+i\s+have\s+left))?"
+     r"|fuel\s+(?:check|level|status|left)|how\s+many\s+laps\s+of\s+fuel(?:\s+(?:do\s+i\s+have|left|is\s+left))?"
+     r"|what(?:'s|\s+is)\s+my\s+fuel(?:\s+level)?|how\s+(?:far|long)\s+will\s+my\s+fuel\s+last)", "fuel"),
+    (r"(?:what(?:'s|\s+is)\s+(?:the\s+|my\s+)?)?gap\s+(?:to\s+)?(?:the\s+)?(?:car\s+|guy\s+|driver\s+)?"
+     r"(?:ahead|in\s+front)(?:\s+of\s+me)?|how\s+far\s+(?:ahead\s+is\s+the\s+car\s+in\s+front|behind\s+am\s+i)", "ahead"),
+    (r"(?:what(?:'s|\s+is)\s+(?:the\s+|my\s+)?)?gap\s+(?:to\s+)?(?:the\s+)?(?:car\s+|guy\s+|driver\s+)?behind(?:\s+me)?"
+     r"|how\s+far\s+(?:back\s+is\s+the\s+car\s+behind|ahead\s+am\s+i)", "behind"),
+    (r"(?:what(?:'s|\s+is)\s+(?:the\s+|my\s+)?)?gap\s+to\s+(?:the\s+)?(?:leader|lead|p1|first)", "leader"),
+    (r"(?:what\s+was\s+my|what(?:'s|\s+is)\s+my)\s+last\s+lap(?:\s+time)?|my\s+last\s+lap(?:\s+time)?", "last_lap"),
+    (r"(?:what(?:'s|\s+is)\s+my|what\s+was\s+my)\s+(?:best|fastest)\s+lap(?:\s+time)?|my\s+(?:best|fastest)\s+lap(?:\s+time)?", "best_lap"),
+    (r"how\s+many\s+laps\s+(?:are\s+)?(?:left|remaining|to\s+go)(?:\s+in\s+(?:the\s+)?(?:race|session))?"
+     r"|laps\s+(?:left|remaining|to\s+go)", "laps_left"),
+    (r"how\s+(?:much\s+time|long)\s+(?:is\s+)?(?:left|remaining)\s+in\s+(?:the\s+|this\s+)?(?:session|race|practice"
+     r"|qualifying|quali)|(?:session|race)\s+time\s+(?:left|remaining)", "time_left"),
+    (r"how\s+many\s+incidents(?:\s+(?:do\s+i\s+have|have\s+i\s+got|am\s+i\s+on))?|what(?:'s|\s+is)\s+my\s+incident"
+     r"(?:\s+count)?|incident\s+count|how\s+many\s+x\s+(?:do\s+i\s+have|am\s+i\s+on)", "incidents"),
+]
+
+
+def _mode_item_request(t: str):
+    """Create / change / extend / trim / delete / list / describe modes."""
+    if re.fullmatch(r"(?:what|which)\s+modes\s+(?:do\s+i\s+have|are\s+there|have\s+i\s+got|can\s+i\s+use)"
+                    r"|(?:list|show)\s+(?:me\s+)?(?:my\s+|all\s+(?:my\s+)?|the\s+)?modes|what\s+are\s+my\s+modes", t):
+        return ("mode_edit", "list", None, None)
+    m = (re.fullmatch(rf"(?:make|create|add|set\s+up|build|save)\s+(?:me\s+)?(?:a\s+)?(?:new\s+)?mode\s+"
+                      rf"(?:called|named)\s+{_MODE_NAME}\s+(?:with|that\s+opens|to\s+open|using|for)\s+(.+)", t)
+         or re.fullmatch(rf"(?:make|create|set\s+up|build|save)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:new\s+)?{_MODE_NAME}\s+mode\s+"
+                         rf"(?:with|that\s+opens|to\s+open|using|for)\s+(.+)", t)
+         or re.fullmatch(rf"(?:change|set|update|make)\s+(?:the\s+|my\s+)?{_MODE_NAME}\s+mode\s+(?:to|so\s+it)\s+(?:open\s+|opens\s+|be\s+)?(.+)", t))
+    if m:
+        return ("mode_edit", "create", m.group(1).strip(), m.group(2).strip())
+    m = re.fullmatch(rf"add\s+(.+?)\s+to\s+(?:the\s+|my\s+)?{_MODE_NAME}\s+mode", t)
+    if m:
+        return ("mode_edit", "add", m.group(2).strip(), m.group(1).strip())
+    m = re.fullmatch(rf"(?:remove|take|drop)\s+(.+?)\s+(?:from|out\s+of)\s+(?:the\s+|my\s+)?{_MODE_NAME}\s+mode", t)
+    if m:
+        return ("mode_edit", "remove", m.group(2).strip(), m.group(1).strip())
+    m = re.fullmatch(rf"(?:delete|forget|get\s+rid\s+of|remove)\s+(?:the\s+|my\s+)?{_MODE_NAME}\s+mode", t)
+    if m:
+        return ("mode_edit", "delete", m.group(1).strip(), None)
+    m = re.fullmatch(rf"what(?:'s|\s+is)\s+in\s+(?:the\s+|my\s+)?{_MODE_NAME}\s+mode"
+                     rf"|what\s+does\s+(?:the\s+|my\s+)?{_MODE_NAME}\s+mode\s+(?:open|do|launch)", t)
+    if m:
+        return ("mode_edit", "describe", (m.group(1) or m.group(2)).strip(), None)
+    return None
+
+
+def _close_mode_request(t: str):
+    all_m = modes.all_modes()
+    m = re.fullmatch(rf"(?:close|end|stop|exit|quit|shut\s+down|kill|turn\s+off|deactivate|disable|leave)\s+"
+                     rf"(?:the\s+|my\s+)?{_MODE_NAME}\s+(?:mode|session|setup)", t)
+    if m and modes.mode_key(m.group(1)) in all_m:
+        return ("close_sequence", modes.mode_key(m.group(1)))
+    m = re.fullmatch(r"(?:i'?m|i\s+am)\s+(?:done|finished|through)\s+(?:with\s+)?(?:the\s+|my\s+)?([a-z]+)(?:\s+(?:mode|session|for\s+now|for\s+today))?", t)
+    if m and modes.mode_key(m.group(1)) in all_m:
+        return ("close_sequence", modes.mode_key(m.group(1)))
+    return None
+
+
+def _study_request(t: str):
+    s = re.sub(r"\s*/\s*", " slash ", t)
+    if re.fullmatch(r"(?:stop|end|quit|finish|cancel)\s+(?:the\s+)?quiz", s):
+        return ("quiz", "stop", None)
+    m = (re.fullmatch(r"(?:start\s+(?:a\s+)?|give\s+me\s+a\s+|do\s+a\s+)?(subnet(?:ting)?|networking|binary)\s+quiz", s)
+         or re.fullmatch(r"(?:quiz|test)\s+me(?:\s+on\s+(subnet(?:ting|s)?|networking|binary|subnet\s+masks|ip\s+addressing))?", s))
+    if m:
+        return ("quiz", "start", m.group(1))
+    m = (re.fullmatch(r"(?:what(?:'s|\s+is)\s+(?:the\s+)?)?(?:subnet\s+)?mask\s+(?:for|of)\s+(?:a\s+)?slash\s+(\d{1,2})", s)
+         or re.fullmatch(r"what(?:'s|\s+is)\s+(?:a\s+)?slash\s+(\d{1,2})(?:\s+(?:mask|subnet|network|in\s+(?:subnet\s+)?mask))?", s)
+         or re.fullmatch(r"how\s+many\s+(?:usable\s+)?(?:hosts|addresses|ips|ip\s+addresses)\s+(?:are\s+)?(?:there\s+)?"
+                         r"(?:in|on|for)\s+(?:a\s+)?slash\s+(\d{1,2})(?:\s+(?:network|subnet))?", s)
+         or re.fullmatch(r"slash\s+(\d{1,2})\s+(?:subnet\s+)?mask", s))
+    if m:
+        return ("subnet", "mask", int(m.group(1)))
+    m = (re.fullmatch(rf"(?:what(?:'s|\s+is)\s+(?:the\s+)?)?(?:cidr|prefix)(?:\s+(?:length|notation))?\s+(?:for|of)\s+{_IP}", s)
+         or re.fullmatch(rf"what\s+(?:slash|prefix)\s+is\s+{_IP}", s)
+         or re.fullmatch(rf"convert\s+{_IP}\s+to\s+(?:cidr|a\s+prefix|slash\s+notation)", s))
+    if m:
+        return ("subnet", "cidr", m.group(1))
+    m = re.search(rf"{_IP}\s+slash\s+(\d{{1,2}})\b", s) or re.search(rf"{_IP}\s+(?:mask\s+)?(255\.\d{{1,3}}\.\d{{1,3}}\.\d{{1,3}})", s)
+    if m and _has_any(s, ("network", "broadcast", "subnet", "range", "hosts", "address", "addresses",
+                          "calculate", "break down", "info", "first", "last", "usable")):
+        return ("subnet", "net", f"{m.group(1)}/{m.group(2)}")
+    m = re.fullmatch(r"(?:what(?:'s|\s+is)\s+|convert\s+)?(\d{1,10})\s+(?:in|to|into)\s+(binary|hex(?:adecimal)?)", s)
+    if m:
+        return ("base_convert", m.group(1), "bin" if m.group(2) == "binary" else "hex")
+    m = re.fullmatch(r"(?:what(?:'s|\s+is)\s+|convert\s+)?(?:binary\s+)?([01]{2,32})(?:\s+binary)?\s+(?:in|to|into)\s+decimal", s)
+    if m:
+        return ("base_convert", m.group(1), "dec_from_bin")
+    m = re.fullmatch(r"(?:what(?:'s|\s+is)\s+|convert\s+)?(?:hex\s+)?(?:0x)?([0-9a-f]{1,8})(?:\s+hex)?\s+(?:in|to|into)\s+decimal", s)
+    if m and (re.search(r"\bhex\b|0x", s) or re.search(r"[a-f]", m.group(1))):
+        return ("base_convert", m.group(1), "dec_from_hex")
+    return None
+
+
+_ORDS = r"(last|latest|second|third|fourth|fifth|2nd|3rd|4th|5th|\d)"
+_DEVICE = (r"(headphones?|headset|speakers?|desktop\s+speakers|monitor(?:\s+speakers)?|arctis(?:\s+\w+)?"
+           r"|steelseries|earbuds|sony(?:\s+headphones)?|xm6|chat(?:\s+channel)?|dgm20|realtek|msi)")
+
+
+def _round2_intents(t: str):
+    """Audio by name, temperatures, clipboard history, screen text, tab summary, layouts."""
+    # ── Audio output by name ──
+    m = (re.fullmatch(rf"(?:use|switch\s+to|change\s+to|go\s+to|put\s+(?:the\s+)?(?:sound|audio)\s+(?:on|through))\s+"
+                      rf"(?:my\s+|the\s+)?{_DEVICE}", t)
+         or re.fullmatch(rf"(?:play|send|output|put)\s+(?:the\s+)?(?:sound|audio|music)\s+(?:through|on|to|from|out\s+of)\s+"
+                         rf"(?:my\s+|the\s+)?{_DEVICE}", t))
+    if m:
+        return ("audio_switch", m.group(1).strip())
+    if re.fullmatch(r"what\s+(?:audio|sound|output)\s+device\s+am\s+i\s+(?:using|on)|(?:which|what)\s+(?:audio|sound)\s+"
+                    r"(?:device|output)(?:\s+is\s+(?:on|active|playing))?|where\s+is\s+(?:the\s+)?(?:sound|audio)\s+"
+                    r"(?:going|coming\s+(?:out|from))|what(?:'s|\s+is)\s+my\s+(?:audio|sound)\s+output", t):
+        return ("audio_which",)
+    # ── Clipboard history ──
+    if re.fullmatch(r"clear\s+(?:my\s+|the\s+)?clipboard\s+history|forget\s+what\s+i\s+copied", t):
+        return ("clip_history", "clear", 1)
+    if re.fullmatch(r"(?:read|show|list|what(?:'s|\s+is)\s+in)\s+(?:me\s+)?(?:my\s+|the\s+)?clipboard\s+history"
+                    r"|what\s+(?:have|did)\s+i\s+copy(?:\s+(?:recently|today|lately))?|what\s+have\s+i\s+copied(?:\s+\w+)?", t):
+        return ("clip_history", "list", 1)
+    if re.fullmatch(r"what\s+did\s+i\s+copy\s+(?:before\s+(?:that|this)|earlier|previously|last\s+time)", t):
+        return ("clip_history", "read", 2)
+    m = re.fullmatch(rf"what\s+(?:was|is)\s+the\s+{_ORDS}\s+(?:last\s+|most\s+recent\s+)?(?:thing|item|one)\s+i\s+copied", t)
+    if m:
+        return ("clip_history", "read", m.group(1))
+    m = (re.fullmatch(rf"(paste|copy\s+back|restore|put\s+back|bring\s+back)\s+(?:the\s+)?{_ORDS}\s+(?:last\s+|most\s+recent\s+)?"
+                      rf"(?:thing|item|one|copy)(?:\s+i\s+copied)?(?:\s+(?:on|to|from)\s+(?:my\s+|the\s+)?clipboard)?", t)
+         or re.fullmatch(r"(paste|copy\s+back|restore|bring\s+back)\s+what\s+i\s+copied\s+before\s+(?:that|this)()", t))
+    if m:
+        return ("clip_history", "paste" if m.group(1) == "paste" else "restore", m.group(2) or "2")
+    # ── Screen text (OCR) ──
+    tgt = r"(?:my\s+|the\s+|this\s+)(screen|window|monitor)"
+    m = (re.fullmatch(rf"read\s+(?:me\s+|out\s+)?(?:what(?:'s|\s+is)\s+on\s+|the\s+text\s+(?:on|in)\s+){tgt}", t)
+         or re.fullmatch(rf"read\s+(?:me\s+)?{tgt}", t)
+         or re.fullmatch(rf"what\s+does\s+{tgt}\s+say", t))
+    if m:
+        return ("screen_text", "read", "screen" if m.group(1) in ("screen", "monitor") else "window")
+    m = re.fullmatch(rf"(?:copy|grab|get|extract)\s+(?:all\s+)?(?:the\s+)?text\s+(?:from|on|in|off)\s+{tgt}", t)
+    if m:
+        return ("screen_text", "copy", "screen" if m.group(1) in ("screen", "monitor") else "window")
+    m = re.fullmatch(rf"(?:summari[sz]e|sum\s+up)\s+(?:what(?:'s|\s+is)\s+on\s+)?{tgt}", t)
+    if m:
+        return ("screen_text", "summarize", "screen" if m.group(1) in ("screen", "monitor") else "window")
+    m = re.fullmatch(rf"(?:explain|what\s+does)\s+(?:this|the|that)\s+error(?:\s+(?:on|in)\s+{tgt})?(?:\s+mean)?"
+                     rf"|explain\s+what(?:'s|\s+is)\s+on\s+{tgt}|what(?:'s|\s+is)\s+wrong\s+(?:on|with)\s+{tgt}", t)
+    if m:
+        g = next((x for x in m.groups() if x), "window")
+        return ("screen_text", "explain", "screen" if g in ("screen", "monitor") else "window")
+    # ── Summarise the Brave tab ──
+    m = (re.fullmatch(r"(?:summari[sz]e|tldr|tl\s*dr|sum\s+up|give\s+me\s+(?:a\s+)?summary\s+of|recap)\s+(?:this|the|my)\s+"
+                      r"(?:current\s+|open\s+)?(page|tab|article|video|website|site|youtube\s+video|post)", t)
+         or re.fullmatch(r"what(?:'s|\s+is)\s+this\s+(video|page|article|tab)\s+about", t))
+    if m:
+        return ("summarize_tab", "video" if "video" in m.group(1) else "page")
+    # ── Window layouts ──
+    if re.fullmatch(r"(?:what|which)\s+layouts\s+(?:do\s+i\s+have|are\s+(?:there|saved))|(?:list|show)\s+(?:my\s+)?(?:saved\s+)?layouts", t):
+        return ("layout", "list", None)
+    m = re.fullmatch(r"save\s+(?:this|my|the(?:\s+current)?|the)\s+(?:window\s+)?layout(?:\s+(?:as|for|called|named)\s+(.+))?", t)
+    if m:
+        return ("layout", "save", (m.group(1) or "default").strip())
+    m = (re.fullmatch(r"(?:restore|load|apply|put\s+back|bring\s+back|use)\s+(?:my\s+|the\s+)?(.+?)\s+layout", t)
+         or re.fullmatch(r"(?:restore|load|apply)\s+(?:my\s+|the\s+)?(?:window\s+)?layout()(?:\s+(.+))?", t))
+    if m:
+        name = next((g for g in m.groups() if g), "default").strip()
+        return ("layout", "restore", "default" if name in ("my", "the", "this", "window", "my window") else name)
+    m = re.fullmatch(r"(?:delete|forget|remove)\s+(?:my\s+|the\s+)?(.+?)\s+layout", t)
+    if m:
+        return ("layout", "delete", m.group(1).strip())
+    return None
+
+
+# ── Round 4: lectures, dictation, schedules, network tools, downloads, screen time, files ──
+_TIME = r"(\d{1,2}(?::\d{2})?(?:\s*[ap]\.?\s?m\.?)?|noon|midnight)"
+_DAYS = (r"(every\s+(?:day|night|morning|evening|weekday|weekend|(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
+         r"(?:\s+and\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day)*|daily|weekdays|weekends|on\s+weekdays|on\s+weekends"
+         r"|on\s+(?:mon|tues|wednes|thurs|fri|satur|sun)days(?:\s+and\s+(?:mon|tues|wednes|thurs|fri|satur|sun)days)*"
+         r"|tomorrow|tonight)")
+
+
+def _schedule_request(t: str):
+    """'every weekday at 8 do good morning', 'at 11 pm run goodnight', 'what's scheduled'."""
+    m = (re.fullmatch(rf"{_DAYS}\s+at\s+{_TIME}(?:\s+(?:in\s+the\s+)?(morning|evening|night))?\s+(?:do|run|say|and)?\s*(.+)", t)
+         or re.fullmatch(rf"at\s+{_TIME}(?:\s+(?:in\s+the\s+)?(morning|evening|night))?\s+{_DAYS}\s+(?:do|run|say|and)?\s*(.+)", t))
+    if m:
+        g = m.groups()
+        if t.startswith("at "):
+            when_time, part, days, cmd = g[0], g[1], g[2], g[3]
+        else:
+            days, when_time, part, cmd = g
+        if days in ("tonight",):
+            days, part = None, part or "night"
+        return ("schedule", "add", days, f"{when_time} {part or ''}".strip(), cmd.strip())
+    m = re.fullmatch(rf"at\s+{_TIME}(?:\s+(?:in\s+the\s+)?(morning|evening|night|tonight))?\s+(?:do|run)\s+(.+)", t)
+    if m:
+        return ("schedule", "add", None, f"{m.group(1)} {m.group(2) or ''}".strip(), m.group(3).strip())
+    if re.fullmatch(r"(?:what(?:'s|\s+is)|what\s+have\s+i|what\s+did\s+i)\s+scheduled|(?:list|show|read)\s+(?:me\s+)?"
+                    r"(?:my\s+|the\s+)?(?:schedules|scheduled\s+(?:commands|tasks|things))|what\s+(?:commands\s+)?"
+                    r"(?:are|do\s+i\s+have)\s+scheduled|my\s+schedules", t):
+        return ("schedule", "list", None, None, None)
+    if re.fullmatch(r"(?:clear|cancel|delete|remove)\s+(?:all\s+)?(?:my\s+|the\s+)?(?:schedules|scheduled\s+(?:commands|tasks))", t):
+        return ("schedule", "clear", None, None, None)
+    m = re.fullmatch(r"(?:cancel|delete|remove|stop)\s+(?:my\s+|the\s+)?(.+?)\s+schedule|(?:stop|cancel)\s+(?:the\s+)?scheduled\s+(.+)", t)
+    if m:
+        return ("schedule", "delete", (m.group(1) or m.group(2)).strip(), None, None)
+    return None
+
+
+_HOSTISH = r"([a-z0-9][a-z0-9.\- ]*?(?:\.|\s+dot\s+)[a-z0-9.\- ]+|\d{1,3}(?:\.\d{1,3}){3}|localhost|my\s+router)"
+
+
+def _network_request(t: str):
+    m = re.fullmatch(rf"(?:run\s+a\s+)?(?:trace\s*route|tracert|trace\s+the\s+route|trace)\s+(?:to\s+)?{_HOSTISH}", t)
+    if m:
+        return ("net_tool", "trace", m.group(1), None)
+    m = (re.fullmatch(rf"(?:do\s+a\s+)?(?:dns\s+lookup|nslookup|look\s*up\s+(?:the\s+)?dns)(?:\s+(?:for|of|on))?\s+{_HOSTISH}", t)
+         or re.fullmatch(rf"(?:what(?:'s|\s+is)\s+the\s+ip(?:\s+address)?\s+(?:of|for)|resolve)\s+{_HOSTISH}", t)
+         or re.fullmatch(rf"what\s+(?:ip\s+)?does\s+{_HOSTISH}\s+resolve\s+to", t))
+    if m:
+        return ("net_tool", "dns", m.group(1), None)
+    port = r"(\d{1,5}|ssh|https?|ftp|telnet|dns|smtp|rdp|smb|mysql|remote\s+desktop)"
+    m = (re.fullmatch(rf"(?:is|check(?:\s+if)?|test)\s+(?:the\s+)?port\s+{port}\s+(?:is\s+)?(?:open\s+)?(?:on|at|for)\s+{_HOSTISH}(?:\s+open)?", t)
+         or re.fullmatch(rf"(?:is|check(?:\s+if)?)\s+{_HOSTISH}\s+(?:has\s+)?port\s+{port}\s+open", t))
+    if m:
+        a, b = m.groups()
+        return ("net_tool", "port", a, b) if re.fullmatch(port, a) else ("net_tool", "port", b, a)
+    m = re.fullmatch(rf"is\s+port\s+{port}\s+open(?:\s+on\s+(?:this|my)\s+(?:pc|computer))?", t)
+    if m:
+        return ("net_tool", "port", m.group(1), "localhost")
+    if re.fullmatch(r"(?:who(?:'s|\s+is)|what(?:'s|\s+is)|what\s+devices\s+are|which\s+devices\s+are|how\s+many\s+devices\s+are"
+                    r"|what\s+is\s+connected|who\s+is\s+connected|what's\s+connected|who's\s+connected)\s+"
+                    r"(?:connected\s+)?(?:on|to)\s+(?:my|the)\s+(?:network|wifi|wi-fi|lan|router|internet)"
+                    r"|scan\s+(?:my\s+|the\s+)?(?:home\s+)?(?:network|wifi|wi-fi|lan)|(?:list|show)\s+(?:the\s+)?devices\s+on\s+my\s+(?:network|wifi)", t):
+        return ("net_tool", "scan", None, None)
+    if re.fullmatch(r"(?:tell|let)\s+me\s+(?:know\s+)?when\s+(?:the\s+|my\s+)?(?:internet|wifi|wi-fi|connection|network)"
+                    r"(?:'s|\s+is|\s+comes|\s+gets)?\s+(?:back(?:\s+(?:on|up|online))?|working(?:\s+again)?|up(?:\s+again)?)"
+                    r"|(?:tell|let)\s+me\s+(?:know\s+)?when\s+(?:i'?m|i\s+am|we're|we\s+are)\s+back\s+online", t):
+        return ("net_tool", "watch", None, None)
+    return None
+
+
+def _round4_intents(t: str):
+    # ── Lecture recorder ──
+    m = (re.fullmatch(r"(?:start\s+)?record(?:ing)?\s+(?:this|the|my|a)\s+(?:lecture|class|lesson|meeting|call|seminar|webinar|tutorial)"
+                      r"(?:\s+(?:from|with|on|using|through)\s+(?:my\s+|the\s+)?(mic|microphone))?", t)
+         or re.fullmatch(r"(?:start|begin)\s+(?:a\s+|the\s+)?(?:lecture|class|meeting)\s+recording"
+                         r"(?:\s+(?:from|with|on|using)\s+(?:my\s+|the\s+)?(mic|microphone))?", t))
+    if m:
+        return ("lecture", "start", "mic" if m.group(1) or "in the room" in t else "pc")
+    if re.fullmatch(r"(?:stop|end|finish)\s+(?:the\s+|this\s+)?(?:recording\s+(?:the\s+|this\s+)?(?:lecture|class|lesson|meeting|call)"
+                    r"|(?:lecture|class|lesson|meeting|call)\s+recording)|(?:the\s+)?(?:lecture|class)(?:'s|\s+is)\s+over", t):
+        return ("lecture", "stop", None)
+    if re.fullmatch(r"how\s+long\s+have\s+i\s+been\s+recording|am\s+i\s+(?:still\s+)?recording|are\s+you\s+(?:still\s+)?recording"
+                    r"|is\s+the\s+(?:lecture|recording)\s+(?:still\s+)?(?:recording|going)", t):
+        return ("lecture", "status", None)
+    if re.fullmatch(r"(?:open|show)\s+(?:me\s+)?(?:my\s+|the\s+)?(?:last\s+|latest\s+)?lecture\s+(?:notes|transcript)", t):
+        return ("lecture", "open", None)
+    # ── Dictation ──
+    if re.fullmatch(r"(?:start|begin|turn\s+on|enable)\s+(?:the\s+)?dictation(?:\s+mode)?|dictation\s+(?:mode|on)|take\s+(?:a\s+)?dictation"
+                    r"|(?:i\s+want\s+to|let\s+me)\s+dictate|start\s+dictating", t):
+        return ("dictation", True)
+    if re.fullmatch(r"(?:stop|end|finish|exit|turn\s+off|cancel|quit)\s+(?:the\s+)?dictat(?:ion|ing)(?:\s+mode)?|dictation\s+off"
+                    r"|(?:i'?m\s+)?done\s+dictating", t):
+        return ("dictation", False)
+    # ── Network tools ──
+    r = _network_request(t)
+    if r:
+        return r
+    # ── Downloads ──
+    if re.fullmatch(r"(?:tell|let)\s+me\s+(?:know\s+)?when\s+(?:the\s+|my\s+|this\s+|that\s+|steam's\s+)?(?:steam\s+|game\s+|browser\s+)?"
+                    r"(?:download|downloads|update|updates)\s+(?:is\s+|are\s+|has\s+|have\s+)?(?:finish(?:es|ed)?|done|complete[sd]?|over)"
+                    r"|(?:tell|let)\s+me\s+(?:know\s+)?when\s+(?:steam|it|[a-z0-9' ]{2,30}?)(?:'s|\s+is|\s+has)?\s+(?:done|finished)\s+"
+                    r"(?:downloading|updating)|(?:tell|let)\s+me\s+(?:know\s+)?when\s+(?:it|steam)(?:'s|\s+is)?\s+(?:done|finished)", t):
+        return ("downloads", "watch")
+    if re.fullmatch(r"(?:is|what(?:'s|\s+is))\s+steam\s+(?:still\s+)?(?:downloading|updating)(?:\s+anything)?|is\s+anything\s+(?:still\s+)?downloading"
+                    r"|what(?:'s|\s+is)\s+(?:still\s+)?downloading|how(?:'s|\s+is)\s+(?:my|the)\s+download\s+(?:going|doing|coming\s+along)"
+                    r"|(?:any|are\s+there\s+any)\s+downloads\s+(?:running|going)", t):
+        return ("downloads", "status")
+    # ── Screen time ──
+    per = r"(?:\s+(today|yesterday|this\s+week))?"
+    m = re.fullmatch(rf"what\s+(?:did\s+i\s+do|have\s+i\s+(?:done|been\s+doing))\s+(today|yesterday|this\s+week)(?:\s+on\s+(?:my|the)\s+(?:pc|computer))?"
+                     rf"|(?:what(?:'s|\s+is)\s+|show\s+(?:me\s+)?|read\s+)?(?:my\s+)?screen\s*time{per}"
+                     rf"|how\s+long\s+(?:have\s+i\s+been|was\s+i)\s+(?:on|at)\s+(?:the|my)\s+(?:pc|computer){per}", t)
+    if m:
+        p = next((g for g in m.groups() if g), "today")
+        return ("screen_time", "week" if "week" in p else p, None)
+    m = re.fullmatch(rf"how\s+(?:long|much\s+time)\s+(?:have\s+i\s+(?:spent|been)|did\s+i\s+spend|was\s+i)\s+(?:on|in|using|playing)\s+"
+                     rf"(?!the\s+(?:phone|call))([a-z0-9][a-z0-9 .']{{1,30}}?){per}", t)
+    if m:
+        p = m.group(2) or "today"
+        return ("screen_time", "week" if "week" in p else p, m.group(1).strip())
+    # ── Summarise a file ──
+    if re.fullmatch(r"(?:summari[sz]e|sum\s+up|tldr|give\s+me\s+(?:a\s+)?summary\s+of)\s+(?:my\s+|the\s+)?(?:latest|last|newest|most\s+recent)\s+download"
+                    r"|(?:summari[sz]e|sum\s+up)\s+(?:the\s+)?(?:last\s+)?(?:thing|file)\s+i\s+(?:just\s+)?downloaded", t):
+        return ("summarize_file", "latest")
+    if re.fullmatch(r"(?:summari[sz]e|sum\s+up)\s+(?:it|that\s+file|this\s+file|the\s+file|that\s+document)", t):
+        return ("summarize_file", "last")
+    m = re.fullmatch(r"(?:summari[sz]e|sum\s+up|give\s+me\s+(?:a\s+)?summary\s+of)\s+(?:my|the)\s+(.+?\s+(?:file|document|pdf|doc|slides|"
+                     r"assignment|essay|report|lab|notes|reading|chapter|presentation))", t)
+    if m and not re.search(r"\b(?:clipboard|screen|window|page|tab|video)\b", m.group(1)):
+        return ("summarize_file", m.group(1))
+    # ── Find a file ──
+    if re.fullmatch(r"open\s+(?:it|that\s+file|the\s+file|that\s+one)", t):
+        return ("find_file", "open", None)
+    if re.fullmatch(r"(?:show\s+(?:me\s+)?(?:it|that)\s+in\s+(?:the\s+)?(?:folder|explorer)|open\s+(?:the\s+)?folder\s+(?:it's|it\s+is)\s+in"
+                    r"|show\s+me\s+where\s+(?:it\s+is|that\s+file\s+is))", t):
+        return ("find_file", "folder", None)
+    m = (re.fullmatch(r"(?:find|locate)\s+(?:my|the\s+file|the\s+document)\s+(.+)", t)
+         or re.fullmatch(r"where(?:'s|\s+is)\s+my\s+((?:.+?\s+)?(?:file|document|assignment|essay|report|resume|pdf|slides|notes|lab|"
+                         r"presentation|spreadsheet|homework|project|photo|picture|screenshot|video|capture)s?)", t)
+         or re.fullmatch(r"search\s+(?:my\s+)?(?:files|documents|computer|pc)\s+for\s+(.+)", t)
+         or re.fullmatch(r"(?:look\s+for|find)\s+(.+?)\s+in\s+my\s+(?:files|documents|downloads|computer)", t))
+    if m:
+        q = m.group(1).strip()
+        if not re.fullmatch(r"(?:phone|iphone|keys?|car|wallet|ip(?:\s+address)?|location|way\s+.*|mouse|cursor|bus)", q) \
+                and not re.search(r"\s+on\s+(?:steam|youtube|amazon|reddit|github|twitch|google|maps)$", q):
+            return ("find_file", "find", re.sub(r"\s+(?:file|document)$", "", q))
+    # ── F1 alerts ──
+    f1 = r"(?:f\s?1|f\s+one|formula\s+(?:1|one))"
+    m = (re.fullmatch(rf"(?:turn|switch)\s+(on|off)\s+(?:the\s+)?{f1}\s+(?:session\s+)?(?:alerts|notifications|warnings|reminders)", t)
+         or re.fullmatch(rf"(?:turn|switch)\s+(?:the\s+)?{f1}\s+(?:session\s+)?(?:alerts|notifications|warnings|reminders)\s+(on|off)", t)
+         or re.fullmatch(rf"{f1}\s+(?:alerts|notifications)\s+(on|off)", t))
+    if m:
+        return ("f1_alerts", m.group(1))
+    if re.fullmatch(rf"(?:enable|warn\s+me\s+before)\s+(?:the\s+)?{f1}\s+(?:alerts|sessions)|(?:remind|warn)\s+me\s+before\s+(?:every\s+|each\s+)?{f1}\s+session", t):
+        return ("f1_alerts", "on")
+    if re.fullmatch(rf"(?:disable|stop)\s+(?:the\s+)?{f1}\s+(?:alerts|notifications|warnings)|stop\s+warning\s+me\s+about\s+{f1}", t):
+        return ("f1_alerts", "off")
+    if re.fullmatch(rf"(?:are|is)\s+(?:the\s+)?{f1}\s+alerts?\s+on|{f1}\s+alerts(?:\s+status)?", t):
+        return ("f1_alerts", "status")
+    return None
+
+
+def _new_feature_intents(t: str):
+    r = _round4_intents(t) or _round2_intents(t)
+    if r:
+        return r
+    if re.fullmatch(r"(?:yes|yeah|yep|yup|sure|ok(?:ay)?|do\s+it|go\s+ahead|go\s+for\s+it|yes\s+please|please\s+do"
+                    r"|update\s+them|install\s+them|yes\s+do\s+it|yes\s+update\s+them|sounds\s+good)(?:\s+please)?", t):
+        return ("confirm", True)
+    if re.fullmatch(r"(?:no|nope|nah|no\s+thanks|no\s+thank\s+you|not\s+now|leave\s+them|skip\s+it|don't\s+update"
+                    r"(?:\s+them)?|never\s*mind)", t):
+        return ("confirm", False)
+    r = _mode_item_request(t) or _close_mode_request(t)
+    if r:
+        return r
+    for rx, what in _RACE_INFO:
+        if re.fullmatch(rx, t):
+            return ("race_info", what)
+    r = _study_request(t)
+    if r:
+        return r
+    if re.fullmatch(r"(?:check\s+for|look\s+for|are\s+there\s+(?:any\s+)?|any)\s+(?:app\s+|software\s+|program\s+)?updates"
+                    r"(?:\s+(?:for\s+my\s+apps|available))?|do\s+(?:any\s+of\s+)?my\s+apps\s+need\s+(?:updating|updates|to\s+be\s+updated)"
+                    r"|(?:what|which)\s+apps\s+(?:need\s+updating|need\s+updates|are\s+out\s+of\s+date|have\s+updates)", t):
+        return ("app_updates", "check")
+    if re.fullmatch(r"(?:update|upgrade)\s+(?:all\s+)?(?:of\s+)?(?:my\s+|the\s+)?(?:apps|programs|software|applications)"
+                    r"|update\s+everything|install\s+(?:the\s+|all\s+)?(?:app\s+)?updates", t):
+        return ("app_updates", "update")
+    due = r"(?:due|owed)"
+    if re.fullmatch(rf"(?:what(?:'s|\s+is)|is\s+anything|do\s+i\s+have\s+anything|anything)\s+{due}\s+today", t):
+        return ("deadlines", "today")
+    if re.fullmatch(rf"(?:what(?:'s|\s+is)|is\s+anything|do\s+i\s+have\s+anything|anything)\s+{due}\s+tomorrow", t):
+        return ("deadlines", "tomorrow")
+    if re.fullmatch(rf"(?:what(?:'s|\s+is)|is\s+anything|do\s+i\s+have\s+anything|anything)\s+{due}\s+next\s+week", t):
+        return ("deadlines", "next_week")
+    if re.fullmatch(r"when(?:'s|\s+is)\s+(?:my\s+|the\s+)?next\s+(?:assignment|deadline|thing|lab|quiz|project)(?:\s+due)?"
+                    r"|what(?:'s|\s+is)\s+(?:my\s+)?next\s+(?:assignment|deadline)", t):
+        return ("deadlines", "next")
+    if re.fullmatch(rf"(?:what(?:'s|\s+is)|is\s+anything|do\s+i\s+have\s+anything|anything)\s+{due}(?:\s+(?:this\s+week|soon))?"
+                    r"|(?:what|which)\s+(?:assignments|homework|deadlines|labs)\s+(?:do\s+i\s+have|are\s+(?:due|coming\s+up))(?:\s+this\s+week)?"
+                    r"|(?:any|do\s+i\s+have\s+any)\s+(?:assignments|homework|deadlines)(?:\s+due)?(?:\s+this\s+week)?"
+                    r"|(?:my\s+)?upcoming\s+(?:deadlines|assignments)|(?:list\s+|read\s+)?my\s+deadlines", t):
+        return ("deadlines", "week")
+    return None
+
+
+_CARD_NOUN = r"(?:the\s+)?(?:card|forecast|weather|screen\s+card|info)"
+
+
+def _card_request(t: str) -> tuple | None:
+    """Screen-card controls, quiet mode and resuming a cut-off answer."""
+    # "read that out loud" / "read it to me" stay read_selection — the dispatcher
+    # reads the card instead when one is on screen.
+    if re.fullmatch(r"read\s+(?:it|that|this)\s+out|read\s+(?:out\s+)?(?:the\s+|that\s+)card"
+                    r"(?:\s+(?:out|out\s+loud|to\s+me|aloud))?|say\s+it(?:\s+out\s+loud)?|say\s+that\s+out\s+loud"
+                    r"|tell\s+me\s+(?:out\s+loud|instead)", t):
+        return ("card", "read")
+    if re.fullmatch(rf"(?:keep|leave)\s+(?:that|it|this|{_CARD_NOUN})\s+(?:up|on\s+(?:the\s+)?screen|there|open)"
+                    rf"|pin\s+(?:that|it|{_CARD_NOUN})|hold\s+(?:that|it)\s+(?:up|on\s+screen)", t):
+        return ("card", "pin")
+    if re.fullmatch(rf"dismiss(?:\s+(?:that|it|this|{_CARD_NOUN}))?"
+                    rf"|(?:hide|clear|remove)\s+(?:that|it|this|{_CARD_NOUN})|close\s+{_CARD_NOUN}"
+                    r"|take\s+(?:that|it)\s+(?:down|off(?:\s+the\s+screen)?)|unpin\s+(?:the\s+)?card", t):
+        return ("card", "hide")
+    if re.fullmatch(r"(?:(?:turn|switch)\s+on|enable|start|activate|go\s+into|switch\s+to|use)\s+(?:quiet|silent|screen)\s+mode"
+                    r"|(?:quiet|silent|screen)\s+mode(?:\s+on)?|show\s+(?:me\s+)?(?:answers|it)\s+on\s+(?:the\s+)?screen", t):
+        return ("quiet_mode", True)
+    if re.fullmatch(r"(?:(?:turn|switch)\s+off|disable|stop|exit|leave|end|cancel)\s+(?:quiet|silent|screen)\s+mode"
+                    r"|(?:quiet|silent|screen)\s+mode\s+off|(?:you\s+can\s+)?talk\s+(?:to\s+me\s+)?(?:again|normally)"
+                    r"|speak\s+(?:out\s+loud\s+)?(?:again|normally)|voice\s+mode(?:\s+on)?", t):
+        return ("quiet_mode", False)
+    if re.fullmatch(r"(?:please\s+)?(?:carry\s+on|go\s+on|keep\s+going|continue|resume\s+talking"
+                    r"|where\s+were\s+you|you\s+were\s+saying|finish\s+(?:what\s+you\s+were\s+saying|that|your\s+sentence)"
+                    r"|sorry\s+(?:carry|go)\s+on|ok(?:ay)?\s+(?:carry|go)\s+on)(?:\s+please)?", t):
+        return ("resume_speech",)
+    return None
+
+
+# Greetings / chit-chat: always the AI, never fuzzy-matched to a command.
+_SMALL_TALK = re.compile(r"(?:hey|hi|hello|yo|sup|what'?s\s+up|wh?at\s+up|how\s+are\s+you|how's\s+it\s+going"
+                         r"|what's\s+good|what's\s+new|good\s+(?:afternoon|evening)|how\s+you\s+doing)"
+                         r"(?:\s+(?:jarvis|man|bro|buddy|dude))?")
 
 
 def parse_intent(text: str) -> tuple:
@@ -400,12 +1060,54 @@ def parse_intent(text: str) -> tuple:
     if _ABORT_RE.fullmatch(t):
         return ("abort", None)
 
+    # ── Scheduled commands — first: the command inside can be anything ───────
+    _sch = _schedule_request(t)
+    if _sch:
+        return _sch
+    _rem = _reminder_request(t)
+    if _rem:
+        return _rem
+    _mor = _morse_request(t)
+    if _mor:
+        return _mor
+
     # ── Translate — first, since the phrase itself can contain command words ─
     _tr = (re.fullmatch(r"(?:how\s+(?:do|would|can)\s+(?:you|i)\s+say|how\s+to\s+say"
                         r"|what(?:'s|\s+is))\s+(.+?)\s+in\s+([a-z]+)", t)
            or re.fullmatch(r"translate\s+(.+?)\s+(?:to|into|in)\s+([a-z]+)", t))
     if _tr and _tr.group(2) in TRANSLATE_LANGS and _tr.group(2) != "english":
         return ("translate", _tr.group(1).strip(" '\""), _tr.group(2))
+
+    # ── Command Center cards / quiet mode / "carry on" ───────────────────────
+    _card = _card_request(t)
+    if _card:
+        return _card
+
+    # ── Read selection aloud / pin window on top ─────────────────────────────
+    if re.fullmatch(r"read\s+(?:me\s+)?(?:this|that|it|the\s+selected\s+text|the\s+selection|selection"
+                    r"|what\s+i(?:'ve|\s+have)?\s+(?:selected|highlighted)|(?:the\s+)?highlighted\s+text)"
+                    r"(?:\s+(?:out\s+loud|aloud|to\s+me|for\s+me))?", t):
+        return ("read_selection",)
+    if re.fullmatch(r"(?:keep|pin|put|make|set)\s+(?:this\s+|the\s+|my\s+)?(?:window\s+)?(?:it\s+)?(?:always\s+)?(?:on\s+top|stay\s+on\s+top)"
+                    r"|(?:keep|pin|put|make|set)\s+(?:this|the|my|that)\s+(?:window|app)\s+(?:always\s+)?on\s+top"
+                    r"|pin\s+(?:this|the|that)\s+(?:window|app)|always\s+on\s+top", t):
+        return ("pin_window", True)
+    if re.fullmatch(r"unpin\s+(?:this|the|that|it)(?:\s+(?:window|app))?|unpin(?:\s+window)?"
+                    r"|(?:stop|don't)\s+keep(?:ing)?\s+(?:this|it|that|the\s+window)(?:\s+window)?\s+on\s+top"
+                    r"|(?:turn\s+off|disable)\s+(?:always\s+)?on\s+top", t):
+        return ("pin_window", False)
+
+    _nm = _new_messages_request(t)
+    if _nm:
+        return _nm
+
+    # ── WhatsApp — early: the message text can contain any command words ─────
+    _wa = _whatsapp_request(t)
+    if _wa:
+        return _wa
+    _dm = _discord_message_request(t)
+    if _dm:
+        return _dm
 
     # ── Briefing ─────────────────────────────────────────────────────────────
     if (re.fullmatch(r"(?:good\s+)?(?:morning|afternoon|evening)(?:\s+(?:sir|buddy|mate))?", t)
@@ -442,6 +1144,15 @@ def parse_intent(text: str) -> tuple:
                             r"|what's\s+wrong\s+with\s+you|are\s+you\s+(?:ok|okay|broken))", t)):
         return ("diagnostics", False)
 
+    # ── Bus times ────────────────────────────────────────────────────────────
+    _bus = _bus_request(t)
+    if _bus:
+        return _bus
+
+    _new = _new_feature_intents(t)
+    if _new:
+        return _new
+
     _MODE_SYNONYMS = ["mode", "time", "session", "setup", "settings", "screen"]
 
     def _seq_matches(seq, text):
@@ -450,11 +1161,13 @@ def parse_intent(text: str) -> tuple:
         parts = seq.rsplit(" ", 1)
         if len(parts) == 2:
             core, _ = parts
-            if core in text and any(syn in text for syn in _MODE_SYNONYMS):
+            # "gaming session", "exam time" — the synonym must follow the core word, so
+            # "is it normal at this time of year" / "network" don't launch a mode
+            if _has_any(text, [f"{core} {syn}" for syn in _MODE_SYNONYMS]):
                 return True
         return False
 
-    matched_sequences = [seq for seq in SEQUENCES if _seq_matches(seq, t)]
+    matched_sequences = [seq for seq in modes.all_modes() if _seq_matches(seq, t)]
     if len(matched_sequences) > 1:
         return ("multi_sequence", matched_sequences)
     elif len(matched_sequences) == 1:
@@ -648,18 +1361,24 @@ def parse_intent(text: str) -> tuple:
         return _sp_req
 
     # ── Media play / pause ────────────────────────────────────────────────────
-    _PLAY_PHRASES  = ["play music", "pause music", "play pause"]
-    _RESUME_WORDS  = ["resume", "unpause", "continue playing", "start playing",
-                      "play it", "play that"]
+    # "play" resumes, "pause" pauses, "play music" also starts something if
+    # nothing's loaded; only "play pause" is a blind toggle.
     _question_ctx  = re.search(r'\b(?:how|what|when|where|why|who|can|could|should|would)\b', t)
-    if (any(w in t for w in _PLAY_PHRASES)
-            or any(w in t for w in _RESUME_WORDS)
-            or (re.search(r'\bplay\b', t) and not _question_ctx)
-            or re.search(r'\bpause\b', t)):
+    if "play pause" in t or "toggle music" in t:
         return ("media", "playpause")
+    if (re.search(r"\b(?:pause|unplay)\b", t) and not re.search(r"\bunpause\b", t)) \
+            or re.fullmatch(r"(?:stop|hold)\s+(?:the\s+)?music(?:\s+for\s+a\s+(?:sec|second|minute))?", t):
+        return ("media", "pause")
+    if re.search(r"\b(?:play|put\s+on|start|turn\s+on)\s+(?:some\s+|my\s+|the\s+)?(?:music|tunes|songs)\b", t) \
+            or re.fullmatch(r"(?:play\s+)?(?:some\s+)?music(?:\s+please)?", t):
+        return ("media", "play_music")
+    if (re.search(r"\b(?:resume|unpause|continue\s+playing|start\s+playing|play\s+it|play\s+that)\b", t)
+            or (re.search(r'\bplay\b', t) and not _question_ctx)):
+        return ("media", "play")
 
-    if any(w in t for w in ["next song", "next track", "skip",
-                              "next one", "skip this", "skip song"]):
+    if (any(w in t for w in ["next song", "next track", "skip",
+                               "next one", "skip this", "skip song"])
+            or re.fullmatch(r"next(?:\s+please)?", t)):
         return ("media", "next")
     if any(w in t for w in ["previous song", "previous track", "go back",
                               "last song", "last track", "back to the last"]):
@@ -788,7 +1507,7 @@ def parse_intent(text: str) -> tuple:
     if (any(w in t for w in ["what day", "what's the date", "today's date",
                               "what date is it", "current date"])
             and not re.search(r"\bwhat\s+(?:day|date)\s+(?:is|does|will|was)\s+(?!it\b|today\b|tomorrow\b)", t)):
-        return ("date", None)
+        return ("date", 1 if re.search(r"\btomorrow\b", t) else -1 if re.search(r"\byesterday\b", t) else None)
 
     # ── System power ──────────────────────────────────────────────────────────
     if _SHUTDOWN_RE.fullmatch(t):
@@ -796,6 +1515,10 @@ def parse_intent(text: str) -> tuple:
     if any(w in t for w in ["restart jarvis", "reboot jarvis", "reload jarvis",
                               "reset jarvis", "refresh jarvis"]):
         return ("restart_jarvis", None)
+    _ra = re.fullmatch(r"(?:(?:please|can you|could you)\s+)?(?:restart|reboot|relaunch|reopen|reload)\s+"
+                       r"(?:the\s+|my\s+)?(.+?)(?:\s+app)?(?:\s+please)?", t)
+    if _ra and _ra.group(1) in APP_NAMES:
+        return ("restart_app", _ra.group(1))
     if _RESTART_RE.fullmatch(t):
         return ("restart", None)
     if _SLEEP_RE.fullmatch(t):
@@ -855,6 +1578,11 @@ def parse_intent(text: str) -> tuple:
             return ("close_app", app_name)
 
     # ── Folders ───────────────────────────────────────────────────────────────
+    # "file location of jarvis", "path to jarvis", "directory of my downloads"
+    _fl = re.search(r"\b(?:file\s+location|location|folder|directory|path|install(?:ation)?\s+folder)"
+                    r"\s+(?:of|to|for)\s+(?:the\s+|my\s+)?([a-z]+)\b", t)
+    if _fl and _fl.group(1) in FOLDER_MAP:
+        return ("open_folder", _fl.group(1))
     for folder_name in FOLDER_MAP:
         if folder_name in t and any(w in t for w in ["open", "show", "go to",
                                                        "navigate to", "take me to",
@@ -951,30 +1679,6 @@ def parse_intent(text: str) -> tuple:
     if any(w in t for w in ["open timer", "open the timer",
                               "timer app", "show timer", "open stopwatch"]):
         return ("open_timer_app", None)
-
-    # ── Alarm / clock-time reminders (before duration reminders & timers) ────
-    _CLOCK = (r"(?:noon|midday|midnight|\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|o'?clock)?)"
-              r"(?:\s+(?:tomorrow|tonight|today|in the morning|in the afternoon|in the evening|at night))?")
-    _alarm = re.fullmatch(r"(?:(?:please\s+)?(?:set|make|create|put)\s+(?:an?\s+|my\s+)?alarm"
-                          r"|alarm|wake me(?:\s+up)?)\s+(?:for|at)\s+(" + _CLOCK + r")(?:\s+please)?", t)
-    if _alarm:
-        return ("alarm", _alarm.group(1))
-    _rat = (re.fullmatch(r"remind me\s+(?:at|by)\s+(" + _CLOCK + r")\s+to\s+(.+)", t)
-            or re.fullmatch(r"remind me\s+to\s+(.+?)\s+(?:at|by)\s+(" + _CLOCK + r")", t))
-    if _rat:
-        a, b = _rat.group(1), _rat.group(2)
-        return ("reminder_at", a, b) if t.startswith(("remind me at", "remind me by")) \
-            else ("reminder_at", b, a)
-
-    # ── Reminder (before timers — "remind me in 10 minutes" has a duration) ──
-    _remind = re.search(r"remind me\s+in\s+(.+?)\s+to\s+(.+)", t)
-    if _remind:
-        return ("reminder", _remind.group(1), _remind.group(2))
-    _remind = re.fullmatch(r"remind me\s+to\s+(.+?)\s+in\s+((?:\d+|an?|half an?|a quarter of an?)\s+"
-                           r"(?:and a half\s+)?(?:hours?|minutes?|mins?|seconds?|secs?)"
-                           r"(?:\s+(?:and\s+)?\d+\s+(?:minutes?|mins?|seconds?|secs?))?)", t)
-    if _remind:
-        return ("reminder", _remind.group(2), _remind.group(1))
 
     # ── Timer set ─────────────────────────────────────────────────────────────
     # "give me 5 minutes" / "i need 10 minutes" are caught by the duration
@@ -1154,10 +1858,13 @@ def parse_intent(text: str) -> tuple:
                               "formula 1", "latest f1", "f1 latest"]):
         return ("f1_news", None)
 
-    if any(w in t for w in ["world news", "current events", "latest news", "news update",
+    if (any(w in t for w in ["world news", "current events", "latest news", "news update",
                               "what's going on in the world", "what is going on in the world",
                               "what's happening in the world", "catch me up on the news",
-                              "what's in the news"]):
+                              "what's in the news"])
+            or re.fullmatch(r"(?:what(?:'s|s|\s+is)\s+)?(?:the\s+)?(?:news|headlines)(?:\s+today)?"
+                            r"|(?:read|tell|give)(?:\s+me)?\s+the\s+(?:news|headlines)|any\s+(?:news|headlines)(?:\s+today)?", t)):
+        # before the fuzzy fallback, which heard "what's the news" as "what's the ost"
         return ("world_news", None)
 
     # ── Audio switch ─────────────────────────────────────────────────────────
@@ -1262,11 +1969,13 @@ def parse_intent(text: str) -> tuple:
         return ("wikipedia", _wiki_m.group(1).strip().rstrip("?"))
 
     _disc_m = re.search(
-        r"(?:discord\s+)?(?:join|connect\s+to|go\s+to|enter)\s+(?:the\s+)?([\w][\w ]+?)"
-        r"(?:\s+(?:channel|vc|voice\s+channel))?(?:\s+on\s+discord)?$",
+        r"(?:discord\s+)?(?:join|connect\s+to|go\s+to|enter|hop\s+(?:in|into|on))\s+"
+        r"(?:me\s+(?:on|in|to)\s+)?(?:the\s+|my\s+)?([\w][\w ]+?)"
+        r"(?:\s+(?:channel|vc|voice\s+channel))?(?:\s+(?:on|in)\s+discord)?$",
         t,
     )
     if _disc_m and ("discord" in t or "channel" in t or " vc" in t
+                    or re.search(r"\b(?:chat|call)$", t)
                     or any(ch in t for ch in DISCORD_VOICE_CHANNELS)):
         return ("discord_join", _disc_m.group(1).strip())
 
@@ -1305,14 +2014,15 @@ def parse_intent(text: str) -> tuple:
         # Media: someone asking JARVIS to do something with the music
         if re.search(r'\b(music|song|track|playlist)\b', t) and re.search(
                 r'\b(play|start|resume|put on|turn on)\b', t):
-            return ("media", "playpause")
+            return ("media", "play_music")
 
     # ── Fuzzy phrase recovery ────────────────────────────────────────────────
     # Last resort before treating this as an open-ended AI question: STT can
     # drop or garble a word ("new update" for "news update", "word news" for
     # "world news"). Check the transcript against known command phrases and,
     # on a close-enough match, re-parse the clean phrase instead.
-    if not _is_question and len(t) >= 4:
+    if not _is_question and len(t) >= 4 and not _SMALL_TALK.fullmatch(t):
+        # Greetings are skipped above: "what's up" is 0.76 from "what's my ip".
         _close = difflib.get_close_matches(t, _FUZZY_CANONICAL_COMMANDS, n=1, cutoff=0.75)
         if _close:
             return parse_intent(_close[0])

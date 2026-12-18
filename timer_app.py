@@ -33,10 +33,35 @@ except ImportError:
 #  PATHS
 # ─────────────────────────────────────────────────────────────────────────────
 _DIR        = os.path.dirname(os.path.abspath(__file__))
-QUEUE_FILE  = os.path.join(_DIR, ".timer_queue.json")
-REMIND_FILE = os.path.join(_DIR, ".reminders.json")
-STATE_FILE  = os.path.join(_DIR, ".timer_state.json")
-PID_FILE    = os.path.join(_DIR, ".timer_pid")
+if _DIR not in sys.path:
+    sys.path.insert(0, _DIR)
+from paths import data  # noqa: E402
+QUEUE_FILE  = data(".timer_queue.json")
+REMIND_FILE = data(".reminders.json")
+STATE_FILE  = data(".timer_state.json")
+PID_FILE    = data(".timer_pid")
+GAME_FLAG   = data(".game_active")          # JARVIS's game_watch heartbeat
+HELD_FILE   = data(".held_reminders.json")  # reminders that fired mid-game
+
+
+def _game_running() -> bool:
+    """A game is running if JARVIS refreshed the flag recently — a stale flag
+    (JARVIS crashed) must never swallow reminders."""
+    try:
+        return time.time() - os.path.getmtime(GAME_FLAG) < 30
+    except OSError:
+        return False
+
+
+def _hold_reminder(message: str) -> None:
+    try:
+        with open(HELD_FILE, encoding="utf-8") as f:
+            held = json.load(f)
+    except (OSError, ValueError):
+        held = []
+    held.append(message)
+    with open(HELD_FILE, "w", encoding="utf-8") as f:
+        json.dump(held, f)
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  THEME
@@ -726,9 +751,13 @@ class TimerApp:
         if now - self._last_remind_check >= 1.0:
             self._last_remind_check = now
             fired = [r for r in self._reminders if r.due <= now]
+            in_game = bool(fired) and _game_running()
             for r in fired:
                 self._reminders.remove(r)
-                self._show_reminder_popup(r)
+                if in_game:             # a topmost pop-up can knock a full-screen game out
+                    _hold_reminder(r.message)
+                else:
+                    self._show_reminder_popup(r)
             if fired:
                 self._save_reminders()
                 self._refresh_reminders()
@@ -748,14 +777,24 @@ class TimerApp:
     def _poll_queue(self):
         if not os.path.exists(QUEUE_FILE):
             return
+        taken = QUEUE_FILE + ".reading"
         try:
-            with open(QUEUE_FILE, "r") as f:
+            # Take the file first: anything JARVIS queues after this lands in a new
+            # file instead of being deleted unread with this one.
+            os.replace(QUEUE_FILE, taken)
+            with open(taken, encoding="utf-8") as f:
                 cmds = json.load(f)
-            os.remove(QUEUE_FILE)
+            os.remove(taken)
         except Exception:
             return
-
+        if not hasattr(self, "_seen_qids"):
+            self._seen_qids = []
         for cmd in cmds:
+            qid = cmd.get("qid")
+            if qid:
+                if qid in self._seen_qids:
+                    continue                       # read twice in a race: run once
+                self._seen_qids = (self._seen_qids + [qid])[-200:]
             try:
                 c = cmd.get("cmd", "")
                 if c == "timer":
@@ -871,10 +910,12 @@ def _enqueue(entry: dict):
                 q = json.load(f)
     except Exception:
         q = []
-    q.append(entry)
+    q.append({**entry, "qid": uuid.uuid4().hex})
     try:
-        with open(QUEUE_FILE, "w") as f:
+        tmp = QUEUE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(q, f)
+        os.replace(tmp, QUEUE_FILE)
     except Exception:
         pass
 

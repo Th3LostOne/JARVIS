@@ -1,14 +1,18 @@
 """Command dispatcher — maps parsed intents to domain handler functions."""
+import re
 import time
 import logging
-import random
 
-from intent_parser import parse_intent
-from tts import speak, _ai_cancelled, _tts_queue, _q, _QUIPS_DONE
+import threading
+
+from intent_parser import parse_intent, split_compound
+from tts import speak, show_or_say, _ai_cancelled, _tts_queue
 import state
 
 from handlers.apps import (
+    handle_restart_app,
     handle_open_app, handle_close_app, handle_sequence, handle_multi_sequence,
+    handle_close_sequence, handle_mode_edit,
     handle_open_site, handle_web_search, handle_open_folder, handle_open_terminal,
     handle_tab_close_current, handle_tab_close_others, handle_tab_close_named, handle_tab_pop,
     handle_steam_game,
@@ -17,7 +21,7 @@ from handlers.apps import (
 from handlers.media import (
     handle_media, handle_volume, handle_now_playing,
     handle_identify_music, handle_anime_ost, handle_spotify_auth,
-    handle_add_to_playlist, handle_discord_join, handle_spotify_play,
+    handle_add_to_playlist, handle_spotify_play,
     handle_spotify_control, handle_app_volume,
 )
 from handlers.system import (
@@ -31,6 +35,7 @@ from handlers.system import (
     handle_game_capture, handle_monitors_off,
     handle_type_text, handle_press_key, handle_autostart,
     handle_uptime, handle_is_running, handle_open_screenshot,
+    handle_read_selection, handle_pin_window, handle_audio_which,
 )
 from handlers.timers import (
     handle_timer, handle_cancel_timer, handle_reminder, handle_alarm, handle_reminder_at,
@@ -48,13 +53,37 @@ from handlers.info import (
     handle_weather, handle_weather_web, handle_currency, handle_crypto, handle_stock,
     handle_f1_next, handle_f1_results, handle_f1_standings, handle_translate,
     handle_briefing, handle_sun, handle_air_quality, handle_holiday,
-    handle_sports,
+    handle_sports, handle_f1_alerts,
 )
-from handlers.ai_handler import ask_ai, ask_wolfram
-from handlers.hud import handle_hud
+from handlers.network import (
+    handle_traceroute, handle_dns_lookup, handle_port_check, handle_network_scan, handle_internet_watch,
+)
+from handlers.downloads import handle_download_watch, handle_download_status
+from handlers.screentime import handle_screen_time
+from handlers.files import handle_find_file, handle_open_found, handle_summarize_file
+from handlers.scheduler import handle_schedule
+from handlers import lecture
+from handlers.dictation import handle_dictation
+from handlers.ai_handler import ask_ai, ask_wolfram, command_from_reply, ROUTE_BLOCKED, route_plausible
+from handlers.hud import handle_hud, handle_card, handle_quiet_mode, handle_resume_speech
 from handlers.diagnostics import handle_diagnostics
 from handlers.routines import handle_goodnight
 from handlers.agenda import handle_calendar
+from handlers.transit import handle_bus, handle_bus_leave
+from handlers.whatsapp import handle_whatsapp_message, handle_send_pending
+from handlers.discord_voice import handle_discord_join
+from handlers.racing import handle_race_info, handle_race_setup
+from handlers.study import (
+    handle_subnet, handle_base_convert, handle_quiz, handle_quiz_reply, is_quiz_reply,
+)
+from handlers.updates import handle_app_updates, handle_confirm
+from handlers.agenda import handle_deadlines
+from handlers.clipboard import handle_clipboard_history, ordinal
+from handlers.inbox import handle_new_messages
+from handlers.morse import handle_morse
+from handlers.screen import handle_screen_text, handle_summarize_tab
+from handlers.layouts import handle_layout, apply_for_mode
+from handlers.discord_msg import handle_discord_message, handle_discord_send_pending
 from handlers.memory import (
     handle_remember_fact, handle_recall_fact, handle_forget_fact, handle_list_facts,
     recall_from_question,
@@ -64,9 +93,53 @@ import hud_bridge
 log = logging.getLogger("JARVIS")
 
 
+_LONG_ANSWER_CHARS = 220
+
+
+def _is_long(reply: str) -> bool:
+    import re
+    return len(reply) > _LONG_ANSWER_CHARS or len(re.findall(r"[.!?](?:\s|$)", reply)) > 2
+
+
+def _say_answer(question: str, reply: str) -> None:
+    """AI answers: long ones go on the Command Center as a card when it's open
+    (every one in quiet mode), short ones are spoken."""
+    if not (state.quiet_mode or _is_long(reply)):
+        speak(reply)
+        return
+    q = question.strip()
+    card = {"title": "JARVIS", "subtitle": "ANSWER", "body": reply, "text": reply}
+    if 0 < len(q) <= 60:
+        card["caption"] = f"\u201c{q[0].upper() + q[1:]}\u201d"
+    show_or_say(reply, card)
+
+
 def process_command(text: str) -> None:
+    state.bind_command()
     _ai_cancelled.clear()
     log.info(f"\U0001f4e5 {text}")
+    if is_quiz_reply(text):
+        # A subnetting quiz is waiting for an answer — "two fifty five dot…" isn't a command.
+        hud_bridge.publish(heard=text, intent="quiz")
+        try:
+            handle_quiz_reply(text)
+        except Exception as e:
+            log.error(f"Quiz reply crashed: {e}", exc_info=True)
+            state.quiz = None
+        state.convo_record(text, None)          # keep the follow-up window open for the next answer
+        return
+    parts = split_compound(text)
+    if parts:
+        # "join gaming on discord and open league of legends" — each part runs on
+        # its own thread, at the same time; speech still comes out one at a time.
+        log.info(f"\U0001f500 Compound: {parts}")
+        threads = [threading.Thread(target=process_command, args=(p,), daemon=True,
+                                    name=f"compound-{i}") for i, p in enumerate(parts)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=180)
+        return
     intent, *args = parse_intent(text)
     log.info(f"\U0001f3af {intent} | {args}")
     hud_bridge.publish(heard=text, intent=intent)
@@ -80,11 +153,51 @@ def process_command(text: str) -> None:
 
 
 def _dispatch(text: str, intent: str, args: list) -> None:
-    if   intent == "abort":           handle_abort()
+    if   intent == "abort":
+        state.pending_action = None
+        handle_abort()
+        if state.pending_message:
+            # "cancel" after "Say send it, or cancel" — delete the draft, don't just go quiet.
+            if state.pending_message.get("app") == "discord":
+                handle_discord_send_pending(False)
+            else:
+                handle_send_pending(False)
     elif intent == "open_app":        handle_open_app(args[0], args[1])
     elif intent == "close_app":       handle_close_app(args[0])
-    elif intent == "sequence":        handle_sequence(args[0])
-    elif intent == "multi_sequence":  handle_multi_sequence(args[0])
+    elif intent == "restart_app":     handle_restart_app(args[0])
+    elif intent == "sequence":
+        handle_sequence(args[0])
+        if args[0] == "racing mode":
+            handle_race_setup(True)
+        apply_for_mode(args[0])               # a saved layout with the mode's name, if any
+    elif intent == "close_sequence":
+        handle_close_sequence(args[0])
+        if args[0] == "racing mode":
+            handle_race_setup(False)
+    elif intent == "mode_edit":       handle_mode_edit(args[0], args[1], args[2])
+    elif intent == "race_info":       handle_race_info(args[0])
+    elif intent == "subnet":          handle_subnet(args[0], args[1])
+    elif intent == "base_convert":    handle_base_convert(args[0], args[1])
+    elif intent == "quiz":            handle_quiz(args[0], args[1])
+    elif intent == "app_updates":     handle_app_updates(args[0])
+    elif intent == "deadlines":       handle_deadlines(args[0])
+    elif intent == "audio_which":     handle_audio_which()
+    elif intent == "morse":           handle_morse(args[0], args[1] if len(args) > 1 else None)
+    elif intent == "new_messages":    handle_new_messages(args[0] if args else None)
+    elif intent == "clip_history":    handle_clipboard_history(args[0], ordinal(str(args[1])))
+    elif intent == "screen_text":     handle_screen_text(args[0], args[1])
+    elif intent == "summarize_tab":   handle_summarize_tab(args[0])
+    elif intent == "layout":          handle_layout(args[0], args[1])
+    elif intent == "confirm":
+        # "yes" / "do it" answers a waiting action (never a drafted message — only
+        # "send it" sends). Otherwise it's conversation: the AI may have asked something.
+        if not handle_confirm(args[0]):
+            _dispatch(text, "ai", [text])
+            return
+    elif intent == "multi_sequence":
+        handle_multi_sequence(args[0])
+        for name in args[0]:
+            apply_for_mode(name)
     elif intent == "open_site":       handle_open_site(args[0], args[1])
     elif intent == "web_search":      handle_web_search(args[0], args[1] if len(args) > 1 else None)
     elif intent == "open_folder":     handle_open_folder(args[0])
@@ -100,6 +213,12 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "audio_switch":    handle_audio_switch(args[0] if args else None)
     elif intent == "discord_join":    handle_discord_join(args[0])
 
+    elif intent in ("shutdown", "restart", "sleep") and not re.search(
+            r"\b(?:computer|pc|system|machine|laptop|hibernate)\b", text.lower()):
+        # "restart", "can you restart", "go to sleep" could mean JARVIS or a game: ask first.
+        state.pending_action = {"kind": "power", "data": intent, "at": time.time()}
+        verb = {"shutdown": "Shut down", "restart": "Restart", "sleep": "Put to sleep"}[intent]
+        speak(f"{verb} the PC? Say yes to confirm.")
     elif intent == "shutdown":        handle_shutdown()
     elif intent == "restart_jarvis":  handle_restart_jarvis()
     elif intent == "restart":         handle_restart()
@@ -142,7 +261,26 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "window_move":     handle_window_move(args[0])
     elif intent == "clip":            handle_clip()
     elif intent == "open_clips":      handle_open_clips()
+    elif intent == "game_capture" and args[0] == "record_stop" and lecture.active():
+        lecture.handle_lecture("stop")         # "stop recording" during a lecture recording
     elif intent == "game_capture":    handle_game_capture(args[0])
+    elif intent == "lecture":         lecture.handle_lecture(args[0], args[1] or "pc")
+    elif intent == "dictation":       handle_dictation(args[0])
+    elif intent == "schedule":        handle_schedule(*args)
+    elif intent == "net_tool":
+        what, a, b = args
+        if   what == "trace": handle_traceroute(a)
+        elif what == "dns":   handle_dns_lookup(a)
+        elif what == "port":  handle_port_check(a, b)
+        elif what == "scan":  handle_network_scan()
+        else:                 handle_internet_watch()
+    elif intent == "downloads":
+        handle_download_watch() if args[0] == "watch" else handle_download_status()
+    elif intent == "screen_time":     handle_screen_time(args[0], args[1])
+    elif intent == "find_file":
+        handle_find_file(args[1]) if args[0] == "find" else handle_open_found(args[0])
+    elif intent == "summarize_file":  handle_summarize_file(args[0])
+    elif intent == "f1_alerts":       handle_f1_alerts(args[0])
     elif intent == "monitors_off":    handle_monitors_off()
     elif intent == "goodnight":       handle_goodnight()
     elif intent == "steam_game":      handle_steam_game(args[0], args[1])
@@ -153,6 +291,25 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "sports":          handle_sports(args[0], args[1], args[2])
     elif intent == "timer_ctl":       handle_timer_control(args[0], args[1])
     elif intent == "calendar":        handle_calendar(args[0])
+    elif intent == "bus":             handle_bus(args[0], args[1])
+    elif intent == "bus_leave":       handle_bus_leave(args[0], args[1])
+    elif intent == "read_selection":
+        if not (hud_bridge.card_on_screen() and handle_card("read")):   # "read that" with a card up
+            handle_read_selection()
+    elif intent == "card":
+        if not handle_card(args[0]) and args[0] == "read":
+            handle_read_selection()            # "read it out loud" with no card → selected text
+    elif intent == "quiet_mode":      handle_quiet_mode(args[0])
+    elif intent == "resume_speech":   handle_resume_speech()
+    elif intent == "pin_window":      handle_pin_window(args[0])
+    elif intent == "whatsapp":        handle_whatsapp_message(args[0], args[1])
+    elif intent == "discord_message": handle_discord_message(args[0], args[1])
+    elif intent == "send_pending":
+        # One "send it" for whichever app drafted the waiting message.
+        if (state.pending_message or {}).get("app") == "discord":
+            handle_discord_send_pending(args[0])
+        else:
+            handle_send_pending(args[0])
     elif intent == "percent":         handle_percent(*args)
     elif intent == "focus":           handle_focus(args[0], args[1])
     elif intent == "moon":            handle_moon()
@@ -178,7 +335,11 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "time":
         speak(f"{time.strftime('%I:%M %p')}.")
     elif intent == "date":
-        speak(f"{time.strftime('%A, %B %d')}.")
+        import datetime
+        off = args[0] if args and args[0] else 0
+        d = datetime.date.today() + datetime.timedelta(days=off)
+        when = {1: "Tomorrow is ", -1: "Yesterday was "}.get(off, "")
+        speak(f"{when}{d:%A, %B} {d.day}.")
 
     elif intent == "f1_news":         handle_f1_news()
     elif intent == "world_news":      handle_world_news()
@@ -208,17 +369,38 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "ai":
         state.ai_processing = True
         try:
-            speak(random.choice([
-                "On it.", "Let me think on that.", "One moment.", "Calculating.",
-            ]))
             _tts_queue.join()
-            if _ai_cancelled.is_set():
+            if _ai_cancelled.is_set() or state.superseded():
                 log.info("AI query cancelled — interrupted before Ollama was contacted.")
                 return
             history = state.convo_get_history() or None
-            reply   = ask_wolfram(args[0]) or ask_ai(args[0], history=history)
-            if not _ai_cancelled.is_set() and reply:
-                speak(reply)
+            # Wolfram (facts) runs alongside Ollama (which may recognise a reworded
+            # command). A recognised command wins; otherwise Wolfram's answer beats
+            # Ollama's. Running Wolfram first sent commands to it as questions.
+            wolf: dict = {}
+            wt = threading.Thread(target=lambda: wolf.update(r=ask_wolfram(args[0])),
+                                  daemon=True, name="wolfram")
+            wt.start()
+            reply = ask_ai(args[0], history=history, route=True)
+            cmd = command_from_reply(reply) if reply else None
+            if cmd is None:
+                wt.join(timeout=8)
+                reply = wolf.get("r") or reply
+            if _ai_cancelled.is_set() or not reply or state.superseded():
+                return
+            if cmd is None:
+                _say_answer(args[0], reply)
+            else:
+                routed, *rargs = parse_intent(cmd)
+                if routed in ROUTE_BLOCKED or not route_plausible(text, cmd):
+                    log.info(f"AI suggested {cmd!r} → {routed} for {text!r}; not running it.")
+                    speak("Didn't catch that.")
+                else:
+                    log.info(f"\U0001f9ed AI understood {text!r} as {cmd!r} → {routed} | {rargs}")
+                    hud_bridge.publish(heard=text, intent=routed)
+                    state.ai_processing = False
+                    _dispatch(cmd, routed, rargs)
+                    return
         finally:
             state.ai_processing = False
 

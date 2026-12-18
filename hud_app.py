@@ -14,6 +14,7 @@ in this folder; names must match hud_bridge.py:
   .hud_pid          this process's PID (single instance)
   .hud_signal       one-shot command from JARVIS: "focus" | "close"
   .hud_status.json  live status: speaking, heard, reply, intent, ts
+  .hud_card.json    info card (weather…) drawn over the globe for its "ttl" seconds
 
 Opens full screen on the HP monitor (TARGET_MONITOR_IDS below); F11 toggles windowed.
 Keys: Ctrl+F or / search · Esc clear search → module filter → close
@@ -37,9 +38,11 @@ if _DIR not in sys.path:
     sys.path.insert(0, _DIR)
 import command_catalog as catalog  # noqa: E402  (pure data, no side effects)
 
-PID_FILE    = os.path.join(_DIR, ".hud_pid")
-SIGNAL_FILE = os.path.join(_DIR, ".hud_signal")
-STATUS_FILE = os.path.join(_DIR, ".hud_status.json")
+from paths import data  # noqa: E402
+PID_FILE    = data(".hud_pid")
+SIGNAL_FILE = data(".hud_signal")
+STATUS_FILE = data(".hud_status.json")
+CARD_FILE   = data(".hud_card.json")
 ICON_FILE   = os.path.join(_DIR, "assets", "jarvis.ico")
 TITLE       = "JARVIS — Command Center"
 
@@ -70,11 +73,13 @@ TEXT_FAINT = "#2f5468"
 HOVER      = "#06263a"
 WHITE      = "#effdff"
 
-FRAME_MS = 33          # ~30 fps
+FRAME_MS = 33          # ~30 fps while speaking / listening / a card just arrived
+FRAME_IDLE_MS = 100    # ~10 fps standing by — motion is dt-based (same speed); ~half the CPU of 30 fps
+FRAME_HIDDEN_MS = 250  # another window covers the HUD's monitor, or the PC is locked
 STATUS_POLL_MS = 120
 SIGNAL_POLL_MS = 200
 STALE_SPEAKING_S = 45  # ignore a "speaking" flag this old (JARVIS crashed mid-sentence)
-STALE_LISTENING_S = 40 # follow-up window is 20 s; anything older is a stuck flag
+STALE_LISTENING_S = 40 # follow-up window is 10 s; anything older is a stuck flag
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -586,6 +591,11 @@ class CommandCenter:
         self.hover_row = -1
         self._layout_job = None
         self._toast_job = None
+        self.card: dict | None = None    # info card on screen (weather…), see _poll_card
+        self._card_mtime = 0.0
+        self._card_job = None
+        self._card_start = 0.0
+        self._card_bar = None            # (line item, x0, x1, y) — shrinking time-left bar
         self._size = (0, 0)
         self._drag_off = None
         self.frame_ms = 0.0              # last globe render time (diagnostics)
@@ -635,6 +645,7 @@ class CommandCenter:
 
         self._poll_status()
         self._poll_signal()
+        self._poll_card()
         self._tick_stats()
         self._frame()
 
@@ -697,6 +708,7 @@ class CommandCenter:
         self.f_desc   = tkfont.Font(family=cond, size=10)
         self.f_gauge  = tkfont.Font(family=hud, size=12, weight="bold")
         self.f_clock  = tkfont.Font(family=hud, size=22, weight="bold")
+        self.f_big    = tkfont.Font(family=hud, size=48, weight="bold")
 
     # ── layout ────────────────────────────────────────────────────────────────
     def _on_configure(self, e):
@@ -774,6 +786,7 @@ class CommandCenter:
                        font=self.f_label, anchor="nw")
         self.st_reply = cv.create_text(cx - half + px(58), sy + px(72), text="", fill=TEXT,
                                        font=self.f_body, anchor="nw", width=2 * half - px(58))
+        self.globe_box = (cx, gcy, R, cw)
 
         # ── Left: modules + telemetry ────────────────────────────────────────
         self._panel(L0, top, L1, bot)
@@ -844,6 +857,7 @@ class CommandCenter:
         self.render_list()
         self._apply_status()
         self._tick_stats(reschedule=False)
+        self._draw_card()                 # relayout wiped it; redraw if still showing
 
     def _gauge(self, x, y, label):
         r, w = self.px(28), self.px(5)
@@ -1125,7 +1139,9 @@ class CommandCenter:
         return "break"
 
     def _on_escape(self, e=None):
-        if self.search.get():
+        if self.card:                         # first Esc dismisses the card, not the HUD
+            self.hide_card()
+        elif self.search.get():
             self.search.delete(0, "end")
             self._on_search()
         elif self.active_cat:
@@ -1167,6 +1183,268 @@ class CommandCenter:
         if self._toast_job:
             self.root.after_cancel(self._toast_job)
         self._toast_job = self.root.after(1600, lambda: cv.delete("toast"))
+
+    # ── info card ─────────────────────────────────────────────────────────────
+    def _poll_card(self):
+        """JARVIS owns .hud_card.json: a new "id" = new card, same id rewritten = update
+        (e.g. pinned), file gone = hide. The HUD deletes it when the card times out or
+        is dismissed, so JARVIS can tell whether a card is still up."""
+        try:
+            mt = os.path.getmtime(CARD_FILE)
+            if mt != self._card_mtime:
+                self._card_mtime = mt
+                with open(CARD_FILE, encoding="utf-8") as f:
+                    card = json.load(f)
+                ttl = float(card.get("ttl") or 10)
+                age = time.time() - float(card.get("id") or 0)
+                same = self.card is not None and self.card.get("id") == card.get("id")
+                if same or card.get("pinned") or age < ttl:
+                    if not same:
+                        self.ping = 1.0
+                        self._card_start = time.time() - max(0.0, age)
+                    self.card = card
+                    self._draw_card()
+                    if self._card_job:
+                        self.root.after_cancel(self._card_job)
+                        self._card_job = None
+                    if not card.get("pinned"):
+                        left = ttl - (time.time() - self._card_start)
+                        self._card_job = self.root.after(max(200, int(left * 1000)), self.hide_card)
+                else:
+                    self._remove_card_file(card.get("id"))     # stale card from earlier
+        except FileNotFoundError:
+            if self.card is not None:
+                self.hide_card(remove=False)                   # JARVIS took it down
+        except (OSError, ValueError):
+            pass
+        self.root.after(STATUS_POLL_MS, self._poll_card)
+
+    @staticmethod
+    def _remove_card_file(card_id) -> None:
+        try:
+            with open(CARD_FILE, encoding="utf-8") as f:
+                if json.load(f).get("id") != card_id:
+                    return                                     # a newer card arrived
+            os.remove(CARD_FILE)
+        except (OSError, ValueError):
+            pass
+
+    def hide_card(self, e=None, remove=True):
+        if self._card_job:
+            self.root.after_cancel(self._card_job)
+        self._card_job = None
+        if remove and self.card is not None:
+            self._remove_card_file(self.card.get("id"))
+        self.card = None
+        self._card_bar = None
+        self.cv.delete("card")
+
+    # Cell formats: "text" | {"t": "text", "color": "red"} | {"until": epoch} (live countdown)
+    _CARD_COLORS = None
+
+    def _card_color(self, key, default):
+        if self._CARD_COLORS is None:
+            CommandCenter._CARD_COLORS = {"red": RED, "amber": AMBER, "green": GREEN,
+                                          "dim": TEXT_FAINT, "cyan": CYAN, "white": WHITE}
+        return self._CARD_COLORS.get(key, default)
+
+    @staticmethod
+    def _countdown(until: float) -> str:
+        s = until - time.time()
+        if s < 30:
+            return "NOW"
+        m = int(round(s / 60))
+        if m < 60:
+            return f"{m} MIN"
+        h, m = divmod(m, 60)
+        if h < 48:
+            return f"{h}H {m:02d}M"
+        return f"{h // 24}D {h % 24}H"
+
+    def _cell_text(self, cell):
+        if isinstance(cell, dict):
+            if "until" in cell:
+                return self._countdown(float(cell["until"])), cell.get("color")
+            return str(cell.get("t", "")), cell.get("color")
+        return str(cell), None
+
+    def _fit(self, text, font, width):
+        if width <= 0 or font.measure(text) <= width:
+            return text
+        while text and font.measure(text + "…") > width:
+            text = text[:-1]
+        return text.rstrip() + "…"
+
+    def _card_has_live(self) -> bool:
+        c = self.card or {}
+        tables = ([c.get("rows") or [], [[v for _, v in c.get("details") or []]]]
+                  + [s.get("rows") or [] for s in c.get("sections") or []])
+        return any(isinstance(cell, dict) and "until" in cell
+                   for rows in tables for row in rows for cell in row)
+
+    def _draw_card(self):
+        cv, px = self.cv, self.px
+        cv.delete("card")
+        self._card_bar = None
+        c = self.card
+        if not c or not hasattr(self, "globe_box"):
+            return
+        T = "card"
+        cx, cy, R, cw = self.globe_box
+        bx0, by0, bx1, by1 = self.center_box
+        area_top, area_bot = by0 + px(72), by1 - px(122)       # keep title + status strip visible
+        w = min(cw - px(20), px(660))
+        x0, x1 = cx - w / 2, cx + w / 2
+        ix0, ix1 = x0 + px(26), x1 - px(26)
+        IW = ix1 - ix0
+        limit = area_bot - area_top - px(26)                   # usable content height
+        row_h = px(26)
+        y = px(24)                                             # drawn from y=0, moved into place
+
+        def heading(text, right=""):
+            nonlocal y
+            cv.create_text(ix0, y, text=text, fill=CYAN_DIM, font=self.f_label, anchor="w", tags=T)
+            if right:
+                cv.create_text(ix1, y, text=right, fill=TEXT_DIM, font=self.f_label, anchor="e", tags=T)
+            y += px(12)
+            cv.create_line(ix0, y, ix1, y, fill=LINE, tags=T)
+            y += px(8)
+
+        def body(text, font=None, fill=TEXT):
+            nonlocal y
+            font = font or self.f_body
+            item = cv.create_text(ix0, y, text=text, fill=fill, font=font, anchor="nw",
+                                  width=IW, tags=T)
+            bb = cv.bbox(item)
+            while bb and bb[3] > limit and len(text) > 40:   # too long for the screen
+                text = text[:int(len(text) * 0.85)].rsplit(" ", 1)[0] + "…"
+                cv.itemconfigure(item, text=text)
+                bb = cv.bbox(item)
+            y = (bb[3] if bb else y) + px(10)
+
+        def table(rows, cols=None, colors=None):
+            nonlocal y
+            if not rows:
+                return
+            n = max(len(r) for r in rows)
+            if cols is None:
+                cols = [(0.0, "w")]
+                if n >= 2:
+                    rights = [(1.0 - 0.15 * k, "e") for k in range(n - 2 if n >= 3 else n - 1)][::-1]
+                    cols = cols + ([(0.15, "w")] if n >= 3 else []) + rights
+            for r_i, row in enumerate(rows):
+                if y + row_h > limit and r_i < len(rows):
+                    cv.create_text(ix0, y + row_h / 2, text=f"+ {len(rows) - r_i} more", anchor="w",
+                                   fill=TEXT_FAINT, font=self.f_label, tags=T)
+                    y += row_h
+                    return
+                row_color = (colors or [None] * len(rows))[r_i] if colors and r_i < len(colors) else None
+                for k, cell in enumerate(row[:len(cols)]):
+                    frac, anchor = cols[k]
+                    text, cc = self._cell_text(cell)
+                    x = ix0 + IW * frac
+                    font = self.f_label if k == 0 else self.f_phrase
+                    if anchor == "w":
+                        nxt = cols[k + 1] if k + 1 < len(cols) else (1.0, "e")
+                        room = IW * (nxt[0] - frac) - (px(80) if nxt[1] == "e" else px(12))
+                        text = self._fit(text, font, room)
+                    base = TEXT if r_i == 0 else TEXT_DIM
+                    fill = self._card_color(cc or row_color, base)
+                    cv.create_text(x, y + row_h / 2, text=text, fill=fill, anchor=anchor,
+                                   font=font, tags=T)
+                y += row_h
+            y += px(6)
+
+        # header
+        title = c.get("title", "")
+        cv.create_text(ix0, y, text=title, fill=CYAN_HI, font=self.f_head, anchor="w", tags=T)
+        if c.get("pinned"):
+            cv.create_text(ix0 + self.f_head.measure(title) + px(14), y, text="●  PINNED",
+                           fill=AMBER, font=self.f_label, anchor="w", tags=T)
+        cv.create_text(ix1, y, text=c.get("subtitle", ""), fill=AMBER, font=self.f_label,
+                       anchor="e", tags=T)
+        y += px(18)
+        cv.create_line(ix0, y, ix1, y, fill=LINE_HI, tags=T)
+        y += px(12)
+
+        # hero: big number + caption
+        if c.get("big"):
+            bw = self.f_big.measure(c["big"])
+            cv.create_text(ix0, y + px(38), text=c["big"], fill=WHITE, font=self.f_big,
+                           anchor="w", tags=T)
+            cv.create_text(ix0 + bw + px(18), y + px(38), text=c.get("caption", ""), fill=TEXT,
+                           font=self.f_head, anchor="w", width=IW - bw - px(18), tags=T)
+            y += px(84)
+        elif c.get("caption"):
+            body(c["caption"], self.f_head if len(c["caption"]) < 60 else self.f_body)
+
+        if c.get("body"):
+            body(c["body"])
+
+        details = c.get("details") or []
+        if details:
+            cw_ = IW / len(details)
+            for k, (label, value) in enumerate(details):
+                dx = ix0 + cw_ * k
+                cv.create_text(dx, y, text=label, fill=CYAN_DIM, font=self.f_label,
+                               anchor="nw", tags=T)
+                vt, vc = self._cell_text(value)
+                cv.create_text(dx, y + px(16), text=self._fit(vt, self.f_gauge, cw_ - px(6)),
+                               fill=self._card_color(vc, TEXT), font=self.f_gauge, anchor="nw", tags=T)
+            y += px(52)
+
+        if c.get("rows"):
+            if c.get("rows_title"):
+                heading(c["rows_title"])
+            else:
+                cv.create_line(ix0, y, ix1, y, fill=LINE, tags=T)
+                y += px(8)
+            table(c["rows"], c.get("cols"), c.get("row_colors"))
+
+        for sec in c.get("sections") or []:
+            if y + px(40) > limit:
+                break
+            y += px(6)
+            heading(sec.get("heading", ""), sec.get("right", ""))
+            if sec.get("body"):
+                body(sec["body"])
+            if sec.get("rows"):
+                table(sec["rows"], sec.get("cols"), sec.get("row_colors"))
+
+        # time-left bar (static when pinned)
+        y += px(6)
+        bar_y = y
+        y += px(14)
+        h = y
+        top = min(max(cy - h / 2, area_top), max(area_top, area_bot - h))
+        cv.move(T, 0, top)
+        bar = cv.create_line(ix0, top + bar_y, ix1, top + bar_y, fill=AMBER if c.get("pinned") else CYAN,
+                             width=max(1, px(2)), tags=T)
+        if not c.get("pinned"):
+            self._card_bar = (bar, ix0, ix1, top + bar_y)
+        bg = cv.create_polygon(chamfer(x0, top, x1, top + h, px(16)), fill=PANEL, outline=CYAN,
+                               width=max(1, px(2)), tags=T)
+        first = cv.find_withtag(T)[0]
+        cv.tag_lower(bg, first)
+        self._brackets_tag(x0 - px(5), top - px(5), x1 + px(5), top + h + px(5), T)
+        cv.tag_bind(T, "<Button-1>", self.hide_card)
+
+    def _update_card_bar(self):
+        if not self._card_bar or not self.card:
+            return
+        item, bx0, bx1, by = self._card_bar
+        ttl = float(self.card.get("ttl") or 10)
+        frac = max(0.0, 1.0 - (time.time() - self._card_start) / ttl)
+        try:
+            self.cv.coords(item, bx0, by, bx0 + (bx1 - bx0) * frac, by)
+        except tk.TclError:
+            pass
+
+    def _brackets_tag(self, x0, y0, x1, y1, tag):
+        L, w = self.px(18), max(1, self.px(2))
+        for (x, y, dx, dy) in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
+            self.cv.create_line(x, y, x + dx * L, y, fill=CYAN_HI, width=w, tags=tag)
+            self.cv.create_line(x, y, x, y + dy * L, fill=CYAN_HI, width=w, tags=tag)
 
     # ── JARVIS link ───────────────────────────────────────────────────────────
     def _poll_status(self):
@@ -1254,14 +1532,47 @@ class CommandCenter:
                 self._set_gauge(self.g_cpu, self.psutil.cpu_percent(interval=None))
                 self._set_gauge(self.g_ram, self.psutil.virtual_memory().percent)
             self._apply_status()       # lets a stale "speaking" flag fall back to standby
+            if self.card and self._card_has_live():
+                self._draw_card()      # live countdowns (bus, deadlines)
         if reschedule:
             self.root.after(1000, self._tick_stats)
+
+    def _hidden(self) -> bool:
+        """Nobody can see the globe: PC locked, or the foreground window covers the
+        HUD's whole monitor (a game, a maximised app on the same screen). Checked once
+        a second — the Win32 calls are cheap but not free."""
+        now = time.monotonic()
+        if now - getattr(self, "_hid_at", 0.0) < 1.0:
+            return self._hid
+        self._hid_at, self._hid = now, False
+        try:
+            u = ctypes.windll.user32
+            desk = u.OpenInputDesktop(0, False, 0x0100)          # DESKTOP_SWITCHDESKTOP
+            if not desk:
+                self._hid = True                                  # locked / secure desktop
+                return True
+            u.CloseDesktop(desk)
+            me = u.GetParent(self.root.winfo_id())
+            fg = u.GetForegroundWindow()
+            if not fg or fg == me:
+                return False
+            if u.MonitorFromWindow(fg, 2) != u.MonitorFromWindow(me, 2):
+                return False                                      # other screen: still visible
+            from ctypes import wintypes as W
+            mine, theirs = W.RECT(), W.RECT()
+            u.GetWindowRect(me, ctypes.byref(mine))
+            u.GetWindowRect(fg, ctypes.byref(theirs))
+            self._hid = (theirs.left <= mine.left and theirs.top <= mine.top
+                         and theirs.right >= mine.right and theirs.bottom >= mine.bottom)
+        except Exception:
+            self._hid = False
+        return self._hid
 
     def _frame(self):
         now = time.perf_counter()
         dt, self._last = min(now - self._last, 0.1), now
-        if self.root.state() == "iconic":
-            self.root.after(250, self._frame)
+        if self.root.state() == "iconic" or self._hidden():
+            self.root.after(FRAME_HIDDEN_MS, self._frame)
             return
         target = 1.0 if self._speaking() else 0.0
         rate = 4.0 if target > self.energy else 1.6          # snap up, ease down
@@ -1270,6 +1581,7 @@ class CommandCenter:
         energy = min(1.0, self.energy + self.ping * 0.6)
         ltarget = 1.0 if self._listening() else 0.0
         self.listen += (ltarget - self.listen) * min(1.0, dt * (5.0 if ltarget else 2.5))
+        self._update_card_bar()
         if self.globe:
             try:
                 t0 = time.perf_counter()
@@ -1279,7 +1591,9 @@ class CommandCenter:
             except tk.TclError:
                 pass   # mid-relayout
         spent = int((time.perf_counter() - now) * 1000)
-        self.root.after(max(5, FRAME_MS - spent), self._frame)
+        busy = (energy > 0.02 or self.listen > 0.02 or now - self.boot_start < 1.5
+                or (self.card is not None and time.time() - getattr(self, "_card_start", 0) < 1.5))
+        self.root.after(max(5, (FRAME_MS if busy else FRAME_IDLE_MS) - spent), self._frame)
 
     def close(self):
         _remove_own_pid_file()

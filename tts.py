@@ -1,20 +1,21 @@
 """TTS engine, cache, speak(), interrupt events, personality quips."""
 import os
+import re
 import sys
 import time
 import queue
 import hashlib
 import asyncio
 import tempfile
-import logging
 import random
 import threading
 import subprocess
 
 from logging_config import log, _NO_WINDOW
+from paths import data
 from config import (
-    TTS_VOICE, TTS_EDGE_RATE, TTS_RATE, TTS_VOLUME,
-    BASE_DIR, CONVO_TIMEOUT,
+    TTS_VOICE, TTS_BACKUP_VOICE, TTS_EDGE_RATE, TTS_RATE, TTS_VOLUME,
+    CONVO_TIMEOUT, BARGE_DIP_LEVEL,
 )
 import state
 import hud_bridge
@@ -37,7 +38,10 @@ def _init_pygame_mixer() -> bool:
             pygame = _pg
         if _pg.mixer.get_init():
             return True
-        _pg.mixer.pre_init(frequency=24000, size=-16, channels=2, buffer=512)
+        # 48 kHz = what Windows mixes at (no extra resample). A 4096-sample buffer
+        # (~85 ms) can't run dry when the PC is busy — JARVIS runs below-normal
+        # priority, and a tiny buffer made speech crackle/stutter under load.
+        _pg.mixer.pre_init(frequency=48000, size=-16, channels=2, buffer=4096)
         _pg.mixer.init()
         log.info("  \u2713 pygame mixer initialised")
         return True
@@ -67,9 +71,11 @@ threading.Thread(target=_init_tts_engine, daemon=True, name="tts-engine-init").s
 _tts_queue    = queue.Queue()
 _interrupt_event = threading.Event()
 _ai_cancelled    = threading.Event()
+_now_speaking: tuple | None = None   # (text, playback start) — for "carry on"
+_dipped = False
 
 # ── On-disk TTS cache ─────────────────────────────────────────────────────────
-_TTS_CACHE_DIR = os.path.join(BASE_DIR, ".tts_cache")
+_TTS_CACHE_DIR = data(".tts_cache")
 os.makedirs(_TTS_CACHE_DIR, exist_ok=True)
 _audio_cache: dict = {}
 _TTS_CACHE_MAX = 300
@@ -146,14 +152,33 @@ def _speak_edge(text: str) -> None:
             else:
                 with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
                     audio_path = f.name
-                asyncio.run(
-                    edge_tts.Communicate(text, voice=TTS_VOICE, rate=TTS_EDGE_RATE).save(audio_path)
-                )
                 is_temp = True
+                # The free Edge service now and then returns no audio for a voice
+                # (Andrew especially). Retry at once; last try uses a steady backup
+                # voice — a similar neural voice beats the robotic pyttsx3 fallback.
+                voice = TTS_VOICE if attempt < 2 else TTS_BACKUP_VOICE
+                try:
+                    asyncio.run(edge_tts.Communicate(text, voice=voice, rate=TTS_EDGE_RATE).save(audio_path))
+                except Exception as e:
+                    if type(e).__name__ == "NoAudioReceived":
+                        log.info(f"Edge TTS: no audio from {voice} (try {attempt + 1}/3) — retrying.")
+                        try:
+                            os.unlink(audio_path)
+                        except OSError:
+                            pass
+                        if attempt < 2:
+                            continue
+                        log.warning("Edge TTS returned no audio 3× — using pyttsx3 for this message.")
+                        _speak_pyttsx3(text)
+                        return
+                    raise
 
             pygame.mixer.music.load(audio_path)
             _interrupt_event.clear()
+            pygame.mixer.music.set_volume(TTS_VOLUME)   # load() resets it to full
             pygame.mixer.music.play()
+            global _now_speaking, _dipped
+            _now_speaking, _dipped = (text, time.time()), False
             while pygame.mixer.music.get_busy():
                 if _interrupt_event.is_set():
                     pygame.mixer.music.stop()
@@ -201,6 +226,8 @@ def _tts_worker() -> None:
         except Exception as ex:
             log.error(f"TTS worker error: {ex}")
         finally:
+            global _now_speaking
+            _now_speaking = None
             state.jarvis_speaking   = False
             hud_bridge.publish(speaking=False)
             if _tts_queue.qsize() == 0:
@@ -217,13 +244,84 @@ threading.Thread(target=_tts_worker, daemon=True, name="tts-worker").start()
 
 
 def speak(text: str) -> None:
+    if state.superseded():
+        log.info(f"\U0001f507 (superseded, not spoken) {text}")
+        return
     with state.state_lock:
         state._last_spoken = text
+        state.recent_spoken.append(text)
     log.info(f"\U0001f50a {text}")
     _tts_queue.put(text)
 
 
+def show_or_say(text: str, card: dict) -> bool:
+    """Screen-first answer: a Command Center card when it's on screen (or quiet
+    mode is on), else spoken. True if shown. "repeat that" / "read it out" still
+    have the text."""
+    if state.superseded():
+        return False
+    with state.state_lock:
+        state._last_spoken = text
+    shown = False
+    if state.quiet_mode and not state.game_active and not hud_bridge.hud_visible():
+        if hud_bridge.open_hud():                 # launches it, or un-minimises it
+            for _ in range(30):
+                if hud_bridge.hud_visible():
+                    break
+                time.sleep(0.15)
+            shown = hud_bridge.show_card(card, force=hud_bridge.hud_running())
+    if not shown:
+        shown = hud_bridge.show_card(card)
+    if shown:
+        log.info(f"\U0001f5a5 (card) {text}")
+        return True
+    speak(text)
+    return False
+
+
+# ── "Carry on" ────────────────────────────────────────────────────────────────
+_CHARS_PER_S = 15.0        # edge-tts speaking rate, roughly
+
+
+def _unspoken_part(text: str, elapsed: float) -> str:
+    """The rest of `text` from the sentence that was playing `elapsed` s in."""
+    sents = re.split(r"(?<=[.!?;])\s+", text.strip())
+    done = elapsed * _CHARS_PER_S
+    pos = 0
+    for i, sent in enumerate(sents):
+        if pos + len(sent) > done:
+            return " ".join(sents[i:])
+        pos += len(sent) + 1
+    return ""
+
+
+def dip() -> None:
+    """Drop JARVIS's voice while the user talks over it (voice_listener)."""
+    global _dipped
+    if not (_USE_EDGE_TTS and state.jarvis_speaking) or _dipped:
+        return
+    try:
+        pygame.mixer.music.set_volume(TTS_VOLUME * BARGE_DIP_LEVEL)
+        _dipped = True
+        log.info("\U0001f509 Dipped — hearing you over the voice.")
+    except Exception:
+        pass
+
+
+def undip() -> None:
+    global _dipped
+    if not _dipped:
+        return
+    _dipped = False
+    try:
+        pygame.mixer.music.set_volume(TTS_VOLUME)
+    except Exception:
+        pass
+
+
 def _stop_tts() -> None:
+    cur = _now_speaking
+    queued = []
     _interrupt_event.set()
     _ai_cancelled.set()
     if _USE_EDGE_TTS:
@@ -233,10 +331,15 @@ def _stop_tts() -> None:
             pass
     while not _tts_queue.empty():
         try:
-            _tts_queue.get_nowait()
+            item = _tts_queue.get_nowait()
             _tts_queue.task_done()
+            if item:
+                queued.append(item)
         except queue.Empty:
             break
+    rest = " ".join(([_unspoken_part(cur[0], time.time() - cur[1])] if cur else []) + queued).strip()
+    if len(rest) >= 25:               # worth offering "carry on" for
+        state.resume_speech = (rest, time.time())
 
 
 # ── Response pools ────────────────────────────────────────────────────────────
@@ -250,7 +353,7 @@ _QUIPS_SEARCH = [
     "Searching.", "On it.", "Looking it up.",
 ]
 _QUIPS_MEDIA = {
-    "playpause": ["Done.", "Toggling playback.", "On it."],
+    "playpause": ["Done."],
     "next":      ["Next.", "Skipping.", "Done."],
     "prev":      ["Going back.", "Previous.", "Done."],
     "stop":      ["Stopping.", "Done.", "Music off."],
