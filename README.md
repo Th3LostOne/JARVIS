@@ -317,6 +317,6 @@ Add its name to `APP_NAMES` and its install paths to `APP_EXTRA_CANDIDATES` in
 ---
 
 <p align="center">
-  <strong>J.A.R.V.I.S — LINKS Mark II</strong><br>
+  <strong>J.A.R.V.I.S</strong><br>
   <sub>Just A Rather Very Intelligent System, for Windows.</sub>
 </p>
