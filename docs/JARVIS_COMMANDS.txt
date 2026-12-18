@@ -318,6 +318,9 @@
   "play my liked songs"         Your Liked Songs ("shuffle my liked songs")
   "like this song"              Saves what's playing to Liked Songs
                                 ("unlike this song" removes it)
+  "save this song"              New song? Adds it to Liked Songs. Says so if it's
+                                already liked or in one of your playlists
+                                (also "add this song", "keep this track")
   "repeat this song"            Also "repeat the playlist", "repeat off"
   "shuffle on" / "shuffle off"
   "play" / "play it"            Resume — generic phrases still play/pause
@@ -541,6 +544,20 @@
   "message mom on whatsapp saying i'm on my way"   Drafts it in WhatsApp
   "send it" / "don't send it"   Nothing is sent until you confirm
   "open my chat with mom on whatsapp"
+
+  Morse code (pop-out window — type text, or paste morse to decode; Play / Copy):
+  "open the morse code translator"
+  "translate hello to morse"    Shown in the window and beeped out
+  "what's sos in morse code"
+  "decode dot dot dot space dash dash dash"   Say "space" between letters
+
+  New messages (Discord DMs + WhatsApp, read from their Windows notifications):
+  "any new messages"            Who wrote and what they said, since you last asked
+  "what's new on whatsapp"      One app only — also "who messaged me on discord",
+                                "read my messages", "did anyone message me"
+                                Needs the apps' notifications on. Discord server
+                                messages are only counted; WhatsApp chats you've
+                                already opened don't count.
   "what time is sunrise tomorrow"
   "sunset in tokyo"             Any city
   "what's the air quality"      Air quality index (US AQI) + advice

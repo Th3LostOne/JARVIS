@@ -196,8 +196,12 @@ def _spotify_control(t: str):
                     r"|remove\s+(?:this|that)(?:\s+(?:song|track))?\s+from\s+(?:my\s+)?liked\s+songs", t):
         return ("spotify_ctl", "unlike")
     # Bare "save that" is a game clip; saving a song needs the word song/track.
+    # "save/add/keep this song": into Liked Songs unless it's already in a playlist of yours.
+    if re.fullmatch(r"(?:save|add|keep)\s+(?:this|that|the)\s+(?:song|track|tune)"
+                    r"(?:\s+(?:on spotify|if it's new|if it is new|if it's not saved|if i don't have it))?"
+                    r"|is\s+(?:this|that)\s+(?:song|track)\s+(?:saved|in my (?:playlists?|library))", t):
+        return ("spotify_ctl", "save")
     if (re.fullmatch(r"(?:like|love|heart)\s+(?:this|that|the)(?:\s+(?:song|track|tune))?(?:\s+on spotify)?"
-                     r"|save\s+(?:this|that|the)\s+(?:song|track|tune)(?:\s+on spotify)?"
                      r"|(?:add|save|put)\s+(?:this|that)(?:\s+(?:song|track))?\s+(?:to|in)\s+"
                      r"(?:my\s+)?(?:liked songs|likes|favorites|favourites|library)", t)
             or t in ("i like this song", "i love this song", "i love this", "i like this")):
@@ -216,6 +220,73 @@ def _spotify_control(t: str):
                     r"(?:enable|disable)\s+shuffle", t):
         on = ("on" in t.split() and "off" not in t.split()) or t.startswith("enable")
         return ("spotify_ctl", "shuffle_on" if on else "shuffle_off")
+    return None
+
+
+_CLOCK = (r"(?:noon|midday|midnight|\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|o'?clock)?)"
+          r"(?:\s+(?:tomorrow|tonight|today|in the morning|in the afternoon|in the evening|at night))?")
+
+
+def _reminder_request(t: str):
+    """Alarms and reminders. Parsed early: the reminder text can hold any command
+    ("remind me to open discord in 5 minutes" used to open Discord right away)."""
+    t = re.sub(r"^(?:please\s+)?(?:set|create|make|add|put)\s+(?:a\s+|me\s+a\s+)?reminder\s+(?:to|for)\s+",
+               "remind me to ", t)
+    t = re.sub(r"^(?:can|could|would)\s+you\s+remind me", "remind me", t)
+    # ── Alarm / clock-time reminders (before duration reminders & timers) ────
+    _alarm = re.fullmatch(r"(?:(?:please\s+)?(?:set|make|create|put)\s+(?:an?\s+|my\s+)?alarm"
+                          r"|alarm|wake me(?:\s+up)?)\s+(?:for|at)\s+(" + _CLOCK + r")(?:\s+please)?", t)
+    if _alarm:
+        return ("alarm", _alarm.group(1))
+    _rat = (re.fullmatch(r"remind me\s+(?:at|by)\s+(" + _CLOCK + r")\s+to\s+(.+)", t)
+            or re.fullmatch(r"remind me\s+to\s+(.+?)\s+(?:at|by)\s+(" + _CLOCK + r")", t))
+    if _rat:
+        a, b = _rat.group(1), _rat.group(2)
+        return ("reminder_at", a, b) if t.startswith(("remind me at", "remind me by")) \
+            else ("reminder_at", b, a)
+
+    # ── Reminder (before timers — "remind me in 10 minutes" has a duration) ──
+    _remind = re.search(r"remind me\s+in\s+(.+?)\s+to\s+(.+)", t)
+    if _remind:
+        return ("reminder", _remind.group(1), _remind.group(2))
+    _remind = re.fullmatch(r"remind me\s+to\s+(.+?)\s+in\s+((?:\d+|an?|half an?|a quarter of an?)\s+"
+                           r"(?:and a half\s+)?(?:hours?|minutes?|mins?|seconds?|secs?)"
+                           r"(?:\s+(?:and\s+)?\d+\s+(?:minutes?|mins?|seconds?|secs?))?)", t)
+    if _remind:
+        return ("reminder", _remind.group(2), _remind.group(1))
+    _later = re.fullmatch(r"remind me\s+(?:to|about)\s+(.+)", t)
+    if _later:                     # no time we can read: ask, never run the text as a command
+        return ("reminder_at", None, _later.group(1))
+    return None
+
+
+_MORSE = r"(?:morse|mores|moss|morris|horse)(?:\s+code)?"      # STT hears "morse" many ways
+
+
+def _morse_request(t: str):
+    """"open the morse code translator", "translate hello to morse", "decode dot dot dash"."""
+    if not re.search(r"\b(?:morse|mores|morris)\b|\b(?:moss|horse)\s+code\b", t):
+        m = re.fullmatch(r"(?:decode|translate|what\s+(?:does|is))\s+(?:this\s+)?(.+?)(?:\s+(?:say|mean|spell))?", t)
+        if m:
+            import morse_code
+            if morse_code.spoken_symbols(m.group(1)):
+                return ("morse", "decode", m.group(1))
+        return None
+    if re.fullmatch(rf"(?:(?:open|show|launch|start|bring\s+up|pull\s+up|give\s+me)\s+)?(?:me\s+)?(?:the\s+|a\s+|my\s+)?"
+                    rf"{_MORSE}(?:\s+(?:translator|translation|converter|decoder|encoder|window|app|tool|pad))?", t):
+        return ("morse", "open", None)
+    m = (re.fullmatch(rf"(?:decode|translate|read|what\s+(?:does|is))\s+(?:this\s+|the\s+)?(?:{_MORSE}\s+)?(.+?)"
+                      rf"(?:\s+(?:in|from)\s+{_MORSE})?(?:\s+(?:say|mean|spell))?", t))
+    if m:
+        import morse_code
+        if morse_code.spoken_symbols(m.group(1)):
+            return ("morse", "decode", m.group(1))
+    m = (re.fullmatch(rf"(?:translate|convert|turn|put|change|write|spell|say|type)\s+(.+?)\s+(?:to|into|in|as)\s+{_MORSE}", t)
+         or re.fullmatch(rf"(?:what(?:'s|s|\s+is)|how\s+(?:do\s+(?:you|i)|would\s+(?:you|i))\s+(?:say|write|spell|do))"
+                         rf"\s+(.+?)\s+in\s+{_MORSE}", t)
+         or re.fullmatch(rf"{_MORSE}\s+(?:for|of)\s+(.+)", t))
+    if m:
+        return ("morse", "encode", m.group(1).strip(" '\""))
     return None
 
 
@@ -244,7 +315,8 @@ def _spotify_request(t: str):
         return ("open_app", q, APP_MAP.get(q))
     mode = "shuffle" if verb == "shuffle" else "play"
     for rx, kind in (
-            (r"(?:my|the)\s+(.+?)\s+playlist", "playlist"),
+            (r"my\s+(.+?)\s+playlist", "my_playlist"),        # must be one of yours
+            (r"(?:the)\s+(.+?)\s+playlist", "playlist"),
             (r"(?:the\s+)?playlist\s+(?:called\s+)?(.+)", "playlist"),
             (r"(.+?)\s+playlist", "playlist"),
             (r"(?:the\s+)?album\s+(.+)", "album"),
@@ -256,6 +328,9 @@ def _spotify_request(t: str):
         mk = re.fullmatch(rx, q)
         if mk:
             return ("spotify_play", kind, mk.group(1).strip(), mode)
+    mine = re.fullmatch(r"my\s+(.+)", q)
+    if mine:                                                # "shuffle my hype": a playlist of yours, if close
+        return ("spotify_play", "mine", mine.group(1).strip(), mode)
     if mode == "shuffle":                                   # "shuffle drake" → the artist
         return ("spotify_play", "artist", q, mode)
     return ("spotify_play", "track", q, mode)
@@ -463,6 +538,31 @@ def _whatsapp_request(t: str):
 
 
 _DC = r"(?:discord|this\s+cord|the\s+cord)"          # common STT mishearings
+
+
+_MSGS = r"(?:messages?|dms?|texts?|pms?|direct\s+messages)"
+
+
+def _new_messages_request(t: str):
+    """"any new messages", "what's new on whatsapp", "who messaged me on discord"."""
+    app = r"(?:\s+(?:on|in|from)\s+(?:my\s+)?(?:(?P<wa>" + _WA + r")|(?P<dc>" + _DC + r")))?"
+    sent = r"(?:\s+(?:that\s+)?(?:were|was|got|have\s+been|been)?\s*sent\s+to\s+me|\s+(?:did|have|do)\s+i\s+(?:get|got|have))?"
+    pats = (
+        rf"(?:do\s+i\s+have|have\s+i\s+got|did\s+i\s+get|did\s+i\s+miss|i\s+got|got|any|are\s+there)\s+(?:any\s+)?"
+        rf"(?:new\s+|unread\s+)?{_MSGS}{sent}{app}",
+        rf"(?:what(?:'s|s|\s+is|\s+are)?\s+)?(?:my\s+)?(?:new|unread|latest)\s+{_MSGS}{sent}{app}",
+        rf"(?:read|check|show|tell\s+me|read\s+me|go\s+through)\s+(?:me\s+)?(?:my\s+)?(?:new\s+|unread\s+|latest\s+)?{_MSGS}{app}",
+        rf"(?:what(?:'s|s|\s+is)|anything)\s+new\s+(?:on|in)\s+(?:my\s+)?(?:(?P<wa>{_WA})|(?P<dc>{_DC}))",
+        rf"(?:did|has)\s+(?:anyone|anybody|someone|somebody)\s+(?:message|messaged|text|texted|dm|dmed|dm'd|pm|write\s+to|written\s+to)(?:\s+me)?{app}",
+        rf"who\s+(?:has\s+)?(?:messaged|texted|dmed|dm'd|wrote\s+to|written\s+to)\s+me{app}",
+        rf"what\s+{_MSGS}{sent}{app}",
+        rf"(?:check|read)\s+(?:my\s+)?(?:(?P<wa>{_WA})|(?P<dc>{_DC}))(?:\s+(?:messages|dms))?",
+    )
+    for p in pats:
+        m = re.fullmatch(p, t)
+        if m:
+            return ("new_messages", "whatsapp" if m.group("wa") else "discord" if m.group("dc") else None)
+    return None
 _DC_TARGET = r"(?:my\s+)?([a-z#][a-z0-9#' -]{0,38}?)"
 
 
@@ -492,7 +592,7 @@ def _discord_message_request(t: str):
 # Intents whose argument is free text: "and" inside them is part of the text.
 _TEXT_INTENTS = {"discord_message", "whatsapp", "note", "type_text", "translate", "reminder",
                  "reminder_at", "remember_fact", "web_search", "define", "wikipedia", "mode_edit",
-                 "layout", "schedule", "find_file", "summarize_file"}
+                 "layout", "schedule", "find_file", "summarize_file", "morse"}
 # Never fired as part of a compound — say these on their own.
 _NO_COMPOUND = {"ai", "shutdown", "restart", "sleep", "restart_jarvis", "recycle_bin",
                 "send_pending", "multi_sequence", "confirm", "app_updates"}
@@ -653,7 +753,7 @@ def _round2_intents(t: str):
     if re.fullmatch(r"clear\s+(?:my\s+|the\s+)?clipboard\s+history|forget\s+what\s+i\s+copied", t):
         return ("clip_history", "clear", 1)
     if re.fullmatch(r"(?:read|show|list|what(?:'s|\s+is)\s+in)\s+(?:me\s+)?(?:my\s+|the\s+)?clipboard\s+history"
-                    r"|what\s+(?:have|did)\s+i\s+copy(?:\s+(?:recently|today|lately))|what\s+have\s+i\s+copied(?:\s+\w+)?", t):
+                    r"|what\s+(?:have|did)\s+i\s+copy(?:\s+(?:recently|today|lately))?|what\s+have\s+i\s+copied(?:\s+\w+)?", t):
         return ("clip_history", "list", 1)
     if re.fullmatch(r"what\s+did\s+i\s+copy\s+(?:before\s+(?:that|this)|earlier|previously|last\s+time)", t):
         return ("clip_history", "read", 2)
@@ -964,6 +1064,12 @@ def parse_intent(text: str) -> tuple:
     _sch = _schedule_request(t)
     if _sch:
         return _sch
+    _rem = _reminder_request(t)
+    if _rem:
+        return _rem
+    _mor = _morse_request(t)
+    if _mor:
+        return _mor
 
     # ── Translate — first, since the phrase itself can contain command words ─
     _tr = (re.fullmatch(r"(?:how\s+(?:do|would|can)\s+(?:you|i)\s+say|how\s+to\s+say"
@@ -990,6 +1096,10 @@ def parse_intent(text: str) -> tuple:
                     r"|(?:stop|don't)\s+keep(?:ing)?\s+(?:this|it|that|the\s+window)(?:\s+window)?\s+on\s+top"
                     r"|(?:turn\s+off|disable)\s+(?:always\s+)?on\s+top", t):
         return ("pin_window", False)
+
+    _nm = _new_messages_request(t)
+    if _nm:
+        return _nm
 
     # ── WhatsApp — early: the message text can contain any command words ─────
     _wa = _whatsapp_request(t)
@@ -1266,8 +1376,9 @@ def parse_intent(text: str) -> tuple:
             or (re.search(r'\bplay\b', t) and not _question_ctx)):
         return ("media", "play")
 
-    if any(w in t for w in ["next song", "next track", "skip",
-                              "next one", "skip this", "skip song"]):
+    if (any(w in t for w in ["next song", "next track", "skip",
+                               "next one", "skip this", "skip song"])
+            or re.fullmatch(r"next(?:\s+please)?", t)):
         return ("media", "next")
     if any(w in t for w in ["previous song", "previous track", "go back",
                               "last song", "last track", "back to the last"]):
@@ -1396,7 +1507,7 @@ def parse_intent(text: str) -> tuple:
     if (any(w in t for w in ["what day", "what's the date", "today's date",
                               "what date is it", "current date"])
             and not re.search(r"\bwhat\s+(?:day|date)\s+(?:is|does|will|was)\s+(?!it\b|today\b|tomorrow\b)", t)):
-        return ("date", None)
+        return ("date", 1 if re.search(r"\btomorrow\b", t) else -1 if re.search(r"\byesterday\b", t) else None)
 
     # ── System power ──────────────────────────────────────────────────────────
     if _SHUTDOWN_RE.fullmatch(t):
@@ -1404,6 +1515,10 @@ def parse_intent(text: str) -> tuple:
     if any(w in t for w in ["restart jarvis", "reboot jarvis", "reload jarvis",
                               "reset jarvis", "refresh jarvis"]):
         return ("restart_jarvis", None)
+    _ra = re.fullmatch(r"(?:(?:please|can you|could you)\s+)?(?:restart|reboot|relaunch|reopen|reload)\s+"
+                       r"(?:the\s+|my\s+)?(.+?)(?:\s+app)?(?:\s+please)?", t)
+    if _ra and _ra.group(1) in APP_NAMES:
+        return ("restart_app", _ra.group(1))
     if _RESTART_RE.fullmatch(t):
         return ("restart", None)
     if _SLEEP_RE.fullmatch(t):
@@ -1463,6 +1578,11 @@ def parse_intent(text: str) -> tuple:
             return ("close_app", app_name)
 
     # ── Folders ───────────────────────────────────────────────────────────────
+    # "file location of jarvis", "path to jarvis", "directory of my downloads"
+    _fl = re.search(r"\b(?:file\s+location|location|folder|directory|path|install(?:ation)?\s+folder)"
+                    r"\s+(?:of|to|for)\s+(?:the\s+|my\s+)?([a-z]+)\b", t)
+    if _fl and _fl.group(1) in FOLDER_MAP:
+        return ("open_folder", _fl.group(1))
     for folder_name in FOLDER_MAP:
         if folder_name in t and any(w in t for w in ["open", "show", "go to",
                                                        "navigate to", "take me to",
@@ -1559,30 +1679,6 @@ def parse_intent(text: str) -> tuple:
     if any(w in t for w in ["open timer", "open the timer",
                               "timer app", "show timer", "open stopwatch"]):
         return ("open_timer_app", None)
-
-    # ── Alarm / clock-time reminders (before duration reminders & timers) ────
-    _CLOCK = (r"(?:noon|midday|midnight|\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|o'?clock)?)"
-              r"(?:\s+(?:tomorrow|tonight|today|in the morning|in the afternoon|in the evening|at night))?")
-    _alarm = re.fullmatch(r"(?:(?:please\s+)?(?:set|make|create|put)\s+(?:an?\s+|my\s+)?alarm"
-                          r"|alarm|wake me(?:\s+up)?)\s+(?:for|at)\s+(" + _CLOCK + r")(?:\s+please)?", t)
-    if _alarm:
-        return ("alarm", _alarm.group(1))
-    _rat = (re.fullmatch(r"remind me\s+(?:at|by)\s+(" + _CLOCK + r")\s+to\s+(.+)", t)
-            or re.fullmatch(r"remind me\s+to\s+(.+?)\s+(?:at|by)\s+(" + _CLOCK + r")", t))
-    if _rat:
-        a, b = _rat.group(1), _rat.group(2)
-        return ("reminder_at", a, b) if t.startswith(("remind me at", "remind me by")) \
-            else ("reminder_at", b, a)
-
-    # ── Reminder (before timers — "remind me in 10 minutes" has a duration) ──
-    _remind = re.search(r"remind me\s+in\s+(.+?)\s+to\s+(.+)", t)
-    if _remind:
-        return ("reminder", _remind.group(1), _remind.group(2))
-    _remind = re.fullmatch(r"remind me\s+to\s+(.+?)\s+in\s+((?:\d+|an?|half an?|a quarter of an?)\s+"
-                           r"(?:and a half\s+)?(?:hours?|minutes?|mins?|seconds?|secs?)"
-                           r"(?:\s+(?:and\s+)?\d+\s+(?:minutes?|mins?|seconds?|secs?))?)", t)
-    if _remind:
-        return ("reminder", _remind.group(2), _remind.group(1))
 
     # ── Timer set ─────────────────────────────────────────────────────────────
     # "give me 5 minutes" / "i need 10 minutes" are caught by the duration
@@ -1762,10 +1858,13 @@ def parse_intent(text: str) -> tuple:
                               "formula 1", "latest f1", "f1 latest"]):
         return ("f1_news", None)
 
-    if any(w in t for w in ["world news", "current events", "latest news", "news update",
+    if (any(w in t for w in ["world news", "current events", "latest news", "news update",
                               "what's going on in the world", "what is going on in the world",
                               "what's happening in the world", "catch me up on the news",
-                              "what's in the news"]):
+                              "what's in the news"])
+            or re.fullmatch(r"(?:what(?:'s|s|\s+is)\s+)?(?:the\s+)?(?:news|headlines)(?:\s+today)?"
+                            r"|(?:read|tell|give)(?:\s+me)?\s+the\s+(?:news|headlines)|any\s+(?:news|headlines)(?:\s+today)?", t)):
+        # before the fuzzy fallback, which heard "what's the news" as "what's the ost"
         return ("world_news", None)
 
     # ── Audio switch ─────────────────────────────────────────────────────────

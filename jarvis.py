@@ -31,6 +31,12 @@ except ImportError as e:
     )
     sys.exit(1)
 
+# ── Speech model first: it's the slowest thing to load, so it loads while
+#    everything below is imported (listen_loop's own call is then a no-op) ──────
+if __name__ == "__main__":
+    import stt
+    stt.load_async()
+
 # ── Module imports (logging + config run at import time) ──────────────────────
 from logging_config import log, begin_session
 from tts import speak
@@ -76,6 +82,7 @@ if __name__ == "__main__":
     except Exception as e:
         log.warning(f"Clipboard history not started: {e}")
     for _mod, _fn, _what in (("handlers.scheduler", "start_schedule_watch", "Scheduled commands"),
+                             ("handlers.inbox", "start_message_watch", "New-message watch"),
                              ("handlers.info", "start_f1_watch", "F1 alerts"),
                              ("handlers.screentime", "start_screen_time", "Screen time")):
         try:

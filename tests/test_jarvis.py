@@ -9,6 +9,7 @@ import datetime
 import logging
 import os
 import sys
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -65,8 +66,10 @@ class Routing(unittest.TestCase):
         ("play blinding lights", ("spotify_play", "track", "blinding lights", "play")),
         ("can you play numb by linkin park please",
          ("spotify_play", "track", "numb by linkin park", "play")),
-        ("play my hype playlist", ("spotify_play", "playlist", "hype", "play")),
-        ("shuffle my racing playlist", ("spotify_play", "playlist", "racing", "shuffle")),
+        ("play my hype playlist", ("spotify_play", "my_playlist", "hype", "play")),
+        ("shuffle my racing playlist", ("spotify_play", "my_playlist", "racing", "shuffle")),
+        ("shuffle my hype", ("spotify_play", "mine", "hype", "shuffle")),
+        ("play the chill playlist", ("spotify_play", "playlist", "chill", "play")),
         ("play the album after hours", ("spotify_play", "album", "after hours", "play")),
         ("play some drake songs", ("spotify_play", "artist", "drake", "play")),
         ("queue numb by linkin park", ("spotify_play", "track", "numb by linkin park", "queue")),
@@ -106,7 +109,7 @@ class Routing(unittest.TestCase):
         ("yo clip that", ("clip", None)),
         ("save that", ("clip", None)),
         ("save the replay", ("clip", None)),
-        ("save this song", ("spotify_ctl", "like")),
+        ("save this song", ("spotify_ctl", "save")),
         ("open my clips", ("open_clips", None)),
         ("what's in my clipboard", ("clipboard_read", None)),
         ("screenshot the game", ("game_capture", "screenshot")),
@@ -1207,6 +1210,186 @@ class StartupWindow(unittest.TestCase):
         for heard in ("what's up", "i'm singing along to this", "type hello", "goodnight"):
             with self.subTest(heard=heard):
                 self.assertFalse(vl._startup_command(heard))
+
+
+class WakePreCheck(unittest.TestCase):
+    def test_lenient_wake_match(self):
+        import voice_listener as vl
+        for heard in ("jarvis open spotify", "hey jervis", "javis what's the weather", "travis set a timer"):
+            with self.subTest(heard=heard):
+                self.assertTrue(vl._sounds_like_wake(heard))
+        for heard in ("i was singing along to the radio", "what's up how was your day", "open the door"):
+            with self.subTest(heard=heard):
+                self.assertFalse(vl._sounds_like_wake(heard))
+
+
+class JarvisAsObject(unittest.TestCase):
+    def test_wake_word_kept_when_it_is_the_object(self):
+        import voice_listener as vl
+        self.assertEqual(vl._wake_command("open the file location of jarvis"), "open the file location of jarvis")
+        self.assertEqual(vl._wake_command("jarvis file location of jarvis"), "file location of jarvis")
+        self.assertEqual(vl._wake_command("jarvis play music"), "play music")
+        self.assertEqual(vl._wake_command("play music jarvis"), "play music")
+        self.assertEqual(vl._wake_command("jarvis"), "")
+
+    def test_jarvis_folder_phrases(self):
+        for heard in ("open the file location of jarvis", "file location of jarvis",
+                      "path to jarvis", "directory of jarvis", "open jarvis folder"):
+            with self.subTest(heard=heard):
+                self.assertEqual(parse_intent(heard), ("open_folder", "jarvis"))
+
+
+class RoutePlausible(unittest.TestCase):
+    def test_guard(self):
+        from handlers.ai_handler import route_plausible
+        for heard, cmd in (("crank it up", "volume up"), ("fire up discord", "open discord"),
+                           ("is it gonna be cold tomorrow", "weather tomorrow"),
+                           ("put some music on", "play music")):
+            with self.subTest(heard=heard):
+                self.assertTrue(route_plausible(heard, cmd))
+        for heard, cmd in (("please", "quiet mode"), ("path to jarvis", "show commands"),
+                           ("file location to", "show commands")):
+            with self.subTest(heard=heard):
+                self.assertFalse(route_plausible(heard, cmd))
+
+
+class SpotifySaveAndShuffle(unittest.TestCase):
+    def test_save_phrases(self):
+        for heard in ("save this song", "add this song", "keep this track", "save this song if it's new"):
+            with self.subTest(heard=heard):
+                self.assertEqual(parse_intent(heard), ("spotify_ctl", "save"))
+        self.assertEqual(parse_intent("like this song"), ("spotify_ctl", "like"))
+        self.assertEqual(parse_intent("add this to my hype playlist"), ("add_to_playlist", "hype"))
+        self.assertEqual(parse_intent("save that")[0], "clip")
+
+    def test_shuffle_retries_restriction_violated(self):
+        from unittest import mock
+        from handlers import media
+
+        class Err(Exception):
+            http_status = 403
+        calls = []
+
+        class SP:
+            def shuffle(self, on, device_id=None):
+                calls.append(on)
+                if len(calls) < 3:
+                    raise Err("Restriction violated")
+        with mock.patch.object(media.time, "sleep"):
+            media._set_shuffle(SP(), True, "dev", background=False)
+        self.assertEqual(calls, [True, True, True])
+
+
+class NewMessages(unittest.TestCase):
+    def test_phrases(self):
+        for heard, app in (("any new messages", None), ("whats new messages was sent to me", None),
+                           ("do i have any messages on whatsapp", "whatsapp"),
+                           ("what's new on whatsapp", "whatsapp"), ("who messaged me on discord", "discord"),
+                           ("did anyone message me", None), ("read my messages", None),
+                           ("check my discord dms", "discord"), ("any unread texts on whatsapp", "whatsapp")):
+            with self.subTest(heard=heard):
+                self.assertEqual(parse_intent(heard), ("new_messages", app))
+
+    def test_not_stolen(self):
+        self.assertEqual(parse_intent("message alex on whatsapp saying hi")[0], "whatsapp")
+        self.assertEqual(parse_intent("message sam on discord saying on in 5")[0], "discord_message")
+        self.assertEqual(parse_intent("open my chat with mum on whatsapp")[0], "whatsapp")
+        self.assertEqual(parse_intent("what's the news")[0], "world_news")
+
+    def test_parse_toast_and_summary(self):
+        from handlers import inbox
+        xml = (b'<toast><visual><binding template="ToastGeneric"><text>Alex</text>'
+               b'<text>you on tonight?</text><text placement="attribution">via app</text>'
+               b'</binding></visual></toast>')
+        self.assertEqual(inbox.parse_toast(xml), ("Alex", "you on tonight?"))
+        self.assertIsNone(inbox.parse_toast(b"not xml"))
+        self.assertTrue(inbox.is_server_message("discord", "sam (#general, Racing Club)"))
+        self.assertFalse(inbox.is_server_message("discord", "sam"))
+        now = time.time()
+        msgs = [{"id": 1, "app": "whatsapp", "title": "Mum", "body": "dinner at 6", "time": now - 120, "server": False},
+                {"id": 2, "app": "discord", "title": "sam", "body": "gg", "time": now, "server": False}]
+        text, card = inbox.summarise(msgs, 1, None, {})
+        self.assertIn("2 new messages", text)
+        self.assertIn("Mum on WhatsApp: dinner at 6", text)
+        self.assertIn("1 Discord server message", text)
+        self.assertEqual(len(card["rows"]), 2)
+        text, _ = inbox.summarise([], 0, "whatsapp", {"whatsapp": 2})
+        self.assertIn("No new messages on WhatsApp", text)
+        self.assertIn("2 unread chats", text)
+
+
+class OwnPlaylistGuess(unittest.TestCase):
+    def test_high_means_hype(self):
+        from unittest import mock
+        from handlers import media
+        own = [("hype", "spotify:playlist:H"), ("racing", "spotify:playlist:R"),
+               ("japan", "spotify:playlist:J"), ("anime", "spotify:playlist:J"), ("Chill Vibes", "spotify:playlist:C")]
+        with mock.patch.object(media, "_own_playlists", return_value=own):
+            self.assertEqual(media._match_own_playlist(None, "high", 0.45)["uri"], "spotify:playlist:H")
+            self.assertEqual(media._match_own_playlist(None, "racin", 0.45)["uri"], "spotify:playlist:R")
+            self.assertEqual(media._match_own_playlist(None, "chill", 0.45)["uri"], "spotify:playlist:C")
+            self.assertIsNone(media._match_own_playlist(None, "metallica", 0.45))
+            self.assertIsNone(media._match_own_playlist(None, "top hits", 0.75))  # "the top hits playlist": public search
+
+
+class AuditRegressions(unittest.TestCase):
+    def test_reminder_text_is_never_run_as_a_command(self):
+        cases = {
+            "remind me to open discord in 5 minutes": ("reminder", "5 minutes", "open discord"),
+            "remind me in 5 minutes to play music": ("reminder", "5 minutes", "play music"),
+            "remind me to check the weather at 5 pm": ("reminder_at", "5 pm", "check the weather"),
+            "set a reminder to open steam at 8": ("reminder_at", "8", "open steam"),
+            "remind me to search for flights tomorrow": ("reminder_at", None, "search for flights tomorrow"),
+        }
+        for heard, want in cases.items():
+            with self.subTest(heard=heard):
+                self.assertEqual(parse_intent(heard), want)
+
+    def test_clipboard_and_news(self):
+        self.assertEqual(parse_intent("what did i copy"), ("clip_history", "list", 1))
+        for heard in ("any news", "read the news", "what's the news"):
+            with self.subTest(heard=heard):
+                self.assertEqual(parse_intent(heard)[0], "world_news")
+
+    def test_inbox_watch_thread_keeps_running(self):
+        import inspect
+        from handlers import inbox
+        self.assertNotIn("shutdown_flag", inspect.getsource(inbox._loop))   # an Event: always truthy
+
+
+class LeftoverFixes(unittest.TestCase):
+    def test_restart_an_app(self):
+        self.assertEqual(parse_intent("restart discord"), ("restart_app", "discord"))
+        self.assertEqual(parse_intent("relaunch spotify"), ("restart_app", "spotify"))
+        self.assertEqual(parse_intent("restart my pc")[0], "restart")
+        self.assertEqual(parse_intent("restart jarvis")[0], "restart_jarvis")
+
+    def test_next_and_date(self):
+        self.assertEqual(parse_intent("next"), ("media", "next"))
+        self.assertEqual(parse_intent("what's the date tomorrow"), ("date", 1))
+        self.assertEqual(parse_intent("what's the date"), ("date", None))
+
+    def test_bare_power_phrase_asks_first(self):
+        from unittest import mock
+        import handlers, state
+        with mock.patch.object(handlers, "speak") as sp, mock.patch.object(handlers, "handle_restart") as hr:
+            handlers._dispatch("can you restart", "restart", [None])
+            hr.assert_not_called()
+            self.assertEqual(state.pending_action["data"], "restart")
+            self.assertIn("Say yes", sp.call_args[0][0])
+        state.pending_action = None
+
+    def test_morse(self):
+        import morse_code as m
+        self.assertEqual(m.encode("SOS"), "... --- ...")
+        self.assertEqual(m.decode("... --- ... / .... .."), "SOS HI")
+        self.assertEqual(m.from_speech("dot dot dot space three dashes"), "... ---")
+        self.assertTrue(m.looks_like_morse("... --- ..."))
+        self.assertFalse(m.looks_like_morse("hello"))
+        self.assertEqual(parse_intent("translate hello to morse"), ("morse", "encode", "hello"))
+        self.assertEqual(parse_intent("open the morse code translator"), ("morse", "open", None))
+        self.assertEqual(parse_intent("decode dot dot dot space dash dash dash")[:2], ("morse", "decode"))
+        self.assertEqual(parse_intent("translate hello to spanish")[0], "translate")
 
 
 class SchedulerTests(unittest.TestCase):

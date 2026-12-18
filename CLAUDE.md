@@ -71,6 +71,9 @@ Jarvis/
 │   ├── whatsapp.py        # WhatsApp Desktop: saved number → whatsapp://send; else search WhatsApp's own
 │   │                      #   chats via UI Automation, verify the chat header; sent only on "send it"
 │   ├── discord_msg.py     # Discord DMs/channels via the app's Ctrl+K switcher; draft, sent only on "send it"
+│   ├── inbox.py           # "any new messages": Discord/WhatsApp toasts from wpndatabase.db (read-only),
+│   │                      #   message-watch thread buffers them in memory only; text never logged
+│   ├── morse.py           # "translate X to morse" / "decode dot dash…" → morse_app.py window + beeps
 │   ├── memory.py          # personal facts ("remember my X is Y"); recall hooked into the AI fallback
 │   ├── racing.py          # race setup/restore (RACE_* in config) + live iRacing info (pyirsdk)
 │   ├── study.py           # subnet maths, binary/hex, spoken subnetting quiz (state.quiz)
@@ -91,6 +94,8 @@ Jarvis/
 │
 # ── Companion App ────────────────────────────────────────────────────────────
 ├── timer_app.py           # Standalone tkinter timer UI (~903 lines); IPC via JSON queues
+├── morse_app.py           # Morse pop-out window (standalone tkinter; request file .morse_request.json)
+├── morse_code.py          # pure morse encode/decode/spoken-dots/beep timing (no JARVIS imports)
 ├── hud_app.py             # Command Center: full-screen HUD (neural globe + command list);
 │                          #   standalone tkinter, opened by "show commands" / tray left-click
 │
@@ -130,6 +135,8 @@ OneDrive-synced repo — never build a runtime path from `BASE_DIR`:
 ├── .timer_*.json, .reminders.json, .hud_*   # IPC (.hud_card.json = info card) with timer_app.py / hud_app.py
 ├── .game_active           # game_watch heartbeat; timer_app holds reminder pop-ups while it's fresh
 ├── .held_reminders.json   # reminders that fired mid-game, read out when the game closes
+├── app_paths.json         # last scan's APP_MAP — loaded at import so modes work instantly at logon
+├── .morse_pid, .morse_request.json   # Morse window single-instance + requests
 ├── custom_modes.json      # modes made by voice
 ├── layouts.json           # saved window layouts
 ├── .deadline_alerts.json  # deadlines already announced
@@ -187,8 +194,11 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **pystray must run on the main thread** — `tray.run(setup=...)` is always the last call in `jarvis.py`.
 - **Steam games** are read from every Steam library at `config.py` import (`STEAM_GAMES`, name→appid) and launched via `steam://rungameid/`. `intent_parser.match_steam_game()` is deliberately strict — single words ("monster") must stay Spotify songs.
 - **Game Bar** powers "clip that" / game screenshots / recording: hotkeys, then confirm by watching `captures_dir()` for a new file (snapshot diff, not mtimes).
+- **Fast start**: `APP_MAP` is filled from `app_paths.json` at import, then refreshed by the `app-scan`
+  thread; launches call `wait_for_apps()`. The process stays normal priority until 60 s after "Online."
+  (`config.lower_priority`), and `jarvis.py` starts the Whisper load before the other imports.
 - **App paths** are resolved at `config.py` import time via `APP_MAP`. To add a new app: add to `APP_NAMES`, add candidate paths to `APP_EXTRA_CANDIDATES`.
-- **IPC with timer_app.py** uses JSON queue files under `BASE_DIR` — paths defined in `config.py` as `_TIMER_CMD_FILE` / `_TIMER_RESP_FILE`.
+- **IPC with timer_app.py** uses JSON files in `%LOCALAPPDATA%\JARVIS` — `config.py` `_TIMER_QUEUE` (commands) / `_TIMER_STATE` (state) / `_TIMER_PID`.
 - **TTS caching**: `tts.py` caches edge-tts output by MD5 of the text string in `.tts_cache/`. Quips are pre-cached at startup.
 - **Secrets** go in `local_secrets.py` (gitignored), read via `config._secret()`. Never hardcode keys in `config.py` — it's committed. Keys for optional features use `_secret(name, optional=True)` so a missing key doesn't log a warning.
 - **Jolpica (F1) returns 403** for fake browser User-Agents — send a plain one (`JARVIS/2.0`), not `INFO_UA`.
@@ -199,7 +209,7 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **HUD full screen** is native (strip WS_CAPTION, SetWindowPos to the monitor rect). Tk 8.6's `-fullscreen` always fills the *primary* monitor. Target monitor = EDID code in `hud_app.TARGET_MONITOR_IDS` (HP = `HPN`/`HWP`).
 - **Crash handling** lives in `logging_config.py`: `threading.excepthook` + `sys.excepthook` log CRITICAL with traceback → `_CrashReportHandler` writes `crash_reports/`. `recent_problems()` is an in-memory WARNING+ buffer (diagnostics reads that, never `jarvis.log`). Deliberate exits must call `end_session()` first, or the next start reports a crash.
 - **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`, `game-watch`, `deadline-watch`, `clipboard-watch`,
-  `schedule-watch`, `f1-watch`, `screen-time`).
+  `schedule-watch`, `f1-watch`, `screen-time`, `message-watch`).
 - **Screen-first answers**: handlers answer with `tts.show_or_say(text, card)` — a Command Center card when
   the HUD is visible (or `state.quiet_mode`, which opens it; never while a game runs), else spoken. Card schema
   is in `hud_bridge.show_card` (rows, sections, colours, `{"until": epoch}` live countdowns); display time is
@@ -219,6 +229,9 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **Wake word** matching is whole-word over `config.WAKE_ALIASES` (common STT mishearings) via `voice_listener._wake_command()`.
 - **Discord messages** drive the desktop app (no user-account API; never use a user token — against Discord ToS). Send only if the window title still matches the chat the draft was typed into. `send_pending` dispatches on `pending_message["app"]`.
 - **Messaging apps need the foreground**: WhatsApp Desktop (WinUI + WebView2) and Discord ignore UIA `SetValue` and posted key messages while in the background (tested). Wrap typing in `winfocus.borrowed(hwnd)` so focus returns to the user's window/game. A true background path needs `--remote-debugging-port` on those apps, which exposes the logged-in session to any local process — not done without the user's say-so.
+- **Reading messages** ("any new messages") uses only the Windows notification database, opened
+  `mode=ro`, and only Discord/WhatsApp handlers (incl. Phone Link mirrors). Never read other apps'
+  payloads, never write message text to disk or the log. `new_messages` is in `_NO_WAKE_BLOCKED`.
 - **Outgoing messages need confirmation**: WhatsApp drafts go to `state.pending_message`; only "send it" sends, and only after the WhatsApp Desktop window (matched by *process*, `WhatsApp.Root.exe` — a WhatsApp Web tab has the same title) is verified to be in the foreground.
 - **Autostart** is a logon scheduled task named `JARVIS` (`handlers/system.py`, no admin). Turning it on removes the older Run-key value and Startup-folder `jarvis_startup.vbs`, which Explorer delays. Never keep two entries: that starts two instances.
 - **Store apps** (new Outlook, WhatsApp) launch via `shell:AppsFolder\<AUMID>` entries in `APP_SHELL_ALIAS`.

@@ -14,7 +14,7 @@ import threading
 
 import speech_recognition as sr
 
-from config import STT_MODEL, STT_THREADS
+from config import STT_MODEL, STT_THREADS, WAKE_MODEL, WAKE_THREADS
 from logging_config import log
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
@@ -25,8 +25,17 @@ _lock = threading.Lock()
 _ready = threading.Event()
 
 # Biases Whisper toward the wake word and words it would otherwise spell oddly.
+def _playlist_hint() -> str:
+    try:
+        from config import SPOTIFY_PLAYLISTS
+        names = list(dict.fromkeys(SPOTIFY_PLAYLISTS))[:6]
+    except Exception:
+        return ""
+    return f" Shuffle my {names[0]} playlist. Playlists: {', '.join(names)}." if names else ""
+
+
 _PROMPT = ("Jarvis, open Spotify. Jarvis, what's the weather? Join gaming on Discord. "
-           "League of Legends, Steam, WhatsApp, Brave, VS Code.")
+           "League of Legends, Steam, WhatsApp, Brave, VS Code." + _playlist_hint())
 
 # Whisper invents these on breath/noise-only clips.
 _HALLUCINATIONS = {
@@ -60,8 +69,55 @@ def load() -> bool:
     return _model is not None
 
 
+_wake_model = None
+_wake_failed = False
+_wake_lock = threading.Lock()
+
+
+def _load_wake() -> bool:
+    global _wake_model, _wake_failed
+    with _wake_lock:
+        if _wake_model is not None or _wake_failed or not WAKE_MODEL:
+            return _wake_model is not None
+        try:
+            from faster_whisper import WhisperModel
+            kw = dict(device="cpu", compute_type="int8", cpu_threads=WAKE_THREADS)
+            try:
+                _wake_model = WhisperModel(WAKE_MODEL, local_files_only=True, **kw)
+            except Exception:
+                _wake_model = WhisperModel(WAKE_MODEL, **kw)
+            log.info(f"  ✓ Wake-word pre-check ready ({WAKE_MODEL})")
+        except Exception as e:
+            _wake_failed = True
+            log.warning(f"  ✗ Wake pre-check unavailable ({type(e).__name__}: {e}) — every phrase uses {STT_MODEL}.")
+    return _wake_model is not None
+
+
+def maybe_wake(audio: sr.AudioData, is_wake) -> bool:
+    """Cheap first pass while idle: False only if the small wake model is sure there's no
+    wake word, so the full model is skipped. `is_wake(text)` decides; True on any doubt."""
+    if not WAKE_MODEL or (_wake_model is None and not _load_wake()):
+        return True
+    import numpy as np
+    pcm = np.frombuffer(audio.get_raw_data(convert_rate=16000, convert_width=2), np.int16)
+    try:
+        segments, _ = _wake_model.transcribe(
+            pcm.astype(np.float32) / 32768.0, language="en", beam_size=1, vad_filter=True,
+            initial_prompt=_PROMPT, condition_on_previous_text=False, without_timestamps=True)
+        text = _clean(" ".join(s.text for s in segments))
+    except Exception as e:
+        log.debug(f"Wake pre-check failed: {e}")
+        return True
+    if not text:
+        return False
+    return is_wake(text)
+
+
 def load_async() -> None:
-    threading.Thread(target=load, daemon=True, name="stt-load").start()
+    def _both():
+        load()
+        _load_wake()
+    threading.Thread(target=_both, daemon=True, name="stt-load").start()
 
 
 def wait_ready(timeout: float) -> None:

@@ -507,7 +507,8 @@ def _check_runtime(rep: Report) -> None:
     for tname, what in (("listen-watchdog", "Voice listener"), ("tts-worker", "Voice output worker"),
                         ("discord-presence", "Discord call detector"), ("game-watch", "Game detector"),
                         ("clipboard-watch", "Clipboard history"), ("schedule-watch", "Scheduled commands"),
-                        ("f1-watch", "F1 session alerts"), ("screen-time", "Screen time")):
+                        ("f1-watch", "F1 session alerts"), ("screen-time", "Screen time"),
+                        ("message-watch", "New-message watch")):
         alive = tname in names and names[tname].is_alive()
         rep.add(OK if alive else FAIL, what, "running" if alive else "NOT RUNNING",
                 "" if alive else "Say “restart jarvis” (or tray → Restart JARVIS)")

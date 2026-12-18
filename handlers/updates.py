@@ -129,6 +129,14 @@ def handle_confirm(yes: bool) -> bool:
         state.pending_action = None
         return False
     state.pending_action = None
+    if act["kind"] == "power":
+        if not yes:
+            speak("Okay, staying on.")
+            return True
+        from handlers import system           # lazy: handlers don't import each other at load
+        {"shutdown": system.handle_shutdown, "restart": system.handle_restart,
+         "sleep": system.handle_sleep}[act["data"]]()
+        return True
     if not yes:
         speak("Okay, leaving them.")
         return True

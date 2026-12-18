@@ -10,7 +10,7 @@ import speech_recognition as sr
 
 from config import (WAKE_WORD, WAKE_ALIASES, ECHO_GUARD, CONVO_TIMEOUT, _INTERRUPT_PHRASES,
                     _ABORT_SHUTDOWN_PHRASES, _DISMISS_PHRASES, BARGE_IN_NO_WAKE, BARGE_DIP,
-                    BARGE_DIP_RATIO)
+                    BARGE_DIP_RATIO, PHRASE_PAUSE)
 import tts
 from tts import speak, _stop_tts, _tts_queue, _init_pygame_mixer, _precache_quips
 from handlers import process_command
@@ -49,7 +49,18 @@ def _wake_command(text: str):
     m = _WAKE_RX.search(text)
     if not m:
         return None
+    if m.start() > 0 and _OBJECT_BEFORE_RX.search(text[:m.start()]):
+        # "open the file location of jarvis", "repair jarvis": JARVIS is what the command
+        # is about, so it stays in the command. A leading "Jarvis, …" is still stripped.
+        lead = _WAKE_RX.match(text)
+        return (text[lead.end():] if lead else text).strip(" ,.?!")
     return (text[:m.start()] + " " + text[m.end():]).strip(" ,.?!")
+
+
+# Words that make a following "jarvis" the object of the command, not the wake word.
+_OBJECT_BEFORE_RX = re.compile(
+    r"\b(?:of|to|for|in|into|from|about|on|repair|restart|reboot|reload|reset|refresh"
+    r"|fix|debug|update|close|quit)\s*$")
 
 
 def _words(text: str) -> list:
@@ -75,6 +86,7 @@ _NO_WAKE_BLOCKED = ROUTE_BLOCKED | {
     "press_key", "type_text", "lock", "monitors_off", "goodnight", "whatsapp",
     "discord_message", "discord_join", "remember_fact", "note", "app_updates",
     "lecture", "net_tool", "find_file",
+    "new_messages",          # reads your messages aloud — only when you asked
 }
 
 
@@ -116,6 +128,23 @@ def _dictate(recognizer, audio) -> bool:
             return True
     type_phrase(raw)
     return True
+
+
+def _idle_waiting_for_wake() -> bool:
+    """Only the wake word can make JARVIS act right now (so a cheap pre-check is enough)."""
+    if (state.power_pending or state.startup_mode or state.jarvis_speaking or state.ai_processing
+            or time.time() - state.jarvis_spoke_time < ECHO_GUARD):
+        return False
+    with state.convo_lock:
+        return not (state.convo_active and time.time() < state.convo_expires)
+
+
+def _sounds_like_wake(text: str) -> bool:
+    """Lenient on purpose: a miss here means a missed command, a false hit only costs CPU."""
+    if _WAKE_RX.search(text):
+        return True
+    import difflib
+    return any(difflib.SequenceMatcher(None, w, "jarvis").ratio() >= 0.6 for w in _words(text) if len(w) >= 4)
 
 
 def _startup_command(text: str) -> bool:
@@ -212,12 +241,19 @@ def _cut_in(command: str) -> None:
     threading.Thread(target=process_command, args=(command,), daemon=True).start()
 
 
+def _join_tts(timeout: float) -> None:
+    """_tts_queue.join() with a time limit."""
+    end = time.time() + timeout
+    while _tts_queue.unfinished_tasks and time.time() < end:
+        time.sleep(0.05)
+
+
 def listen_loop() -> None:
     log.info("Voice listener thread started.")
     stt.load_async()                  # loads while the mic is set up and calibrated
     recognizer = sr.Recognizer()
     recognizer.dynamic_energy_threshold = True
-    recognizer.pause_threshold          = 0.8   # silence that ends a phrase; was 1.2 (slow)
+    recognizer.pause_threshold          = PHRASE_PAUSE   # silence that ends a phrase
     recognizer.non_speaking_duration    = 0.4
     recognizer.energy_threshold         = 300
 
@@ -254,8 +290,12 @@ def listen_loop() -> None:
         stt.wait_ready(60)            # "Online." only once it can actually understand you
         log.info(f"✅  Listening for '{WAKE_WORD.upper()}' (speech: {stt.engine()})")
         speak("Online.")
-        _tts_queue.join()
+        _join_tts(4)              # don't let a slow voice service at logon hold up listening
         state.start_startup_window()
+        import config
+        _prio = threading.Timer(60, config.lower_priority)
+        _prio.daemon = True                     # never keeps JARVIS alive on exit
+        _prio.start()
         _precache_quips()
 
         while True:
@@ -280,6 +320,8 @@ def listen_loop() -> None:
                 audio = recognizer.listen(source, timeout=listen_timeout, phrase_time_limit=12)
                 if state.dictation and _dictate(recognizer, audio):
                     continue
+                if _idle_waiting_for_wake() and not stt.maybe_wake(audio, _sounds_like_wake):
+                    continue                    # music, singing, talk in the room: no "Jarvis" in it
                 text  = stt.transcribe(recognizer, audio).lower()
                 log.info(f"\U0001f3a4 {text}")
 

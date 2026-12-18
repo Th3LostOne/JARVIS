@@ -73,7 +73,9 @@ TEXT_FAINT = "#2f5468"
 HOVER      = "#06263a"
 WHITE      = "#effdff"
 
-FRAME_MS = 33          # ~30 fps
+FRAME_MS = 33          # ~30 fps while speaking / listening / a card just arrived
+FRAME_IDLE_MS = 100    # ~10 fps standing by — motion is dt-based (same speed); ~half the CPU of 30 fps
+FRAME_HIDDEN_MS = 250  # another window covers the HUD's monitor, or the PC is locked
 STATUS_POLL_MS = 120
 SIGNAL_POLL_MS = 200
 STALE_SPEAKING_S = 45  # ignore a "speaking" flag this old (JARVIS crashed mid-sentence)
@@ -1535,11 +1537,42 @@ class CommandCenter:
         if reschedule:
             self.root.after(1000, self._tick_stats)
 
+    def _hidden(self) -> bool:
+        """Nobody can see the globe: PC locked, or the foreground window covers the
+        HUD's whole monitor (a game, a maximised app on the same screen). Checked once
+        a second — the Win32 calls are cheap but not free."""
+        now = time.monotonic()
+        if now - getattr(self, "_hid_at", 0.0) < 1.0:
+            return self._hid
+        self._hid_at, self._hid = now, False
+        try:
+            u = ctypes.windll.user32
+            desk = u.OpenInputDesktop(0, False, 0x0100)          # DESKTOP_SWITCHDESKTOP
+            if not desk:
+                self._hid = True                                  # locked / secure desktop
+                return True
+            u.CloseDesktop(desk)
+            me = u.GetParent(self.root.winfo_id())
+            fg = u.GetForegroundWindow()
+            if not fg or fg == me:
+                return False
+            if u.MonitorFromWindow(fg, 2) != u.MonitorFromWindow(me, 2):
+                return False                                      # other screen: still visible
+            from ctypes import wintypes as W
+            mine, theirs = W.RECT(), W.RECT()
+            u.GetWindowRect(me, ctypes.byref(mine))
+            u.GetWindowRect(fg, ctypes.byref(theirs))
+            self._hid = (theirs.left <= mine.left and theirs.top <= mine.top
+                         and theirs.right >= mine.right and theirs.bottom >= mine.bottom)
+        except Exception:
+            self._hid = False
+        return self._hid
+
     def _frame(self):
         now = time.perf_counter()
         dt, self._last = min(now - self._last, 0.1), now
-        if self.root.state() == "iconic":
-            self.root.after(250, self._frame)
+        if self.root.state() == "iconic" or self._hidden():
+            self.root.after(FRAME_HIDDEN_MS, self._frame)
             return
         target = 1.0 if self._speaking() else 0.0
         rate = 4.0 if target > self.energy else 1.6          # snap up, ease down
@@ -1558,7 +1591,9 @@ class CommandCenter:
             except tk.TclError:
                 pass   # mid-relayout
         spent = int((time.perf_counter() - now) * 1000)
-        self.root.after(max(5, FRAME_MS - spent), self._frame)
+        busy = (energy > 0.02 or self.listen > 0.02 or now - self.boot_start < 1.5
+                or (self.card is not None and time.time() - getattr(self, "_card_start", 0) < 1.5))
+        self.root.after(max(5, (FRAME_MS if busy else FRAME_IDLE_MS) - spent), self._frame)
 
     def close(self):
         _remove_own_pid_file()

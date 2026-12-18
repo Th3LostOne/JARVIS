@@ -9,7 +9,7 @@ import subprocess
 import pystray
 from PIL import Image, ImageDraw
 
-from logging_config import log as _root_log, _LOG_FILE, _NO_WINDOW, end_session
+from logging_config import _LOG_FILE, _NO_WINDOW, end_session
 from config import FOLDER_MAP, NOTES_FILE, BASE_DIR
 from tts import speak
 from handlers import process_command

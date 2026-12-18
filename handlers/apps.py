@@ -11,7 +11,7 @@ import subprocess
 
 import modes
 from config import (
-    APP_MAP, APP_EXTRA_CANDIDATES, APP_NAMES, SITE_MAP, FOLDER_MAP,
+    APP_MAP, APP_EXTRA_CANDIDATES, APP_NAMES, SITE_MAP, FOLDER_MAP, wait_for_apps,
     KEYEVENTF_KEYDOWN, KEYEVENTF_KEYUP,
     VK_CTRL, VK_W, VK_TAB, VK_L, VK_A, VK_C,
 )
@@ -38,6 +38,7 @@ def open_in_brave(url: str, new_tab: bool = True) -> None:
 
 
 def _launch_sequence_item(item, is_new_tab: bool) -> None:
+    wait_for_apps()                   # right after logon the app list may still be loading
     if isinstance(item, list):
         app_name = next((k for k, v in APP_EXTRA_CANDIDATES.items() if v == item), None)
         if app_name and app_name in APP_MAP:
@@ -90,6 +91,8 @@ def _item_label(item) -> str:
 
 # ── Handlers ──────────────────────────────────────────────────────────────────
 def handle_open_app(name: str, path: str | None) -> None:
+    if not path and wait_for_apps():
+        path = APP_MAP.get(name)      # asked before the app scan had finished
     if not path:
         speak(f"{name} not found.")
         return
@@ -163,6 +166,31 @@ def _close_quietly(app_name: str) -> bool:
         subprocess.run(["taskkill", "/f", "/im", exe], capture_output=True, creationflags=_NO_WINDOW)
     log.info(f"Closed {app_name} ({exe}).")
     return True
+
+
+def handle_restart_app(app_name: str) -> None:
+    """"restart discord": close it (gracefully, then forced), wait for it to go, open it again."""
+    exe = _exe_for(app_name)
+    path = APP_MAP.get(app_name)
+    if exe.lower() in _SHELL_EXES or not path:
+        speak(f"I can't restart {app_name}.")
+        return
+    speak(f"Restarting {app_name}.")
+    try:
+        subprocess.run(["taskkill", "/im", exe], capture_output=True, creationflags=_NO_WINDOW)
+        for i in range(10):
+            time.sleep(0.5)
+            out = subprocess.run(["tasklist", "/fi", f"imagename eq {exe}"], capture_output=True,
+                                 text=True, creationflags=_NO_WINDOW).stdout.lower()
+            if exe.lower() not in out:
+                break
+            if i == 5:
+                subprocess.run(["taskkill", "/f", "/im", exe], capture_output=True, creationflags=_NO_WINDOW)
+        os.startfile(path)
+        log.info(f"Restarted {app_name}.")
+    except Exception as e:
+        log.error(f"restart_app error for {exe}: {e}")
+        speak(f"Couldn't restart {app_name}.")
 
 
 def handle_close_app(app_name: str) -> None:

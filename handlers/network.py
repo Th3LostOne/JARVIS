@@ -15,7 +15,6 @@ import time
 
 import requests
 
-import state
 from logging_config import log, _NO_WINDOW
 from paths import data
 from tts import speak, show_or_say

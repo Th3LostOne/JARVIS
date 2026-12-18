@@ -777,14 +777,24 @@ class TimerApp:
     def _poll_queue(self):
         if not os.path.exists(QUEUE_FILE):
             return
+        taken = QUEUE_FILE + ".reading"
         try:
-            with open(QUEUE_FILE, "r") as f:
+            # Take the file first: anything JARVIS queues after this lands in a new
+            # file instead of being deleted unread with this one.
+            os.replace(QUEUE_FILE, taken)
+            with open(taken, encoding="utf-8") as f:
                 cmds = json.load(f)
-            os.remove(QUEUE_FILE)
+            os.remove(taken)
         except Exception:
             return
-
+        if not hasattr(self, "_seen_qids"):
+            self._seen_qids = []
         for cmd in cmds:
+            qid = cmd.get("qid")
+            if qid:
+                if qid in self._seen_qids:
+                    continue                       # read twice in a race: run once
+                self._seen_qids = (self._seen_qids + [qid])[-200:]
             try:
                 c = cmd.get("cmd", "")
                 if c == "timer":
@@ -900,10 +910,12 @@ def _enqueue(entry: dict):
                 q = json.load(f)
     except Exception:
         q = []
-    q.append(entry)
+    q.append({**entry, "qid": uuid.uuid4().hex})
     try:
-        with open(QUEUE_FILE, "w") as f:
+        tmp = QUEUE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(q, f)
+        os.replace(tmp, QUEUE_FILE)
     except Exception:
         pass
 

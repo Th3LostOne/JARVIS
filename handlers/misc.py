@@ -9,7 +9,7 @@ import urllib.parse
 
 import requests
 
-from config import _UNIT_GROUPS, _CITY_TIMEZONES, SPOTIFY_PLAYLISTS
+from config import _UNIT_GROUPS, _CITY_TIMEZONES
 from tts import speak
 import state
 

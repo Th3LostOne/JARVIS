@@ -53,7 +53,7 @@ def _strip_lore(reply: str, prompt: str) -> str:
 # command, so "crank the music" comes back as "CMD: volume up" and gets run as
 # that command — same single request, no extra round-trip.
 # Never reachable this way: anything that powers off, reboots or deletes.
-ROUTE_BLOCKED = {"shutdown", "restart", "sleep", "restart_jarvis", "recycle_bin",
+ROUTE_BLOCKED = {"shutdown", "restart", "sleep", "restart_jarvis", "restart_app", "recycle_bin",
                  "clear_notes", "send_pending", "ai", "confirm", "mode_edit",
                  "layout", "clip_history", "schedule", "dictation",
                  # closes or deletes things — only when you say it yourself
@@ -78,6 +78,7 @@ _ROUTER_PROMPT = (
     "as listed, with [slots] replaced by what the user said>. Examples: "
     "'crank it up' -> CMD: volume up; 'fire up discord' -> CMD: open discord; "
     "'is it gonna be cold tomorrow' -> CMD: weather tomorrow. "
+    "If you are not sure which command they mean, do NOT guess one — answer normally. "
     "If it is a question or chat rather than a command, just answer it normally "
     "and never write CMD."
 )
@@ -92,6 +93,24 @@ def command_from_reply(reply: str) -> str | None:
         return None
     cmd = m.group(1).strip().strip("'\"`.").lower()
     return None if "[" in cmd else cmd     # an unfilled slot is useless
+
+
+_ROUTE_STOP = {"the", "a", "an", "to", "of", "on", "in", "for", "my", "me", "it", "is", "and",
+               "please", "can", "you", "could", "would", "will", "what", "whats", "what's", "this",
+               "that", "i", "do", "be", "jarvis", "some", "your", "with", "at", "from"}
+
+
+def route_plausible(heard: str, cmd: str) -> bool:
+    """llama3 falls back to the first catalog entry ("show commands") or a random one when
+    it's unsure — "please" became quiet mode, "path to jarvis" opened the HUD. Only run a
+    routed command that shares a real word (or word stem) with what was actually said."""
+    def words(s):
+        return {w for w in re.findall(r"[a-z0-9']+", s.lower()) if w not in _ROUTE_STOP and len(w) > 1}
+    h, c = words(heard), words(cmd)
+    if h & c:
+        return True
+    return any(len(a) >= 4 and len(b) >= 4 and (a.startswith(b[:4]) or b.startswith(a[:4]))
+               for a in h for b in c)
 
 
 def _system_prompt(route: bool = False) -> str:
@@ -311,7 +330,9 @@ def _check_ollama_startup() -> None:
             log.info("  \u2713 Ollama is running.")
             if _ollama_model_available(OLLAMA_MODEL):
                 log.info(f"  \u2713 Model '{OLLAMA_MODEL}' is ready.")
-                _warm_up()
+                from config import OLLAMA_WARM_AT_START
+                if OLLAMA_WARM_AT_START:
+                    _warm_up()     # off by default: it held ~5 GB for 10 min after every start
             else:
                 log.warning(f"  \u2717 Model '{OLLAMA_MODEL}' not pulled yet — will auto-pull on first AI query.")
         else:

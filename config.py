@@ -1,7 +1,6 @@
 """All configuration constants, app detection, and Windows API constants."""
 import os
 import re
-import sys
 import glob
 import ctypes
 import subprocess
@@ -34,6 +33,7 @@ OLLAMA_HOST     = "http://127.0.0.1:11434"
 OLLAMA_URL      = f"{OLLAMA_HOST}/api/generate"
 OLLAMA_CHAT_URL = f"{OLLAMA_HOST}/api/chat"
 OLLAMA_MODEL    = "llama3"
+OLLAMA_WARM_AT_START = False  # True: load llama3 at startup (first answer faster, ~5 GB held for 10 min)
 OLLAMA_KEEP_ALIVE = "10m"    # unload after 10 min idle (frees ~4.5 GB RAM); cold load is ~6 s
 
 # ── Wake word / TTS ───────────────────────────────────────────────────────────
@@ -50,7 +50,14 @@ TTS_EDGE_RATE = "+8%"     # a touch quick; past ~+15% neural voices start to war
 # Speech recognition runs on this PC (stt.py, faster-whisper). "small.en" ≈ 0.9 s a
 # phrase and the most accurate; "base.en" ≈ 0.3 s but slips more on names/songs.
 STT_MODEL   = "small.en"
+# Silence (s) that ends a phrase. 0.8 cut people off mid-sentence; 1.2 felt slow.
+PHRASE_PAUSE = 1.0
 STT_THREADS = 8
+# Optional: while idle, check each sound for the wake word with a much cheaper model first
+# (~10× less CPU than small.en). Off (None): tiny.en mishears "Jarvis" often enough that
+# real commands were dropped or slowed. Set "tiny.en" / "base.en" to turn it on.
+WAKE_MODEL   = None
+WAKE_THREADS = 4
 
 # ── Conversational mode ───────────────────────────────────────────────────────
 CONVO_TIMEOUT     = 10       # after a command, follow-ups need no wake word for this long
@@ -533,7 +540,7 @@ def resolve_app_path(name):
     try:
         result = subprocess.run(
             ["where", name.replace(" ", "") + ".exe"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, creationflags=_NO_WINDOW,   # no console flash at logon
         )
         if result.returncode == 0:
             found = result.stdout.strip().splitlines()[0]
@@ -547,30 +554,70 @@ def resolve_app_path(name):
 # ── App discovery (background) ────────────────────────────────────────────────
 APP_MAP: dict = {}
 _APP_MAP_READY = threading.Event()
+_APP_CACHE = data("app_paths.json")
+
+
+def _load_app_cache() -> None:
+    """Last run's app paths, so modes work the moment JARVIS starts (the full scan can
+    take seconds on a cold disk at logon). Only paths that still exist are used."""
+    import json
+    try:
+        with open(_APP_CACHE, encoding="utf-8") as f:
+            cached = json.load(f)
+    except (OSError, ValueError):
+        return
+    for n, p in cached.items():
+        if n in APP_NAMES and isinstance(p, str) and (
+                p.startswith("shell:") or p.endswith(".exe") and "\\" not in p or os.path.exists(p)):
+            APP_MAP[n] = p
+    if APP_MAP:
+        _APP_MAP_READY.set()
 
 
 def _scan_apps() -> None:
+    import json
     log.info("Scanning for apps (background)...")
+    found = {}
     for _n in APP_NAMES:
         _p = resolve_app_path(_n)
         if _p:
+            found[_n] = _p
             APP_MAP[_n] = _p
             log.info(f"  \u2713 {_n}")
         else:
+            APP_MAP.pop(_n, None)
             log.info(f"  \u2717 {_n}")
     log.info(f"  \U0001f4cb Sequences: {list(SEQUENCES.keys())}")
     _APP_MAP_READY.set()
+    try:
+        tmp = _APP_CACHE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(found, f)
+        os.replace(tmp, _APP_CACHE)
+    except OSError as e:
+        log.warning(f"Couldn't save app cache: {e}")
+
+
+def wait_for_apps(timeout: float = 15) -> bool:
+    """Block until APP_MAP is filled (instant once the cache or scan has run)."""
+    return _APP_MAP_READY.wait(timeout)
+
+
+_load_app_cache()
 
 
 threading.Thread(target=_scan_apps, daemon=True, name="app-scan").start()
 
-# ── Lower process priority ────────────────────────────────────────────────────
-try:
-    _handle = ctypes.windll.kernel32.GetCurrentProcess()
-    ctypes.windll.kernel32.SetPriorityClass(_handle, 0x4000)
-    log.info("  \u2713 Priority: below-normal")
-except Exception as _e:
-    log.warning(f"Could not set priority: {_e}")
+# ── Lower process priority — after startup ────────────────────────────────────
+# Below-normal from the first second meant that at logon, with Windows, OneDrive, Steam
+# and Discord all starting, JARVIS got the CPU last and took far longer to come up.
+# voice_listener calls this a minute after "Online.".
+def lower_priority() -> None:
+    try:
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
+        log.info("  \u2713 Priority: below-normal (startup done)")
+    except Exception as _e:
+        log.warning(f"Could not set priority: {_e}")
 
 
 # ── Voice ducking: lower other apps while JARVIS speaks ──────────────────────

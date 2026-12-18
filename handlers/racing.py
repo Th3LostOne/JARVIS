@@ -12,7 +12,6 @@ say how many laps it's good for.
 import logging
 import statistics
 import threading
-import time
 
 import state
 from config import (

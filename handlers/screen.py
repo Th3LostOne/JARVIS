@@ -14,7 +14,6 @@ import ctypes
 import html
 import logging
 import re
-import time
 import urllib.parse
 from ctypes import wintypes as W
 from html.parser import HTMLParser

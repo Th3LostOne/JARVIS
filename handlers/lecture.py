@@ -170,7 +170,7 @@ def _finish(rec: dict) -> None:
             speak(msg)
     except Exception as e:
         log.error(f"Lecture transcription failed: {e}", exc_info=True)
-        speak(f"I couldn't transcribe the lecture. The audio is kept in the JARVIS data folder.")
+        speak("I couldn't transcribe the lecture. The audio is kept in the JARVIS data folder.")
     finally:
         transcribing = False
 

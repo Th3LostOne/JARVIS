@@ -1,4 +1,5 @@
 """Command dispatcher — maps parsed intents to domain handler functions."""
+import re
 import time
 import logging
 
@@ -9,6 +10,7 @@ from tts import speak, show_or_say, _ai_cancelled, _tts_queue
 import state
 
 from handlers.apps import (
+    handle_restart_app,
     handle_open_app, handle_close_app, handle_sequence, handle_multi_sequence,
     handle_close_sequence, handle_mode_edit,
     handle_open_site, handle_web_search, handle_open_folder, handle_open_terminal,
@@ -62,7 +64,7 @@ from handlers.files import handle_find_file, handle_open_found, handle_summarize
 from handlers.scheduler import handle_schedule
 from handlers import lecture
 from handlers.dictation import handle_dictation
-from handlers.ai_handler import ask_ai, ask_wolfram, command_from_reply, ROUTE_BLOCKED
+from handlers.ai_handler import ask_ai, ask_wolfram, command_from_reply, ROUTE_BLOCKED, route_plausible
 from handlers.hud import handle_hud, handle_card, handle_quiet_mode, handle_resume_speech
 from handlers.diagnostics import handle_diagnostics
 from handlers.routines import handle_goodnight
@@ -77,6 +79,8 @@ from handlers.study import (
 from handlers.updates import handle_app_updates, handle_confirm
 from handlers.agenda import handle_deadlines
 from handlers.clipboard import handle_clipboard_history, ordinal
+from handlers.inbox import handle_new_messages
+from handlers.morse import handle_morse
 from handlers.screen import handle_screen_text, handle_summarize_tab
 from handlers.layouts import handle_layout, apply_for_mode
 from handlers.discord_msg import handle_discord_message, handle_discord_send_pending
@@ -160,6 +164,7 @@ def _dispatch(text: str, intent: str, args: list) -> None:
                 handle_send_pending(False)
     elif intent == "open_app":        handle_open_app(args[0], args[1])
     elif intent == "close_app":       handle_close_app(args[0])
+    elif intent == "restart_app":     handle_restart_app(args[0])
     elif intent == "sequence":
         handle_sequence(args[0])
         if args[0] == "racing mode":
@@ -177,6 +182,8 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "app_updates":     handle_app_updates(args[0])
     elif intent == "deadlines":       handle_deadlines(args[0])
     elif intent == "audio_which":     handle_audio_which()
+    elif intent == "morse":           handle_morse(args[0], args[1] if len(args) > 1 else None)
+    elif intent == "new_messages":    handle_new_messages(args[0] if args else None)
     elif intent == "clip_history":    handle_clipboard_history(args[0], ordinal(str(args[1])))
     elif intent == "screen_text":     handle_screen_text(args[0], args[1])
     elif intent == "summarize_tab":   handle_summarize_tab(args[0])
@@ -206,6 +213,12 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "audio_switch":    handle_audio_switch(args[0] if args else None)
     elif intent == "discord_join":    handle_discord_join(args[0])
 
+    elif intent in ("shutdown", "restart", "sleep") and not re.search(
+            r"\b(?:computer|pc|system|machine|laptop|hibernate)\b", text.lower()):
+        # "restart", "can you restart", "go to sleep" could mean JARVIS or a game: ask first.
+        state.pending_action = {"kind": "power", "data": intent, "at": time.time()}
+        verb = {"shutdown": "Shut down", "restart": "Restart", "sleep": "Put to sleep"}[intent]
+        speak(f"{verb} the PC? Say yes to confirm.")
     elif intent == "shutdown":        handle_shutdown()
     elif intent == "restart_jarvis":  handle_restart_jarvis()
     elif intent == "restart":         handle_restart()
@@ -322,7 +335,11 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "time":
         speak(f"{time.strftime('%I:%M %p')}.")
     elif intent == "date":
-        speak(f"{time.strftime('%A, %B %d')}.")
+        import datetime
+        off = args[0] if args and args[0] else 0
+        d = datetime.date.today() + datetime.timedelta(days=off)
+        when = {1: "Tomorrow is ", -1: "Yesterday was "}.get(off, "")
+        speak(f"{when}{d:%A, %B} {d.day}.")
 
     elif intent == "f1_news":         handle_f1_news()
     elif intent == "world_news":      handle_world_news()
@@ -375,8 +392,8 @@ def _dispatch(text: str, intent: str, args: list) -> None:
                 _say_answer(args[0], reply)
             else:
                 routed, *rargs = parse_intent(cmd)
-                if routed in ROUTE_BLOCKED:
-                    log.info(f"AI suggested {cmd!r} → {routed}; not running it.")
+                if routed in ROUTE_BLOCKED or not route_plausible(text, cmd):
+                    log.info(f"AI suggested {cmd!r} → {routed} for {text!r}; not running it.")
                     speak("Didn't catch that.")
                 else:
                     log.info(f"\U0001f9ed AI understood {text!r} as {cmd!r} → {routed} | {rargs}")

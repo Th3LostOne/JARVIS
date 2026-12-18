@@ -50,7 +50,7 @@ def _find_folder(name: str) -> str | None:
     return None
 
 
-# â”€â”€ Handlers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Handlers ──────────────────────────────────────────────────────────────────
 def _power_countdown(label: str, cmd: list, seconds: int = 10) -> None:
     """Announce a power action and run it unless "abort"/"cancel" is heard first.
     While pending, voice_listener accepts abort phrases without the wake word."""
@@ -61,7 +61,7 @@ def _power_countdown(label: str, cmd: list, seconds: int = 10) -> None:
     def _do():
         try:
             if not state.shutdown_flag.wait(timeout=seconds + 3):  # +3: let the warning finish
-                log.info(f"{label} proceeding â€” no abort received.")
+                log.info(f"{label} proceeding — no abort received.")
                 subprocess.run(cmd, creationflags=_NO_WINDOW)
             else:
                 speak("Aborted.")
@@ -76,7 +76,7 @@ def handle_abort() -> None:
     if state.power_pending:
         state.shutdown_flag.set()
     else:
-        _stop_tts()  # bare "stop"/"cancel" â€” just go quiet
+        _stop_tts()  # bare "stop"/"cancel" — just go quiet
 
 
 def handle_shutdown() -> None:
@@ -86,7 +86,7 @@ def handle_shutdown() -> None:
 def handle_restart_jarvis() -> None:
     speak("Restarting JARVIS. Back in a moment.")
     log.info("Self-restart initiated.")
-    end_session()                      # deliberate â€” not a crash
+    end_session()                      # deliberate — not a crash
     subprocess.Popen(
         [sys.executable, os.path.join(BASE_DIR, "jarvis.py")],
         creationflags=_NO_WINDOW,
@@ -142,10 +142,8 @@ def handle_screenshot(custom_name: str | None, folder_arg: tuple | None) -> None
         from PIL import ImageGrab
         img = ImageGrab.grab()
         img.save(save_path)
-        if custom_name:
-            speak(f"Saved as {file_name}.")
-        else:
-            speak("Saved.")
+        where = "" if folder_arg is None else f" in {dir_label}"      # say where, if you picked a folder
+        speak(f"Saved as {file_name}{where}." if custom_name else f"Saved{where}.")
         log.info(f"Screenshot saved: {save_path}")
     except Exception as e:
         speak("Screenshot failed.")
@@ -189,7 +187,7 @@ def _friendly_proc(name: str) -> str:
 
 
 def top_processes(kind: str = "cpu", n: int = 3) -> list:
-    """[(friendly name, value)] â€” value is % of total CPU, or MB of RAM.
+    """[(friendly name, value)] — value is % of total CPU, or MB of RAM.
     Grouped by app, so Chrome's 30 helper processes count as one."""
     import psutil
     totals: dict = {}
@@ -341,7 +339,7 @@ def _varint(n: int) -> bytes:
 
 def handle_night_light(mode: str) -> None:
     """Night Light applies to every connected monitor. Strength (how little blue
-    is left) is the slider in Settings â†’ Display â†’ Night light; 100% is warmest."""
+    is left) is the slider in Settings → Display → Night light; 100% is warmest."""
     try:
         import winreg
         key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _NIGHT_LIGHT_KEY,
@@ -387,7 +385,7 @@ def handle_recycle_bin() -> None:
         log.info("Recycle bin emptied.")
     else:
         speak("Cancelled.")
-        log.info("Recycle bin empty â€” cancelled by user.")
+        log.info("Recycle bin empty — cancelled by user.")
 
 
 def handle_window(action: str) -> None:
@@ -423,7 +421,7 @@ def handle_window(action: str) -> None:
 def handle_ip_address(mode: str) -> None:
     if mode == "local":
         try:
-            # UDP "connect" sends nothing â€” it just asks the OS which adapter
+            # UDP "connect" sends nothing — it just asks the OS which adapter
             # would route to the internet. gethostbyname(hostname) often
             # returns a virtual adapter (VMware, VPN, WSL) instead.
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -515,7 +513,7 @@ def _download_mbps(seconds: float = 6.0) -> float:
                         if active >= seconds:
                             break
             except requests.RequestException:
-                continue                                  # stalled â€” try a fresh request
+                continue                                  # stalled — try a fresh request
     return total * 8 / active / 1e6 if active > 0.5 else 0.0
 
 
@@ -532,7 +530,7 @@ def _upload_mbps(seconds: float = 5.0) -> float | None:
                 r = sess.post(f"{_CF}/__up", data=payload, timeout=(4, 6))
             except requests.RequestException:
                 if not sent:
-                    continue                      # stalled before any success â€” retry
+                    continue                      # stalled before any success — retry
                 break
             if r.status_code != 200:
                 break
@@ -599,13 +597,13 @@ def handle_window_move(direction: str = "right") -> None:
     log.info(f"Window moved {direction}.")
 
 
-# â”€â”€ Game clips (Windows Game Bar "Record what happened") â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Game clips (Windows Game Bar "Record what happened") ─────────────────────
 _GAMEDVR_KEY = r"Software\Microsoft\Windows\CurrentVersion\GameDVR"
 _clip_lock = threading.Lock()
 
 
 def captures_dir() -> str:
-    """Game Bar saves to <Videos known folder>\Captures (OneDrive-redirected here)."""
+    """Game Bar saves to <Videos known folder>\\Captures (OneDrive-redirected here)."""
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
@@ -739,7 +737,7 @@ def handle_game_capture(action: str) -> None:
         return
     # record_stop
     if not _recording["on"]:
-        # We may not know (started by hand) â€” Win+Alt+R would START one, so don't guess.
+        # We may not know (started by hand) — Win+Alt+R would START one, so don't guess.
         speak("I didn't start a recording. Press Windows, Alt, R to stop one you started.")
         return
     _press(VK_WIN, VK_ALT, VK_R)
@@ -766,7 +764,7 @@ def handle_monitors_off() -> None:
     log.info("Monitors off.")
 
 
-# â”€â”€ Typing into the focused window (SendInput, Unicode â€” no clipboard) â”€â”€â”€â”€â”€â”€
+# ── Typing into the focused window (SendInput, Unicode — no clipboard) ──────
 class _KEYBDINPUT(ctypes.Structure):
     _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong),
                 ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
@@ -797,7 +795,7 @@ def _send_unicode(text: str) -> None:
 
 
 def _spoken_punctuation(text: str) -> str:
-    """Dictation words â†’ symbols ("comma", "question mark", "new line")."""
+    """Dictation words → symbols ("comma", "question mark", "new line")."""
     for word, sym in ((r"\s*\bnew (?:line|paragraph)\b\s*", "\n"), (r"\s*\bcomma\b", ","),
                       (r"\s*\b(?:period|full stop)\b", "."), (r"\s*\bquestion mark\b", "?"),
                       (r"\s*\bexclamation (?:mark|point)\b", "!"), (r"\s*\bcolon\b", ":")):
@@ -876,7 +874,7 @@ def handle_press_key(name: str) -> None:
         log.info(f"Pressed {name}.")
 
 
-# â”€â”€ Start with Windows â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Start with Windows ───────────────────────────────────────────────────────
 # A logon scheduled task (no admin needed) starts the moment you log in. The Run
 # key and Startup folder are held back by Explorer's startup delay and queued
 # behind every other startup app, so they're only cleaned up as legacy entries.
@@ -1100,7 +1098,7 @@ def handle_audio_which() -> None:
     speak(f"Sound is going to the {_device_label(name)}." if name else "I couldn't tell which device is playing.")
 
 
-# â”€â”€ Uptime / running apps / last screenshot â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Uptime / running apps / last screenshot ───────────────────────────────────
 def handle_uptime() -> None:
     secs = ctypes.windll.kernel32.GetTickCount64() // 1000
     days, rem = divmod(int(secs), 86400)
