@@ -1,4 +1,4 @@
-# J.A.R.V.I.S — LINKS Mark II
+# J.A.R.V.I.S
 
 <p align="center">
   <strong>Say the word. It handles the rest.</strong><br>
