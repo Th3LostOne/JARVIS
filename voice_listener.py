@@ -118,6 +118,19 @@ def _dictate(recognizer, audio) -> bool:
     return True
 
 
+def _startup_command(text: str) -> bool:
+    """The no-wake-word window right after "Online." only takes a clear command —
+    not singing, the TV or someone talking ("what's up" once answered with the IP)."""
+    try:
+        intent = parse_intent(text)[0]
+    except Exception:
+        return False
+    if intent == "ai" or intent in _NO_WAKE_BLOCKED:
+        log.info(f"Startup window: ignoring non-command '{text}' (say 'Jarvis' first).")
+        return False
+    return True
+
+
 class _BargeDetector:
     """Hears you over JARVIS's voice by energy alone and dips its volume at once
     (tts.dip); the transcript then decides whether it was a command.
@@ -380,7 +393,8 @@ def listen_loop() -> None:
                         target=process_command, args=(text,), daemon=True
                     ).start()
 
-                elif state.startup_mode and not state.party_mode:
+                elif (state.startup_mode and not state.party_mode
+                      and _wake_command(text) is None and _startup_command(text)):
                     state.startup_mode = False
                     log.info(f"⚡ Startup command: {text}")
                     threading.Thread(

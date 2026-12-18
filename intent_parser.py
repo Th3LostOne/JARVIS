@@ -943,6 +943,12 @@ def _card_request(t: str) -> tuple | None:
     return None
 
 
+# Greetings / chit-chat: always the AI, never fuzzy-matched to a command.
+_SMALL_TALK = re.compile(r"(?:hey|hi|hello|yo|sup|what'?s\s+up|wh?at\s+up|how\s+are\s+you|how's\s+it\s+going"
+                         r"|what's\s+good|what's\s+new|good\s+(?:afternoon|evening)|how\s+you\s+doing)"
+                         r"(?:\s+(?:jarvis|man|bro|buddy|dude))?")
+
+
 def parse_intent(text: str) -> tuple:
     t = text.lower().strip().rstrip(".!?")
     if not t:
@@ -1916,7 +1922,8 @@ def parse_intent(text: str) -> tuple:
     # drop or garble a word ("new update" for "news update", "word news" for
     # "world news"). Check the transcript against known command phrases and,
     # on a close-enough match, re-parse the clean phrase instead.
-    if not _is_question and len(t) >= 4:
+    if not _is_question and len(t) >= 4 and not _SMALL_TALK.fullmatch(t):
+        # Greetings are skipped above: "what's up" is 0.76 from "what's my ip".
         _close = difflib.get_close_matches(t, _FUZZY_CANONICAL_COMMANDS, n=1, cutoff=0.75)
         if _close:
             return parse_intent(_close[0])

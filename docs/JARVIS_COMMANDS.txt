@@ -828,7 +828,7 @@
   CONVERSATIONAL MODE  —  multi-turn chat without repeating "JARVIS"
 ════════════════════════════════════════════════════════════════════
 
-  After any AI / Ollama response, JARVIS opens a 20-second window.
+  After any AI / Ollama response, JARVIS opens a 10-second window.
   Within that window you can speak follow-ups naturally — no wake
   word needed.  The 20 seconds starts after JARVIS finishes talking,
   so long responses never eat into your reply time.

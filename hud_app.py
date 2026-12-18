@@ -77,7 +77,7 @@ FRAME_MS = 33          # ~30 fps
 STATUS_POLL_MS = 120
 SIGNAL_POLL_MS = 200
 STALE_SPEAKING_S = 45  # ignore a "speaking" flag this old (JARVIS crashed mid-sentence)
-STALE_LISTENING_S = 40 # follow-up window is 20 s; anything older is a stuck flag
+STALE_LISTENING_S = 40 # follow-up window is 10 s; anything older is a stuck flag
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -1169,7 +1169,8 @@ class Round4Routing(unittest.TestCase):
         ("good morning", "briefing"), ("what's the next f1 race", "f1_next"),
         ("how long has my pc been on", "uptime"),
     ]
-    TO_AI = ["find my phone", "where's my bus going", "every day is a gift", "what's the capital of france"]
+    TO_AI = ["find my phone", "where's my bus going", "every day is a gift", "what's the capital of france",
+             "what's up", "hey", "how are you", "what's good"]
 
     def test_routes(self):
         for phrase, want in self.CASES:
@@ -1194,6 +1195,18 @@ class Round4Routing(unittest.TestCase):
         from handlers.ai_handler import ROUTE_BLOCKED
         self.assertIn("schedule", ROUTE_BLOCKED)
         self.assertIn("dictation", ROUTE_BLOCKED)
+
+
+class StartupWindow(unittest.TestCase):
+    """Right after "Online." no wake word is needed — but only for a clear command."""
+
+    def test_only_clear_commands(self):
+        import voice_listener as vl
+        self.assertTrue(vl._startup_command("what's the weather"))
+        self.assertTrue(vl._startup_command("open spotify"))
+        for heard in ("what's up", "i'm singing along to this", "type hello", "goodnight"):
+            with self.subTest(heard=heard):
+                self.assertFalse(vl._startup_command(heard))
 
 
 class SchedulerTests(unittest.TestCase):

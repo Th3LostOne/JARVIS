@@ -53,7 +53,8 @@ STT_MODEL   = "small.en"
 STT_THREADS = 8
 
 # ── Conversational mode ───────────────────────────────────────────────────────
-CONVO_TIMEOUT     = 20
+CONVO_TIMEOUT     = 10       # after a command, follow-ups need no wake word for this long
+STARTUP_WINDOW    = 10       # after "Online.", the first clear command needs no wake word
 CONVO_HISTORY_MAX = 10
 ECHO_GUARD        = 1.5
 # Talking over JARVIS (voice_listener). A recognised command cuts in even without

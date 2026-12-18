@@ -3,7 +3,7 @@ import threading
 import time
 import logging
 
-from config import CONVO_TIMEOUT, CONVO_HISTORY_MAX
+from config import CONVO_TIMEOUT, CONVO_HISTORY_MAX, STARTUP_WINDOW
 
 log = logging.getLogger("JARVIS")
 
@@ -106,10 +106,10 @@ def _expire_startup_mode():
     global startup_mode
     if startup_mode:
         startup_mode = False
-        log.info("Startup mode expired: 20-second window elapsed with no speech.")
+        log.info(f"Startup mode expired: {STARTUP_WINDOW}-second window elapsed with no speech.")
 
 
-def start_startup_window(seconds: float = 20) -> None:
+def start_startup_window(seconds: float = STARTUP_WINDOW) -> None:
     """Begin the no-wake-word window once JARVIS is actually listening ("Online."),
     not at import — on a slow boot the import-time timer ran out before the mic was up."""
     t = threading.Timer(seconds, _expire_startup_mode)
