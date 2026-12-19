@@ -160,6 +160,8 @@ def route_plausible(heard: str, cmd: str, intent: str | None = None) -> bool:
     if h & c or any(len(a) >= 4 and len(b) >= 4 and (a.startswith(b[:4]) or b.startswith(a[:4]))
                     for a in h for b in c):
         return True
+    if re.search(r"\w-\s*$", heard.strip()):
+        return False        # "let's get all c-": cut off mid-word — a guess at half a sentence
     return len(h) >= 3 and intent is not None and intent not in _ROUTE_SUSPECT
 
 

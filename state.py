@@ -35,6 +35,7 @@ quiet_mode = False
 # What JARVIS said recently — voice_listener's echo check compares against it.
 from collections import deque as _deque
 recent_spoken = _deque(maxlen=6)
+spoken_n = 0                        # +1 per speak()/show_or_say(): "did that command say anything?"
 
 # "Carry on": what was left of an answer when it was cut off — (text, time).
 resume_speech: tuple | None = None
@@ -87,6 +88,7 @@ focus_session = False
 
 # ── Last command run (handlers.process_command) — "try again" runs it again ──
 last_command: str | None = None
+last_wage: dict | None = None       # pay maths: the last period/hours, for "how about 30 an hour"
 
 # ── An action waiting for "yes" / "do it" (e.g. app updates) ─────────────────
 # {"kind": "app_updates", "data": ..., "at": time.time()}

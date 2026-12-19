@@ -47,7 +47,7 @@ from handlers.misc import (
     handle_f1_news, handle_world_news, handle_joke, handle_repeat_last,
     handle_time_in, handle_unit_convert, handle_define, handle_wikipedia,
     handle_random, handle_clipboard_read, handle_calculate, handle_clipboard_ai,
-    handle_percent, handle_moon,
+    handle_percent, handle_moon, handle_wage,
 )
 from handlers.info import (
     handle_weather, handle_weather_web, handle_currency, handle_crypto, handle_stock,
@@ -196,7 +196,9 @@ def _is_play(intent: str, args: list) -> bool:
     return False
 
 
-def _dispatch(text: str, intent: str, args: list) -> None:
+def _dispatch(text: str, intent: str, args: list, heard: str | None = None) -> None:
+    """heard: what was actually said, when the AI turned it into `text` (a catalog phrase)."""
+    spoken_before = state.spoken_n
     if state.focus_session and _is_play(intent, args):
         log.info(f"Focus mode: refused {intent} {args}")
         speak("Focus mode's on, so that's a no. Study first, or say stop focus.")
@@ -415,6 +417,7 @@ def _dispatch(text: str, intent: str, args: list) -> None:
     elif intent == "briefing":        handle_briefing()
     elif intent == "hud":             handle_hud(args[0])
     elif intent == "diagnostics":     handle_diagnostics(args[0])
+    elif intent == "wage":            handle_wage(*args)
 
     elif intent == "ai" and recall_from_question(args[0]):
         pass                              # "what's my locker code" — answered from memory
@@ -464,7 +467,19 @@ def _dispatch(text: str, intent: str, args: list) -> None:
                     _say_answer(args[0], reply)
             else:
                 routed, *rargs = parse_intent(cmd)
-                if routed in ROUTE_BLOCKED or not route_plausible(text, cmd, routed):
+                if routed == "ai":
+                    # A made-up command ("convert 35 dollars per hour to yearly salary"):
+                    # nothing to run, so ask for a plain answer instead of "Didn't catch that".
+                    log.info(f"AI named a command that doesn't exist ({cmd!r}); asking for an answer.")
+                    log_miss(text, "invented", cmd)
+                    answer = ask_ai(args[0], history=history, route=False)
+                    if _ai_cancelled.is_set() or state.superseded():
+                        return
+                    if answer and not command_from_reply(answer):
+                        _say_answer(args[0], answer)
+                    else:
+                        speak("Didn't catch that.")
+                elif routed in ROUTE_BLOCKED or not route_plausible(text, cmd, routed):
                     log.info(f"AI suggested {cmd!r} → {routed} for {text!r}; not running it.")
                     log_miss(text, "refused", cmd)
                     speak("Didn't catch that.")
@@ -476,7 +491,7 @@ def _dispatch(text: str, intent: str, args: list) -> None:
                     if routed not in _NO_REDO:
                         state.last_command = cmd
                     state.ai_processing = False
-                    _dispatch(cmd, routed, rargs)
+                    _dispatch(cmd, routed, rargs, heard=text)
                     return
         finally:
             state.ai_processing = False
@@ -485,5 +500,12 @@ def _dispatch(text: str, intent: str, args: list) -> None:
         log.warning(f"Unhandled intent: {intent!r} | args={args}")
         speak("Didn't catch that.")
 
+    if heard is not None:
+        # The follow-up needs your words and what was done, not the catalog phrase alone:
+        # "how about 30 an hour" after "salary at 35 an hour" → CMD: what's 30 times 2080.
+        # (Recording only "what's 35 times 2080" made the AI repeat it for every follow-up.)
+        said = state._last_spoken if state.spoken_n != spoken_before else None
+        state.convo_record(heard, f"CMD: {text}" + (f"\n{said}" if said else ""))
+        return
     record_reply = state._last_spoken if intent == "ai" else None
     state.convo_record(text, record_reply)

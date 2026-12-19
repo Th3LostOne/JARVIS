@@ -428,3 +428,46 @@ def handle_moon() -> None:
         nxt = ""
     speak(f"It's a {phase}, {lit} percent illuminated. {nxt}".strip())
     log.info(f"Moon: {phase} {lit}%")
+
+
+# ── Pay maths ─────────────────────────────────────────────────────────────────
+# "yearly salary at 35 an hour" → 35 × 40 h × 52 weeks. A follow-up ("how about 30
+# an hour") keeps the last question's period and hours. Worked out here, not by the
+# AI: it rewrote follow-ups into the first question's sum.
+_WAGE_WEEKS = 52
+_WAGE_DEFAULT_HOURS = 40.0
+_PER_YEAR = {"year": 1, "month": 12, "week": _WAGE_WEEKS}
+
+
+def _money(x: float) -> str:
+    return f"${x:,.2f}" if x < 100 and round(x, 2) != int(x) else f"${x:,.0f}"
+
+
+def wage(amount: float, unit: str, period: str, hours: float) -> float:
+    yearly = amount * hours * _WAGE_WEEKS if unit == "hour" else amount
+    if period == "hour":
+        return yearly / (hours * _WAGE_WEEKS)
+    if period == "day":
+        return yearly / (_WAGE_WEEKS * 5)
+    return yearly / _PER_YEAR[period]
+
+
+def handle_wage(amount: float | None, unit: str | None, period: str | None, hours: float | None) -> None:
+    last = state.last_wage or {}
+    if amount is None:                          # "what about monthly": the last amount again
+        if not last.get("amount"):
+            speak("Which pay? Say something like 35 an hour monthly.")
+            return
+        amount, unit = last["amount"], last["unit"]
+    if period is None:
+        period = last.get("period") if last.get("unit", "hour") == unit else None
+        period = period or ("year" if unit == "hour" else "hour")
+    if hours is None:
+        hours = last.get("hours") or _WAGE_DEFAULT_HOURS
+    if period == unit:
+        period = "year" if unit == "hour" else "hour"
+    state.last_wage = {"period": period, "hours": hours, "unit": unit, "amount": amount}
+    result = wage(amount, unit, period, hours)
+    per = {"hour": "an hour", "day": "a day", "week": "a week", "month": "a month", "year": "a year"}
+    hrs = f"{hours:g}"
+    speak(f"{_money(amount)} {per[unit]} is about {_money(result)} {per[period]}, at {hrs} hours a week.")

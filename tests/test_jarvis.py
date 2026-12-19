@@ -2032,5 +2032,90 @@ class MainFiles(unittest.TestCase):
                 self.assertEqual(files.find_files("resume")[0][2], new)   # main gone: normal
 
 
+class PayMaths(unittest.TestCase):
+    """Salary questions are worked out exactly; follow-ups keep the last period and hours."""
+
+    def test_parse(self):
+        cases = {
+            "what would be the yearly salary if i made 35 an hour": ("wage", 35.0, "hour", "year", None),
+            "how about 30 an hour": ("wage", 30.0, "hour", None, None),
+            "yearly salary at thirty five an hour": ("wage", 35.0, "hour", "year", None),
+            "what's 60k a year hourly": ("wage", 60000.0, "year", "hour", None),
+            "how much per week is 20 an hour at 37.5 hours a week": ("wage", 20.0, "hour", "week", 37.5),
+            "what about monthly": ("wage", None, None, "month", None),
+        }
+        for phrase, want in cases.items():
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), want)
+        for p in ("i get paid 20 an hour", "what's 35 times 2080", "monthly", "set a timer for 35 minutes"):
+            with self.subTest(phrase=p):
+                self.assertNotEqual(parse_intent(p)[0], "wage")
+
+    def test_follow_ups(self):
+        from unittest import mock
+        from handlers import misc
+        import state
+        said = []
+        state.last_wage = None
+        with mock.patch.object(misc, "speak", said.append):
+            misc.handle_wage(35.0, "hour", "year", None)
+            misc.handle_wage(30.0, "hour", None, None)      # how about 30 an hour
+            misc.handle_wage(None, None, "month", None)     # what about monthly
+            misc.handle_wage(60000.0, "year", "hour", None)
+        self.assertEqual(said, ["$35 an hour is about $72,800 a year, at 40 hours a week.",
+                                "$30 an hour is about $62,400 a year, at 40 hours a week.",
+                                "$30 an hour is about $5,200 a month, at 40 hours a week.",
+                                "$60,000 a year is about $28.85 an hour, at 40 hours a week."])
+        state.last_wage = None
+
+
+class RoutedFollowUps(unittest.TestCase):
+    """An AI-routed command keeps your words + what was run in the follow-up history
+    (only the catalog phrase made the AI repeat the first sum for every follow-up)."""
+
+    def _run(self, text, reply, second=None):
+        import threading
+        from unittest import mock
+        import handlers
+        import state
+        replies = iter([reply, second])
+        with mock.patch.object(handlers, "ask_ai", lambda *a, **k: next(replies)), \
+                mock.patch.object(handlers, "ask_wolfram", lambda q: None), \
+                mock.patch.object(handlers, "log_miss"), \
+                mock.patch.object(handlers, "_count_use"), \
+                mock.patch.object(handlers, "recall_from_question", lambda q: False), \
+                mock.patch.object(handlers.hud_bridge, "publish"), \
+                mock.patch.object(handlers.hud_bridge, "hud_visible", lambda: False), \
+                mock.patch.object(handlers, "speak") as sp, \
+                mock.patch.object(handlers, "_say_answer") as say, \
+                mock.patch.object(handlers, "handle_calculate", lambda e: __import__("tts").speak("72800.")), \
+                mock.patch.object(handlers, "_tts_queue") as hq, \
+                mock.patch("tts._tts_queue") as q:
+            q.unfinished_tasks = 0
+            th = threading.Thread(target=handlers.process_command, args=(text,))
+            th.start()
+            th.join()
+        return sp, say
+
+    def test_history_has_your_words(self):
+        import state
+        state.convo_end()
+        self._run("whats the pay for 35 dollars an hour over 2080 hours", "CMD: what's 35 times 2080")
+        hist = state.convo_get_history()
+        self.assertEqual(hist[-2], {"role": "user",
+                                    "content": "whats the pay for 35 dollars an hour over 2080 hours"})
+        self.assertTrue(hist[-1]["content"].startswith("CMD: what's 35 times 2080"))
+        state.convo_end()
+
+    def test_invented_command_gets_a_plain_answer(self):
+        import state
+        state.convo_end()
+        sp, say = self._run("tell me something about salaries please",
+                            "CMD: convert salary to happiness", "Salaries vary a lot.")
+        say.assert_called_once()
+        self.assertEqual(say.call_args[0][1], "Salaries vary a lot.")
+        state.convo_end()
+
+
 if __name__ == "__main__":
     unittest.main()

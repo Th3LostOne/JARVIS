@@ -321,6 +321,7 @@ def speak(text: str) -> None:
         return
     with state.state_lock:
         state._last_spoken = text
+        state.spoken_n += 1
         state.recent_spoken.append(text)
     log.info(f"\U0001f50a {text}")
     if state.jarvis_speaking or _tts_queue.unfinished_tasks:
@@ -336,6 +337,7 @@ def show_or_say(text: str, card: dict) -> bool:
         return False
     with state.state_lock:
         state._last_spoken = text
+        state.spoken_n += 1
     shown = False
     if state.quiet_mode and not state.game_active and not hud_bridge.hud_visible():
         if hud_bridge.open_hud():                 # launches it, or un-minimises it

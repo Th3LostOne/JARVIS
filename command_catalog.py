@@ -175,6 +175,7 @@ CATEGORIES = [
     ]),
     ("Tools & Fun", "#c77dff", "✦", [
         ("what is 12 times 7",            "Calculator", "calculate"),
+        ("yearly salary at 35 an hour",   "Pay maths at 40 h/week; then \"how about 30 an hour\", \"what about monthly\"", "wage"),
         ("convert 10 miles to km",        "Units — length, mass, volume, speed, temp", "unit_convert"),
         ("what's in my clipboard",        "Read the clipboard aloud", "clipboard_read"),
         ("summarize my clipboard",        "AI summary of whatever you copied", "clipboard_ai"),

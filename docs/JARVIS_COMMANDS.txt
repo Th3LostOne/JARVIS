@@ -722,6 +722,9 @@
   "what's 15 times 4"           Spoken: plus, minus, times, divided by
   Supports:  +  -  *  /  and parentheses
   "what's 15% of 80"            Percentages
+  "yearly salary at 35 an hour" Pay maths (40 hours a week unless you say "at 37.5 hours a week")
+  "how about 30 an hour"        ↑ follow-up, same period; "what about monthly" changes it
+  "what's 60k a year hourly"    Salary → hourly
   "what percent is 30 of 120"   ↑ the other way round
   "what's the tip on 80"        15% unless you say: "a 20 percent tip on 64"
   "tip on 120 split between 4 people"   Tip + total + each person's share

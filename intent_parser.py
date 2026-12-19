@@ -1115,8 +1115,14 @@ def _spoken_number(words: str) -> int | None:
 def _digits(t: str) -> str:
     """Spoken amounts as digits: 'fifty pounds to euros' → '50 pounds to euros'."""
     def sub(m):
-        n = _spoken_number(m.group(0))
-        return f"{n} " if n is not None else m.group(0)
+        words = m.group(0)
+        tail = re.search(r"(?:\b(?:a|an|and)[\s-]*)+$", words)   # "thirty five an hour": "an" isn't the number
+        if tail and tail.start() > 0:
+            words, rest = words[:tail.start()], words[tail.start():]
+        else:
+            rest = ""
+        n = _spoken_number(words)
+        return f"{n} {rest}" if n is not None else m.group(0)
     return re.sub(r"\s+", " ", _SPOKEN_NUM_RE.sub(sub, t)).strip()
 
 
@@ -1252,6 +1258,47 @@ def _reworded(t: str) -> tuple | None:
         if out[0] == "currency":
             return out
     return None
+
+
+# ── Pay maths: "yearly salary at 35 an hour", "how about 30 an hour", "60k a year hourly" ──
+_WAGE_AMT = r"\$?\s*(\d+(?:[.,]\d+)?)\s*(k|thousand|grand)?\s*(?:dollars?\s*|bucks\s*)?"
+_WAGE_HOURLY = re.compile(_WAGE_AMT + r"(?:(?:an|per|a|/)\s*hour|hourly|/hr|an\s+hr)\b")
+_WAGE_YEARLY = re.compile(_WAGE_AMT + r"(?:(?:a|per|/)\s*year|annually|yearly|salary)\b"
+                          r"|salary\s+of\s+" + _WAGE_AMT)
+_WAGE_PERIOD = (("year", r"year|yearly|annual|annually|salary|a\s+yr"), ("month", r"month|monthly"),
+                ("week", r"week|weekly|paycheck"), ("day", r"day|daily"), ("hour", r"hour|hourly"))
+_WAGE_HOURS = re.compile(r"(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)\s+(?:a|per|each|every)\s+week")
+
+
+def _wage_request(t: str):
+    """('wage', amount, 'hour'|'year', target period or None, hours a week or None)."""
+    t = _digits(t.replace(",", ""))
+    hours = _WAGE_HOURS.search(t)
+    hours = float(hours.group(1)) if hours else None
+    rest = _WAGE_HOURS.sub(" ", t)
+    m, unit = _WAGE_HOURLY.search(rest), "hour"
+    if not m:
+        m, unit = _WAGE_YEARLY.search(rest), "year"
+    if not m:
+        # "what about monthly" / "and per week" after a pay question: same amount, new period
+        f = re.fullmatch(r"(?:(?:and|so|ok|okay)\s+)?(?:(?:how|what)\s+about\s+)?(?:per\s+|a\s+|an\s+|by\s+the\s+|each\s+)?"
+                         r"(year|yearly|annually|month|monthly|week|weekly|day|daily|hour|hourly)", rest.strip())
+        if f and (rest.strip().split()[0] in ("and", "so", "ok", "okay", "how", "what")):
+            word = f.group(1)
+            period = next(p for p, rx in _WAGE_PERIOD if re.fullmatch(rx, word))
+            return ("wage", None, None, period, hours)
+        return None
+    num, mult = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+    amount = float(num.replace(",", ".")) * (1000 if mult else 1)
+    others = rest[:m.start()] + " " + rest[m.end():]
+    period = next((p for p, rx in _WAGE_PERIOD if p != unit and re.search(rf"\b(?:{rx})\b", others)), None)
+    follow_up = re.fullmatch(r"(?:and|so|ok|okay)?\s*(?:how|what)\s+about\s+.+|and\s+.+|(?:at|for)\s+.+", rest.strip())
+    if period is None and not follow_up:
+        return None                     # "i get paid 20 an hour" alone isn't a question
+    if period is None and not re.fullmatch(r"(?:(?:and|so|ok|okay)\s+)?(?:(?:how|what)\s+about|at|for)?\s*"
+                                           + _WAGE_AMT + r"\S*(?:\s+\S+){0,3}", rest.strip()):
+        return None
+    return ("wage", amount, unit, period, hours)
 
 
 def parse_intent(text: str) -> tuple:
@@ -1643,6 +1690,10 @@ def parse_intent(text: str) -> tuple:
                     "who won the gp", "last race results", "last race result",
                     "race results", "f1 results", "f1 result")):
         return ("f1_results", None)
+
+    _wage = _wage_request(t)
+    if _wage:
+        return _wage
 
     # ── Markets: crypto, indexes, stocks, currency ───────────────────────────
     _coin = next((n for n in sorted(CRYPTO_IDS, key=len, reverse=True) if _has_any(t, (n,))), None)

@@ -224,6 +224,11 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
   sentence while Ollama is still writing (held back while it could be a `CMD:` line; stops at one).
   Not used when the answer belongs on a card (quiet mode / HUD visible). `tts.speak` prefetches the audio
   of text that has to wait its turn, so sentences play back to back.
+- **AI-routed follow-ups**: a routed command is recorded in the history as *your words* + `CMD: <phrase>`
+  + what was said (`_dispatch(heard=)`, `state.spoken_n`). Recording only the catalog phrase made the AI
+  repeat the first sum for every "how about 30 an hour". A `CMD:` that doesn't parse (made-up command)
+  is re-asked as a plain question (`invented` in the log). Cut-off phrases ("…c-") never run a guess.
+- **Pay maths** (`wage`, `misc.handle_wage`): exact, never the AI; follow-ups reuse `state.last_wage`.
 - **Main files** (`files.PINS_FILE` = `file_pins.json` in DATA_DIR, never the repo — it holds personal
   paths): "make that my main resume" pins `last_found`; `find_files` puts the pin first. `pin_key` folds
   cv/résumé into "resume". "open my resume" = find + open in one go.
