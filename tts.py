@@ -135,6 +135,71 @@ def _speak_pyttsx3(text: str) -> None:
     subprocess.run([sys.executable, "-c", code], shell=False, creationflags=_NO_WINDOW)
 
 
+# ── Prefetch: make the next sentence's audio while this one plays ─────────────
+# A streamed AI answer arrives as several speak() calls. Each edge-tts request takes
+# ~0.3–0.8 s, which was a pause between every sentence. speak() starts the request
+# for text that has to wait its turn; _speak_edge picks the file up.
+_prefetched: dict = {}                     # text → (done Event, [path])
+_prefetch_lock = threading.Lock()
+
+
+def _prefetch(text: str) -> None:
+    if not _USE_EDGE_TTS or time.time() < _edge_down_until or _get_cached_tts(text):
+        return
+    with _prefetch_lock:
+        if text in _prefetched or len(_prefetched) >= 8:
+            return
+        done, box = threading.Event(), []
+        _prefetched[text] = (done, box)
+
+    def run():
+        path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
+                path = f.name
+            asyncio.run(edge_tts.Communicate(text, voice=TTS_VOICE, rate=TTS_EDGE_RATE).save(path))
+            if os.path.getsize(path) > 0:
+                box.append(path)
+                path = None
+        except Exception as e:
+            log.debug(f"TTS prefetch failed (spoken the normal way): {e}")
+        finally:
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            done.set()
+    threading.Thread(target=run, daemon=True, name="tts-prefetch").start()
+
+
+def _take_prefetched(text: str) -> str | None:
+    with _prefetch_lock:
+        item = _prefetched.pop(text, None)
+    if not item:
+        return None
+    done, box = item
+    done.wait(timeout=15)
+    return box[0] if box else None
+
+
+def _drop_prefetched() -> None:
+    with _prefetch_lock:
+        items = list(_prefetched.values())
+        _prefetched.clear()
+
+    def clean():
+        for done, box in items:
+            done.wait(timeout=15)
+            for p in box:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+    if items:
+        threading.Thread(target=clean, daemon=True, name="tts-prefetch-clean").start()
+
+
 def _speak_edge(text: str) -> None:
     for attempt in range(3):
         audio_path = None
@@ -147,8 +212,11 @@ def _speak_edge(text: str) -> None:
                     continue
 
             cached = _get_cached_tts(text)
+            pre = _take_prefetched(text) if attempt == 0 and not cached else None
             if cached:
                 audio_path = cached
+            elif pre:
+                audio_path, is_temp = pre, True
             else:
                 with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
                     audio_path = f.name
@@ -182,10 +250,14 @@ def _speak_edge(text: str) -> None:
             while pygame.mixer.music.get_busy():
                 if _interrupt_event.is_set():
                     pygame.mixer.music.stop()
-                    pygame.mixer.music.unload()
-                    return
+                    break
                 time.sleep(0.05)
             pygame.mixer.music.unload()
+            if is_temp:                     # uncached one-off audio: done with it
+                try:
+                    os.unlink(audio_path)
+                except OSError:
+                    pass
             return
 
         except Exception as e:
@@ -251,6 +323,8 @@ def speak(text: str) -> None:
         state._last_spoken = text
         state.recent_spoken.append(text)
     log.info(f"\U0001f50a {text}")
+    if state.jarvis_speaking or _tts_queue.unfinished_tasks:
+        _prefetch(text)                     # it waits its turn: have the audio ready
     _tts_queue.put(text)
 
 
@@ -337,6 +411,7 @@ def _stop_tts() -> None:
                 queued.append(item)
         except queue.Empty:
             break
+    _drop_prefetched()
     rest = " ".join(([_unspoken_part(cur[0], time.time() - cur[1])] if cur else []) + queued).strip()
     if len(rest) >= 25:               # worth offering "carry on" for
         state.resume_speech = (rest, time.time())

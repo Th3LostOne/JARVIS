@@ -45,6 +45,7 @@ Jarvis/
 ├── hud_bridge.py          # JARVIS ↔ Command Center IPC: open/close HUD, publish live status
 ├── ducking.py             # lower other apps' volume while JARVIS speaks; crash-safe journal
 ├── command_catalog.py     # Voice-command list shown in the HUD (data + selftest vs parser)
+├── command_usage.py       # ★ FREQUENT: use counts per catalog phrase (never the words said); HUD reads it
 ├── presence.py             # Auto party mode: polls live microphone audio sessions (pycaw) for
 │                            # Discord; in a call every command needs the wake word, no follow-ups
 ├── game_watch.py          # Detects a running game (GAME_PROCS / Steam RunningAppID): holds
@@ -148,6 +149,8 @@ OneDrive-synced repo — never build a runtime path from `BASE_DIR`:
 ├── oui.csv                # IEEE MAC-prefix → manufacturer list (LAN scan), refreshed every 90 days
 ├── lecture_*.wav          # a recording in progress / awaiting transcription (deleted once transcribed)
 ├── ai_misses.jsonl        # phrases the parser sent to the AI + what it made of them (AI_MISS_LOG)
+├── command_usage.json     # catalog phrase → use count + recent times (Command Center ★ FREQUENT)
+├── file_pins.json         # "make that my main resume": name → the file that comes first
 ```
 
 ---
@@ -174,6 +177,7 @@ hud_bridge      ← config, logging_config
 ducking         ← config
 tts             ← config, state, logging_config, hud_bridge, ducking
 command_catalog ← (nothing; selftest() lazily imports intent_parser)
+command_usage   ← paths, command_catalog   (hud_app imports it too)
 modes           ← config, paths
 intent_parser   ← config, modes
 presence        ← state, logging_config
@@ -212,6 +216,19 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
   had 3+ content words and the intent isn't a known fallback pick (`_ROUTE_SUSPECT`: HUD, card, stop…).
   Routing calls use `OLLAMA_ROUTE_TEMPERATURE`. Benchmark models with phrases that reach the AI
   (`parse_intent(p)[0] == "ai"`), never ones the parser already handles: `py -3.10 tools/ai_bench.py <model>`.
+- **Reworded commands** (`intent_parser._REWORDS`, run just before fuzzy recovery): fullmatch patterns
+  → a catalog phrase that is parsed again, so slots and safety checks stay the normal ones. Add one when
+  `ai_misses.jsonl` keeps showing the same `routed` phrase. `tools/ai_bench.py` ROUTE must stay AI-bound;
+  phrases that became rules move to the `Reworded` test.
+- **Streamed answers**: `ask_ai(..., on_sentence=)` feeds `_SentenceFeed`, which speaks each finished
+  sentence while Ollama is still writing (held back while it could be a `CMD:` line; stops at one).
+  Not used when the answer belongs on a card (quiet mode / HUD visible). `tts.speak` prefetches the audio
+  of text that has to wait its turn, so sentences play back to back.
+- **Main files** (`files.PINS_FILE` = `file_pins.json` in DATA_DIR, never the repo — it holds personal
+  paths): "make that my main resume" pins `last_found`; `find_files` puts the pin first. `pin_key` folds
+  cv/résumé into "resume". "open my resume" = find + open in one go.
+- **"try again"** (`redo`) reruns `state.last_command`; `handlers._NO_REDO` (ROUTE_BLOCKED + one-shot
+  replies) is never stored, so power/send/close/delete can't be rerun this way.
 - **Missed-phrase log** (`ai_handler.log_miss` → `ai_misses.jsonl`, `AI_MISS_LOG` to turn off): every
   AI-fallback phrase as `routed` / `refused` / `answered`, with the picked `cmd`. Never store the AI's
   reply. Use it to add parser rules (routed/refused = the parser's gaps), and as real training data.
@@ -223,6 +240,9 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
   Modelfile, must stay ~5 GB VRAM (user's limit; qwen3:14b at 9.6 GB was rejected). Judge it with
   `tools/ai_bench.py` against llama3.1; retrain when commands change.
 - **Command Center catalog**: when adding/renaming a voice command, update `command_catalog.py` too (the AI router learns it from there automatically) and run `py -3.10 -c "import command_catalog as c; raise SystemExit(c.selftest())"` — it checks every listed phrase routes to its declared intent.
+- **★ FREQUENT** (HUD): `process_command` calls `command_usage.record(intent, text)`, which stores the
+  closest catalog phrase for that intent, not the words. Ranking = sum of 0.5^(age/14 days) per use.
+  The HUD re-reads `command_usage.json` after each heard command; a renamed catalog phrase just drops out.
 - **HUD full screen** is native (strip WS_CAPTION, SetWindowPos to the monitor rect). Tk 8.6's `-fullscreen` always fills the *primary* monitor. Target monitor = EDID code in `hud_app.TARGET_MONITOR_IDS` (HP = `HPN`/`HWP`).
 - **Crash handling** lives in `logging_config.py`: `threading.excepthook` + `sys.excepthook` log CRITICAL with traceback → `_CrashReportHandler` writes `crash_reports/`. `recent_problems()` is an in-memory WARNING+ buffer (diagnostics reads that, never `jarvis.log`). Deliberate exits must call `end_session()` first, or the next start reports a crash.
 - **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`, `game-watch`, `deadline-watch`, `clipboard-watch`,
@@ -251,6 +271,12 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
   payloads, never write message text to disk or the log. `new_messages` is in `_NO_WAKE_BLOCKED`.
 - **Outgoing messages need confirmation**: WhatsApp drafts go to `state.pending_message`; only "send it" sends, and only after the WhatsApp Desktop window (matched by *process*, `WhatsApp.Root.exe` — a WhatsApp Web tab has the same title) is verified to be in the foreground.
 - **Autostart** is a logon scheduled task named `JARVIS` (`handlers/system.py`, no admin). Turning it on removes the older Run-key value and Startup-folder `jarvis_startup.vbs`, which Explorer delays. Never keep two entries: that starts two instances.
+- **Spotify Smart Shuffle**: the Web API can't enable it (shuffle is true/false only); playback state
+  reports `smart_shuffle`. `media._smart_shuffle_on` presses the desktop app's shuffle button (name says the
+  next state: "Enable Smart Shuffle for X") inside `winfocus.borrowed` — UIA Invoke is ignored in the
+  background (tested). Never in a game. Off = plain shuffle via the API. A "Disable shuffle" button means the
+  context has no Smart Shuffle (album/artist): don't press it. Numbered playlists match by `_playlist_key`
+  (name + version; bare name → newest).
 - **Store apps** (new Outlook, WhatsApp) launch via `shell:AppsFolder\<AUMID>` entries in `APP_SHELL_ALIAS`.
 - **Modes** come from `modes.all_modes()`, never `config.SEQUENCES` directly — voice-made modes
   (custom_modes.json) override built-ins of the same name. `modes.RESERVED` names ("dark", "party"…) can't be modes.

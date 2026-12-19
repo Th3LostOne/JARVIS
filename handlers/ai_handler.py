@@ -88,7 +88,7 @@ def _strip_lore(reply: str, prompt: str) -> str:
 # that command — same single request, no extra round-trip.
 # Never reachable this way: anything that powers off, reboots or deletes.
 ROUTE_BLOCKED = {"shutdown", "restart", "sleep", "restart_jarvis", "restart_app", "recycle_bin",
-                 "clear_notes", "send_pending", "ai", "confirm", "mode_edit",
+                 "clear_notes", "send_pending", "ai", "confirm", "mode_edit", "redo",
                  "layout", "clip_history", "schedule", "dictation",
                  # closes or deletes things — only when you say it yourself
                  "close_app", "close_sequence", "forget_fact", "tab_close_current",
@@ -274,7 +274,97 @@ def _ensure_ollama_model() -> bool:
     return False
 
 
-def _ask_ollama(prompt: str, history: list | None = None, route: bool = False) -> str | None:
+# ── Speaking while the AI writes ──────────────────────────────────────────────
+# A long answer took 3–6 s to finish before the first word was spoken. With a feed,
+# each sentence goes to speech as soon as it's complete (tts prefetches the next one
+# while this one plays). A reply that turns out to be "CMD: …" is never spoken.
+_FEED_MIN = 25                      # chars before the first cut: "Sure." waits for more
+_FEED_END = re.compile(r"[.!?]+[\"')\]]*\s+|\n+")
+_FEED_CMD = re.compile(r"(?m)^\s*CMD\b", re.IGNORECASE)
+_FEED_ABBR = {"mr", "mrs", "ms", "dr", "st", "vs", "etc", "e.g", "i.e", "approx", "no", "jr", "sr"}
+
+
+class _SentenceFeed:
+    """Cuts the streamed reply into sentences for on_sentence. Holds back anything
+    that may be a command line; stops for good once one shows up."""
+
+    def __init__(self, on_sentence, prompt: str):
+        self.on_sentence, self.prompt = on_sentence, prompt
+        self.buf = ""
+        self.started = False        # something was handed on
+        self.stopped = False        # a CMD line: the rest is a command, not speech
+
+    def feed(self, text: str) -> None:
+        if self.stopped or not text:
+            return
+        self.buf += text
+        if _FEED_CMD.search(self.buf):
+            self.stopped, self.buf = True, ""
+            return
+        head = self.buf.lstrip()[:4].upper()
+        if not self.started and head and "CMD:".startswith(head):
+            return                  # "C", "CM", "CMD" — wait and see
+        while True:
+            cut = None
+            for m in _FEED_END.finditer(self.buf):
+                if m.end() < _FEED_MIN and not self.started:
+                    continue
+                word = re.search(r"([A-Za-z.]+)[.!?]+[\"')\]]*\s*$", self.buf[:m.end()])
+                if word and m.group(0)[0] == "." and (word.group(1).lower().rstrip(".") in _FEED_ABBR
+                                                       or re.fullmatch(r"[A-Z]", word.group(1))):
+                    continue        # "Dr. Who", "J. R. R. Tolkien" — not a sentence end
+                if m.end() < 12:
+                    continue        # "1. " in a list
+                cut = m.end()
+                break
+            if cut is None:
+                return
+            piece, self.buf = self.buf[:cut], self.buf[cut:]
+            self._emit(piece)
+            if self.stopped:
+                return
+
+    def finish(self) -> None:
+        """End of the reply: hand on the rest, if anything was spoken already
+        (a short reply that never started is left to the normal path)."""
+        if self.started and not self.stopped and self.buf.strip():
+            self._emit(self.buf)
+        self.buf = ""
+
+    def _emit(self, piece: str) -> None:
+        piece = _strip_lore(" ".join(piece.split()), self.prompt).strip()
+        if piece:
+            self.started = True
+            self.on_sentence(piece)
+
+
+def _read_stream(r, field, feed) -> str | None:
+    """Ollama's streamed lines → the whole reply (None if cancelled)."""
+    parts = []
+    for line in r.iter_lines():
+        if _ai_cancelled.is_set():
+            log.info("AI generation cancelled mid-stream.")
+            return None
+        if not line:
+            continue
+        try:
+            chunk = json.loads(line)
+        except ValueError:
+            continue
+        piece = (chunk.get("message") or {}).get("content", "") if field == "message" \
+            else chunk.get("response", "")
+        parts.append(piece)
+        if feed:
+            feed.feed(piece)
+        if chunk.get("done"):
+            break
+    if feed and not _ai_cancelled.is_set():
+        feed.finish()
+    return "".join(parts).strip()
+
+
+def _ask_ollama(prompt: str, history: list | None = None, route: bool = False,
+                feed: _SentenceFeed | None = None) -> str | None:
     if not _ensure_ollama():
         return None
     _ensure_ollama_model()
@@ -285,57 +375,23 @@ def _ask_ollama(prompt: str, history: list | None = None, route: bool = False) -
             messages.append({"role": "user", "content": prompt})
             data = {"model": OLLAMA_MODEL, "messages": messages, "stream": True,
                     "keep_alive": OLLAMA_KEEP_ALIVE}
-            if route:                       # picking a command: steadier, fewer odd choices
-                data["options"] = {"temperature": OLLAMA_ROUTE_TEMPERATURE}
-            with requests.post(OLLAMA_CHAT_URL, json=data, timeout=180, stream=True) as r:
-                if r.status_code != 200:
-                    log.error(f"Ollama chat HTTP {r.status_code}: {r.text[:200]}")
-                    return None
-                parts = []
-                for line in r.iter_lines():
-                    if _ai_cancelled.is_set():
-                        log.info("AI generation cancelled mid-stream.")
-                        return None
-                    if not line:
-                        continue
-                    try:
-                        chunk = json.loads(line)
-                        parts.append(chunk.get("message", {}).get("content", ""))
-                        if chunk.get("done"):
-                            break
-                    except Exception:
-                        pass
-                reply = "".join(parts).strip()
-                if reply:
-                    return reply
-                log.warning("Ollama chat returned an empty response.")
+            url, field = OLLAMA_CHAT_URL, "message"
         else:
             data = {"model": OLLAMA_MODEL, "prompt": prompt, "stream": True,
                     "system": _system_prompt(route), "keep_alive": OLLAMA_KEEP_ALIVE}
-            if route:                       # picking a command: steadier, fewer odd choices
-                data["options"] = {"temperature": OLLAMA_ROUTE_TEMPERATURE}
-            with requests.post(OLLAMA_URL, json=data, timeout=180, stream=True) as r:
-                if r.status_code != 200:
-                    log.error(f"Ollama HTTP {r.status_code}: {r.text[:200]}")
-                    return None
-                parts = []
-                for line in r.iter_lines():
-                    if _ai_cancelled.is_set():
-                        log.info("AI generation cancelled mid-stream.")
-                        return None
-                    if not line:
-                        continue
-                    try:
-                        chunk = json.loads(line)
-                        parts.append(chunk.get("response", ""))
-                        if chunk.get("done"):
-                            break
-                    except Exception:
-                        pass
-                reply = "".join(parts).strip()
-                if reply:
-                    return reply
-                log.warning("Ollama returned an empty response.")
+            url, field = OLLAMA_URL, "response"
+        if route:                           # picking a command: steadier, fewer odd choices
+            data["options"] = {"temperature": OLLAMA_ROUTE_TEMPERATURE}
+        with requests.post(url, json=data, timeout=180, stream=True) as r:
+            if r.status_code != 200:
+                log.error(f"Ollama HTTP {r.status_code}: {r.text[:200]}")
+                return None
+            reply = _read_stream(r, field, feed)
+            if reply is None:
+                return None
+            if reply:
+                return reply
+            log.warning("Ollama returned an empty response.")
     except requests.exceptions.ConnectionError:
         if _ai_cancelled.is_set():
             return None  # connection closed by cancellation — expected
@@ -349,8 +405,12 @@ def _ask_ollama(prompt: str, history: list | None = None, route: bool = False) -
     return None
 
 
-def ask_ai(prompt: str, history: list | None = None, route: bool = False) -> str:
-    reply = _ask_ollama(prompt, history=history, route=route)
+def ask_ai(prompt: str, history: list | None = None, route: bool = False,
+           on_sentence=None) -> str:
+    """on_sentence(text): called with each finished sentence while the answer is still
+    being written (never for a CMD reply, never for a reply shorter than one cut)."""
+    feed = _SentenceFeed(on_sentence, prompt) if on_sentence else None
+    reply = _ask_ollama(prompt, history=history, route=route, feed=feed)
     if reply:
         if route and command_from_reply(reply):
             return reply                    # dispatcher runs it

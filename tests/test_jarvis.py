@@ -209,6 +209,126 @@ class Routing(unittest.TestCase):
                 self.assertEqual(parse_intent(phrase)[0], "ai")
 
 
+class VersionedPlaylists(unittest.TestCase):
+    """H&C, H&C 2.0, H&C 3.0: the bare name plays the newest; a number picks that one."""
+    OWN = [("H&C", "u1"), ("H&C 2.0", "u2"), ("H&C 3.0", "u3"), ("Hype", "uh")]
+
+    def test_keys(self):
+        from handlers.media import _playlist_key
+        for heard in ("H&C 3.0", "hnc three", "h and c 3.0", "h n c three point oh", "hnc version 3"):
+            with self.subTest(heard=heard):
+                self.assertEqual(_playlist_key(heard), ("hnc", 3))
+        self.assertEqual(_playlist_key("H&C"), ("hnc", None))
+        self.assertEqual(_playlist_key("hype"), ("hype", None))
+
+    def test_match(self):
+        from handlers.media import _match_versioned
+        pick = lambda q: (_match_versioned(self.OWN, q) or (None, None))[1]  # noqa: E731
+        self.assertEqual(pick("hnc"), "u3")
+        self.assertEqual(pick("h and c"), "u3")
+        self.assertEqual(pick("hnc two"), "u2")
+        self.assertEqual(pick("hnc one"), "u1")
+        self.assertIsNone(pick("hnc five"))
+        self.assertEqual(pick("hype"), "uh")
+        self.assertIsNone(pick("racing"))
+
+
+class CommandUsage(unittest.TestCase):
+    """★ FREQUENT in the Command Center: catalog phrases counted, never what was said."""
+
+    def test_entry_for_picks_the_closest_catalog_phrase(self):
+        from command_usage import entry_for
+        self.assertEqual(entry_for("spotify_play", "smart shuffle my hnc playlist"),
+                         "smart shuffle my hype playlist")
+        self.assertEqual(entry_for("spotify_play", "queue sicko mode"), "queue [song]")
+        self.assertEqual(entry_for("focus", "focus for 45 minutes"), "start a pomodoro")
+        self.assertIsNone(entry_for("ai", "who wrote dune"))
+        self.assertIsNone(entry_for("confirm", "yes"))
+
+    def test_record_and_rank(self):
+        import json
+        import tempfile
+        from unittest import mock
+        import command_usage as cu
+        now = 1_800_000_000
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(cu, "USAGE_FILE", os.path.join(d, "u.json")):
+                for _ in range(3):                                 # three weeks ago, 3×
+                    cu.record("weather", "what's the weather", now=now - 21 * 86400)
+                cu.record("focus", "start a pomodoro", now=now - 60)   # once, just now
+                cu.record("ai", "my secret question", now=now)
+                with open(cu.USAGE_FILE, encoding="utf-8") as f:
+                    raw = f.read()
+                self.assertNotIn("secret", raw)                   # the words are never stored
+                self.assertEqual(json.loads(raw)["what's the weather"]["n"], 3)
+                ranked = cu.top(5, now=now)
+                self.assertEqual([p for p, *_ in ranked], ["what's the weather", "start a pomodoro"])
+                self.assertEqual(ranked[0][1], 3)
+                # recent use outweighs old: 2 uses today beat 3 from three weeks ago
+                cu.record("focus", "start a pomodoro", now=now - 30)
+                self.assertEqual(cu.top(1, now=now)[0][0], "start a pomodoro")
+        self.assertEqual(cu.ago(now - 30, now=now), "just now")
+        self.assertEqual(cu.ago(now - 2 * 86400, now=now), "2 days ago")
+
+
+class SmartShuffle(unittest.TestCase):
+    def test_phrases(self):
+        cases = {
+            "smart shuffle my hnc playlist": ("spotify_play", "my_playlist", "hnc", "smart"),
+            "play my hype playlist on smart shuffle": ("spotify_play", "my_playlist", "hype", "smart"),
+            "play my hnc playlist with smart shuffle": ("spotify_play", "my_playlist", "hnc", "smart"),
+            "smart shuffle my liked songs": ("spotify_play", "liked", None, "smart"),
+            "turn on smart shuffle": ("spotify_ctl", "smart_on"),
+            "smart shuffle": ("spotify_ctl", "smart_on"),
+            "smart shuffle off": ("spotify_ctl", "smart_off"),
+            "turn off smart shuffle": ("spotify_ctl", "smart_off"),
+            "shuffle my racing playlist": ("spotify_play", "my_playlist", "racing", "shuffle"),
+            "shuffle on": ("spotify_ctl", "shuffle_on"),
+        }
+        for phrase, want in cases.items():
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), want)
+
+    def _press(self, names, smart_after=True, game=None):
+        """Run _smart_shuffle_on against a fake Spotify window whose button cycles `names`."""
+        from unittest import mock
+        from handlers import media
+        seq = list(names)
+
+        class Btn:
+            @property
+            def Name(self):
+                return seq[0]
+
+            def GetPattern(self, _):
+                return self
+
+            def Invoke(self):
+                seq.pop(0)
+        sp = mock.Mock()
+        sp.current_playback.side_effect = [{"smart_shuffle": False}] + [{"smart_shuffle": smart_after}] * 9
+        with mock.patch.object(media, "_spotify_window", return_value=(object(), 1)), \
+             mock.patch.object(media, "_shuffle_button", lambda w: Btn()), \
+             mock.patch.object(media.state, "game_active", game), \
+             mock.patch("winfocus.borrowed") as borrowed, mock.patch("winfocus.focus"), \
+             mock.patch("win32gui.GetForegroundWindow", return_value=2), \
+             mock.patch("win32gui.IsIconic", return_value=False), \
+             mock.patch("win32gui.IsWindow", return_value=True), \
+             mock.patch.object(media.time, "sleep"):
+            borrowed.return_value.__enter__.return_value = True
+            return media._smart_shuffle_on(sp), seq
+
+    def test_button_cycle(self):
+        on = "Disable Smart Shuffle for H&C 3.0"
+        self.assertEqual(self._press(["Enable Smart Shuffle for H&C 3.0", on])[0], "on")
+        res, left = self._press(["Enable shuffle for H&C 3.0", "Enable Smart Shuffle for H&C 3.0", on])
+        self.assertEqual((res, left), ("on", [on]))
+        # an album: shuffle is on and the next press would turn it off — don't press
+        res, left = self._press(["Disable shuffle for Some Album"], smart_after=False)
+        self.assertEqual((res, left), ("unavailable", ["Disable shuffle for Some Album"]))
+        self.assertEqual(self._press([on], game="Rocket League")[0], "game")
+
+
 class SpotifyRelevance(unittest.TestCase):
     def test_relevance_filter(self):
         from handlers.media import _relevant, _query_words
@@ -1696,6 +1816,220 @@ class LectureAudio(unittest.TestCase):
         self.assertIn("**[00:00]** Hello class. That was the intro.", text)
         self.assertIn("## Summary", text)
         self.assertIn("**[01:15]** Subnetting next.", text)
+
+
+class Reworded(unittest.TestCase):
+    """intent_parser._REWORDS: common rewordings handled by the parser, not the AI."""
+
+    CASES = [   # the first tools/ai_bench.py routing set: all used to go to the AI
+        ("crank the music up a bit", "volume"), ("it's way too loud in here", "volume"),
+        ("pump up the jams", "volume"), ("i can barely hear this", "volume"),
+        ("i need my web browser", "open_app"), ("get my code editor up", "open_app"),
+        ("launch the thing i chat with friends on", "open_app"),
+        ("bring up the game store", "open_app"), ("is it gonna be chilly tomorrow", "weather"),
+        ("will i need an umbrella today", "weather"), ("do i need a jacket today", "weather"),
+        ("this song sucks", "media"), ("throw on some tunes", "media"),
+        ("wake me up in twenty minutes", "timer"),
+        ("give me a heads up in ten minutes to check the oven", "reminder"),
+        ("ping me in an hour to call mum", "reminder"), ("snap a picture of my screen", "screenshot"),
+        ("grab an image of my display", "screenshot"),
+        ("how much juice does my laptop have left", "battery"),
+        ("let's knock out some studying with a pomodoro", "focus"),
+        ("i want to study without distractions", "focus"),
+        ("what tune is playing right now", "now_playing"), ("find me that cv document", "find_file"),
+        ("where did i save my essay", "find_file"), ("what assignments do i have due", "deadlines"),
+        ("what homework is due soon", "deadlines"), ("is bitcoin up today", "crypto"),
+        ("is my disk full", "storage"), ("why is my pc so slow", "top_processes"),
+        ("switch the theme to dark", "theme"), ("switch it to light mode", "theme"),
+        ("turn the lights down on the screen", "brightness"),
+        ("the screen is way too bright", "brightness"), ("f1 points table", "f1_standings"),
+        ("convert fifty pounds to euros", "currency"), ("how many dollars is a hundred euro", "currency"),
+    ]
+
+    def test_reworded_commands(self):
+        for phrase, intent in self.CASES:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase)[0], intent)
+
+    def test_slots_and_direction(self):
+        self.assertEqual(parse_intent("it's way too loud in here")[1], "down")
+        self.assertEqual(parse_intent("its too quiet")[1], "up")
+        self.assertEqual(parse_intent("is it gonna be chilly tomorrow")[2], "tomorrow")
+        self.assertEqual(parse_intent("ping me in an hour to call mum")[1:], ("an hour", "call mum"))
+        self.assertEqual(parse_intent("how many dollars is a hundred euro")[1:3], (100.0, "EUR"))
+        self.assertEqual(parse_intent("make the screen darker")[1], "down")
+
+    def test_spoken_numbers(self):
+        from intent_parser import _digits, _spoken_number
+        self.assertEqual(_spoken_number("a hundred and fifty"), 150)
+        self.assertEqual(_spoken_number("twenty five"), 25)
+        self.assertIsNone(_spoken_number("a"))
+        self.assertEqual(_digits("fifty pounds to euros"), "50 pounds to euros")
+        self.assertEqual(_digits("find me a song"), "find me a song")
+
+    def test_questions_still_go_to_the_ai(self):
+        for p in ("what's a pomodoro", "i need to study for my exam", "i can hear you",
+                  "what is an open port", "how do i open ports on my router", "i need a break",
+                  "who wrote pride and prejudice", "what's the difference between ram and storage"):
+            with self.subTest(phrase=p):
+                self.assertEqual(parse_intent(p)[0], "ai")
+
+
+class Redo(unittest.TestCase):
+    """"try again" runs the last command again — never power, sends, closes or questions."""
+
+    def test_phrases(self):
+        for p in ("try again", "try that again", "do that again", "do it again", "redo that",
+                  "one more time", "jarvis try again please"):
+            with self.subTest(phrase=p):
+                self.assertEqual(parse_intent(p)[0], "redo")
+        self.assertEqual(parse_intent("play one more time")[0], "spotify_play")
+
+    def test_reruns_last_and_skips_unsafe(self):
+        import threading
+        from unittest import mock
+        import handlers
+        import state
+        state.last_command = None
+        with mock.patch.object(handlers, "_dispatch") as d, \
+                mock.patch.object(handlers, "speak") as sp, \
+                mock.patch.object(handlers, "_count_use"), \
+                mock.patch.object(handlers.hud_bridge, "publish"), \
+                mock.patch.object(state, "convo_record"):
+            def run(text):        # on its own thread, like the listener (bind_command is per thread)
+                th = threading.Thread(target=handlers.process_command, args=(text,))
+                th.start()
+                th.join()
+            run("try again")
+            sp.assert_called_once()                       # nothing to redo yet
+            run("volume up")
+            run("close discord")                          # close_app: never rerun
+            d.reset_mock()
+            run("try again")
+            self.assertEqual(d.call_args[0][:2], ("volume up", "volume"))
+        self.assertIn("redo", handlers.ai_handler.ROUTE_BLOCKED)
+        state.last_command = None
+
+
+class StreamedAnswers(unittest.TestCase):
+    """AI answers are spoken sentence by sentence; a CMD reply never is."""
+
+    def _run(self, chunks, prompt="tell me about rome"):
+        from handlers.ai_handler import _SentenceFeed
+        out = []
+        f = _SentenceFeed(out.append, prompt)
+        for c in chunks:
+            f.feed(c)
+        f.finish()
+        return out, f
+
+    def test_sentences_come_out_as_they_finish(self):
+        out, _ = self._run(["Rome is the capital of It", "aly. It was founded, by legend, in 753",
+                            " BC. Dr. Smith says J. R. R. Tolkien never went there."])
+        self.assertEqual(out, ["Rome is the capital of Italy.",
+                               "It was founded, by legend, in 753 BC.",
+                               "Dr. Smith says J. R. R. Tolkien never went there."])
+
+    def test_command_replies_are_never_spoken(self):
+        for chunks in (["CM", "D: open discord"], ["Sure!\n", "CMD: volume up"], ["cmd: skip"]):
+            with self.subTest(chunks=chunks):
+                out, f = self._run(chunks)
+                self.assertEqual(out, [])
+                self.assertTrue(f.stopped)
+
+    def test_short_reply_is_left_to_the_normal_path(self):
+        out, f = self._run(["Canberra."])
+        self.assertEqual(out, [])
+        self.assertFalse(f.started)
+
+    def test_lore_is_scrubbed_per_sentence(self):
+        out, _ = self._run(["Happy to help with that one. As Tony Stark would say, ",
+                            "genius. Rome has seven hills in total."])
+        self.assertEqual(out, ["Happy to help with that one.", "Rome has seven hills in total."])
+
+    def test_prefetch_is_used_once(self):
+        import threading
+        import tts
+        ev = threading.Event()
+        ev.set()
+        with tts._prefetch_lock:
+            tts._prefetched["hello there"] = (ev, ["x.mp3"])
+        self.assertEqual(tts._take_prefetched("hello there"), "x.mp3")
+        self.assertIsNone(tts._take_prefetched("hello there"))
+
+
+class OpenPorts(unittest.TestCase):
+    """"what ports do i have open" lists this PC's listening sockets (it used to open cmd)."""
+
+    def test_phrases(self):
+        for p in ("show me the ports i have opened", "what ports are open", "open ports",
+                  "which ports are listening", "what ports do i have open on this pc"):
+            with self.subTest(phrase=p):
+                self.assertEqual(parse_intent(p), ("net_tool", "listening", None, None))
+        self.assertEqual(parse_intent("is port 443 open on google.com")[1], "port")
+
+    def test_listing(self):
+        import socket
+        from collections import namedtuple
+        from unittest import mock
+        import psutil
+        from handlers import network
+        A = namedtuple("A", "ip port")
+        C = namedtuple("C", "laddr raddr status type pid")
+        conns = [C(A("0.0.0.0", 445), (), psutil.CONN_LISTEN, socket.SOCK_STREAM, 4),
+                 C(A("::", 445), (), psutil.CONN_LISTEN, socket.SOCK_STREAM, 4),
+                 C(A("127.0.0.1", 6463), (), psutil.CONN_LISTEN, socket.SOCK_STREAM, 50),
+                 C(A("192.168.1.5", 50000), A("1.2.3.4", 443), psutil.CONN_ESTABLISHED,
+                   socket.SOCK_STREAM, 50)]
+        proc = mock.Mock()
+        proc.return_value.name.return_value = "Discord.exe"
+        with mock.patch.object(psutil, "net_connections", return_value=conns), \
+                mock.patch.object(psutil, "Process", proc):
+            self.assertEqual(network.listening_ports(),
+                             [(445, "TCP", "Discord", True), (6463, "TCP", "Discord", False)])
+
+
+class MisheardFixes(unittest.TestCase):
+    """Phrases that ran the wrong command before."""
+
+    def test_fixed(self):
+        cases = {"who are you": "ai", "who is elon musk": "wikipedia",
+                 "what's that tune": "identify_music", "dig up my resume": "find_file",
+                 "show me my resume": "find_file", "summarise my resume": "summarize_file",
+                 "make that my main resume": "find_file",
+                 "i want to play some games tonight": "ai", "play some games": "ai",
+                 "i want to play rocket league": "steam_game",
+                 # music still resumes
+                 "resume": "media", "resume the music": "media", "play": "media", "play it": "media"}
+        for phrase, intent in cases.items():
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase)[0], intent)
+        self.assertEqual(parse_intent("pull up my cv"), ("find_file", "open_named", "cv"))
+        self.assertEqual(parse_intent("that's my main cv"), ("find_file", "pin", "cv"))
+
+
+class MainFiles(unittest.TestCase):
+    """"make that my main resume": that file first for 'resume' and 'cv', whatever is newer."""
+
+    def test_pin_comes_first(self):
+        import tempfile
+        from unittest import mock
+        from handlers import files
+        with tempfile.TemporaryDirectory() as d:
+            old, new = os.path.join(d, "Final_Resume.pdf"), os.path.join(d, "Resume_draft.docx")
+            for p in (old, new):
+                open(p, "w").close()
+            os.utime(old, (1, 1))                             # the main one is older
+            with mock.patch.object(files, "FILE_SEARCH_DIRS", [d]), \
+                    mock.patch.object(files, "PINS_FILE", os.path.join(d, "pins.json")):
+                self.assertEqual(files.find_files("resume")[0][2], new)   # newest wins…
+                self.assertEqual(files.set_pin("my CV", old), "resume")
+                for q in ("resume", "my resume", "cv"):
+                    with self.subTest(q=q):
+                        self.assertEqual(files.find_files(q)[0][2], old)  # …until one is main
+                self.assertEqual(len(files.find_files("resume")), 2)     # no duplicate
+                os.remove(old)
+                self.assertEqual(files.find_files("resume")[0][2], new)   # main gone: normal
 
 
 if __name__ == "__main__":

@@ -143,6 +143,67 @@ def handle_port_check(port: str, target: str) -> None:
         speak(f"Couldn't check that port: {e.strerror or e}.")
 
 
+# ── "What ports do I have open" — listening sockets on this PC ────────────────
+_LOOPBACK = ("127.", "::1")
+
+
+def listening_ports() -> list:
+    """[(port, proto, process, exposed)] for every listening socket on this PC, one per
+    port+proto. exposed = reachable from other devices (not only 127.0.0.1 / ::1)."""
+    import psutil
+    found: dict = {}
+    for c in psutil.net_connections(kind="inet"):
+        if not c.laddr:
+            continue
+        tcp = c.type == socket.SOCK_STREAM
+        if tcp and c.status != psutil.CONN_LISTEN:
+            continue
+        if not tcp and c.raddr:                 # UDP: only unconnected (bound) sockets
+            continue
+        key = (c.laddr.port, "TCP" if tcp else "UDP")
+        exposed = not c.laddr.ip.startswith(_LOOPBACK)
+        name = found.get(key, (None, False))[0]
+        if name is None:
+            try:
+                name = psutil.Process(c.pid).name().removesuffix(".exe") if c.pid else "System"
+            except (psutil.Error, OSError):
+                name = "System" if c.pid in (0, 4) else f"pid {c.pid}"
+        found[key] = (name, exposed or found.get(key, (None, False))[1])
+    return sorted((p, proto, n, e) for (p, proto), (n, e) in found.items())
+
+
+def handle_open_ports() -> None:
+    try:
+        ports = listening_ports()
+    except Exception as e:
+        log.error(f"Listing open ports failed: {e}", exc_info=True)
+        speak("I couldn't list the open ports.")
+        return
+    tcp = [p for p in ports if p[1] == "TCP"]
+    exposed = [p for p in tcp if p[3]]
+    if not tcp:
+        speak("Nothing is listening for TCP connections on this PC.")
+        return
+    msg = (f"{len(tcp)} TCP port{'s' * (len(tcp) != 1)} listening, "
+           f"{len(exposed)} reachable from other devices")
+    named = []
+    for port, _, name, _ in exposed:
+        if name not in named:
+            named.append(name)
+    if named:
+        msg += ": " + ", ".join(f"{p} {n}" for p, _, n, _ in exposed[:5])
+        if len(exposed) > 5:
+            msg += f", and {len(exposed) - 5} more"
+    msg += "."
+    rows = [[f"{p}/{proto}", name, "network" if exp else "this PC only"]
+            for p, proto, name, exp in sorted(ports, key=lambda x: (not x[3], x[1], x[0]))]
+    show_or_say(msg, {"title": "OPEN PORTS", "subtitle": "THIS PC",
+                      "caption": "Listening sockets · network = reachable from other devices",
+                      "rows": rows, "cols": [[0, "w"], [0.3, "w"], [1.0, "e"]],
+                      "rows_title": "PORT · PROGRAM · REACHABLE FROM", "text": msg})
+    log.info(f"Open ports: {len(tcp)} TCP listening, {len(exposed)} exposed, {len(ports) - len(tcp)} UDP")
+
+
 # ── LAN scan ──────────────────────────────────────────────────────────────────
 def _local_network() -> tuple:
     """(my IP, IPv4Network) of the interface that has the default route."""

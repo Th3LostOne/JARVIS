@@ -37,6 +37,7 @@ _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:
     sys.path.insert(0, _DIR)
 import command_catalog as catalog  # noqa: E402  (pure data, no side effects)
+import command_usage  # noqa: E402  (★ FREQUENT: counts per catalog phrase)
 
 from paths import data  # noqa: E402
 PID_FILE    = data(".hud_pid")
@@ -79,6 +80,9 @@ ROTATE_IDLE, ROTATE_ACTIVE = 0.10, 0.60   # globe turn (rad/s) standing by / spe
 SPIN_IDLE, SPIN_ACTIVE = 0.45, 1.8        # rings and arcs revolving (was 1.0 / 2.6)
 FRAME_HIDDEN_MS = 250  # another window covers the HUD's monitor, or the PC is locked
 STATUS_POLL_MS = 120
+FREQ_KEY = "__frequent__"      # the ★ FREQUENT entry in MODULES
+FREQ_TOP_ALL = 6               # shown above the categories in ALL MODULES
+FREQ_TOP_VIEW = 15             # shown when ★ FREQUENT is picked
 SIGNAL_POLL_MS = 200
 STALE_SPEAKING_S = 45  # ignore a "speaking" flag this old (JARVIS crashed mid-sentence)
 STALE_LISTENING_S = 40 # follow-up window is 10 s; anything older is a stuck flag
@@ -602,6 +606,10 @@ class CommandCenter:
         self._drag_off = None
         self.frame_ms = 0.0              # last globe render time (diagnostics)
         self.history = deque(maxlen=14)  # (clock, heard, intent) — while the HUD is open
+        self.by_phrase = {p: (c, a, g, d) for c, a, g, p, d, _ in self.commands}
+        self.usage: list = []            # [(phrase, count, last_used)] — command_usage.top()
+        self._usage_mtime = 0.0
+        self._load_usage()
 
         try:
             import psutil
@@ -798,7 +806,7 @@ class CommandCenter:
         cv.create_text(ix0, top + px(48), text="FILTER THE DATABASE BY SYSTEM",
                        fill=TEXT_DIM, font=self.f_sub, anchor="w")
         tele_h = px(150)
-        n_nav = len(self.categories) + 1
+        n_nav = len(self.categories) + 2            # ★ FREQUENT, ALL MODULES, categories
         nav_top = top + px(68)
         nav_bot = bot - tele_h - px(10)
         row_h = min(px(38), (nav_bot - nav_top) / n_nav)
@@ -884,7 +892,8 @@ class CommandCenter:
         counts = {}
         for c, *_ in self.commands:
             counts[c] = counts.get(c, 0) + 1
-        items = [("ALL MODULES", None, CYAN, "◈", len(self.commands))] + \
+        items = [("FREQUENT", FREQ_KEY, AMBER, "★", len(self.usage[:FREQ_TOP_VIEW])),
+                 ("ALL MODULES", None, CYAN, "◈", len(self.commands))] + \
                 [(n.upper(), n, a, g, counts.get(n, 0)) for n, a, g in self.categories]
         for label, key, accent, glyph, count in items:
             on = self.active_cat == key
@@ -949,64 +958,133 @@ class CommandCenter:
 
     # ── command list ──────────────────────────────────────────────────────────
     def _matches(self, cat, phrase, desc) -> bool:
-        if self.active_cat and cat != self.active_cat:
+        if self.active_cat and self.active_cat != FREQ_KEY and cat != self.active_cat:
             return False
         if not self.query:
             return True
         hay = f"{phrase} {desc} {cat}".lower()
         return all(tok in hay for tok in self.query.lower().split())
 
+    def _section_head(self, y, glyph, name, accent, count) -> float:
+        L, px, W = self.list, self.px, self.list_w
+        y += px(8)
+        L.create_text(px(2), y, text=glyph, fill=accent, font=self.f_cat, anchor="nw")
+        L.create_text(px(24), y, text=name.upper(), fill=accent, font=self.f_cat, anchor="nw")
+        tx = px(24) + self.f_cat.measure(name.upper()) + px(12)
+        ly = y + self.f_cat.metrics("linespace") / 2
+        L.create_line(tx, ly, W - px(44), ly, fill=mix(PANEL, accent, 0.35))
+        L.create_text(W - px(4), y, text=f"{count:02d}", fill=mix(PANEL, accent, 0.7),
+                      font=self.f_label, anchor="ne")
+        return y + self.f_cat.metrics("linespace") + px(8)
+
+    def _command_row(self, y, phrase, desc, accent, meta: str = "") -> float:
+        """One clickable command row; `meta` (amber) is the ★ FREQUENT use count."""
+        L, px, W = self.list, self.px, self.list_w
+        two_col = W >= px(600)
+        phrase_w = int(W * 0.46) if two_col else W - px(24)
+        y0 = y
+        bg = L.create_polygon(0, 0, 0, 0, fill="", outline="")
+        L.create_line(px(8), y0 + px(6), px(8), y0 + px(22), fill=accent, width=px(2))
+        end_x = self._draw_phrase(px(20), y0 + px(5), phrase)
+        if two_col and end_x <= px(20) + phrase_w - px(8):
+            dx, dy, dw = px(20) + phrase_w, y0 + px(6), W - phrase_w - px(36)
+        else:
+            dx, dy, dw = px(20), y0 + px(28), W - px(36)
+        did = L.create_text(dx, dy, text=desc, fill=TEXT_DIM, font=self.f_desc, anchor="nw",
+                            width=dw)
+        bb = L.bbox(did)
+        if meta:
+            my = (bb[3] if bb else dy) + px(2)
+            mid = L.create_text(dx, my, text=meta, fill=mix(PANEL, AMBER, 0.85),
+                                font=self.f_label, anchor="nw")
+            bb = L.bbox(mid)
+        y1 = max(bb[3] if bb else y0, y0 + px(22)) + px(7)
+        L.coords(bg, *chamfer(px(2), y0, W - px(2), y1, px(6)))
+        L.tag_lower(bg)
+        self.rows.append((y0, y1, bg, phrase, accent))
+        return y1 + px(3)
+
+    def _freq_rows(self, limit: int) -> list:
+        """[(phrase, desc, meta)] of your most-used commands that match the search."""
+        out = []
+        for phrase, count, last in self.usage:
+            if phrase not in self.by_phrase:
+                continue
+            cat, _, _, desc = self.by_phrase[phrase]
+            if not self._matches(cat, phrase, desc):
+                continue
+            meta = f"{cat.upper()}  ·  USED {count}×  ·  {command_usage.ago(last).upper()}"
+            out.append((phrase, desc, meta))
+            if len(out) >= limit:
+                break
+        return out
+
     def render_list(self):
         L, px = self.list, self.px
         L.delete("all")
         self.rows, self.hover_row = [], -1
         W = self.list_w
-        two_col = W >= px(600)
-        phrase_w = int(W * 0.46) if two_col else W - px(24)
         y, shown = px(6), 0
 
-        for name, accent, glyph in self.categories:
-            rows = [(p, d) for c, _, _, p, d, _ in self.commands
-                    if c == name and self._matches(c, p, d)]
-            if not rows:
-                continue
-            y += px(8)
-            L.create_text(px(2), y, text=glyph, fill=accent, font=self.f_cat, anchor="nw")
-            L.create_text(px(24), y, text=name.upper(), fill=accent, font=self.f_cat, anchor="nw")
-            tx = px(24) + self.f_cat.measure(name.upper()) + px(12)
-            ly = y + self.f_cat.metrics("linespace") / 2
-            L.create_line(tx, ly, W - px(44), ly, fill=mix(PANEL, accent, 0.35))
-            L.create_text(W - px(4), y, text=f"{len(rows):02d}", fill=mix(PANEL, accent, 0.7),
-                          font=self.f_label, anchor="ne")
-            y += self.f_cat.metrics("linespace") + px(8)
+        freq_view = self.active_cat == FREQ_KEY
+        if freq_view or (self.active_cat is None and not self.query):
+            freq = self._freq_rows(FREQ_TOP_VIEW if freq_view else FREQ_TOP_ALL)
+            if freq:
+                y = self._section_head(y, "★", "Frequently used", AMBER, len(freq))
+                for phrase, desc, meta in freq:
+                    y = self._command_row(y, phrase, desc, AMBER, meta)
+                    if freq_view:
+                        shown += 1
+            elif freq_view:
+                L.create_text(W / 2, px(60), text="NO HISTORY YET", fill=AMBER, font=self.f_cat)
+                L.create_text(W / 2, px(86), text="Commands you use show up here, most-used first.",
+                              fill=TEXT_DIM, font=self.f_desc)
+                y = px(120)
 
-            for phrase, desc in rows:
-                y0 = y
-                bg = L.create_polygon(0, 0, 0, 0, fill="", outline="")
-                L.create_line(px(8), y0 + px(6), px(8), y0 + px(22), fill=accent, width=px(2))
-                end_x = self._draw_phrase(px(20), y0 + px(5), phrase)
-                if two_col and end_x <= px(20) + phrase_w - px(8):
-                    did = L.create_text(px(20) + phrase_w, y0 + px(6), text=desc, fill=TEXT_DIM,
-                                        font=self.f_desc, anchor="nw",
-                                        width=W - phrase_w - px(36))
-                else:
-                    did = L.create_text(px(20), y0 + px(28), text=desc, fill=TEXT_DIM,
-                                        font=self.f_desc, anchor="nw", width=W - px(36))
-                bb = L.bbox(did)
-                y1 = max(bb[3] if bb else y0, y0 + px(22)) + px(7)
-                L.coords(bg, *chamfer(px(2), y0, W - px(2), y1, px(6)))
-                L.tag_lower(bg)
-                self.rows.append((y0, y1, bg, phrase, accent))
-                y = y1 + px(3)
-                shown += 1
-
-        if not shown:
-            L.create_text(W / 2, px(60), text="NO MATCHING COMMANDS", fill=AMBER, font=self.f_cat)
-            L.create_text(W / 2, px(86), text="Try another word, or press Esc to clear.",
-                          fill=TEXT_DIM, font=self.f_desc)
-            y = px(120)
+        if not freq_view:
+            for name, accent, glyph in self.categories:
+                rows = [(p, d) for c, _, _, p, d, _ in self.commands
+                        if c == name and self._matches(c, p, d)]
+                if not rows:
+                    continue
+                y = self._section_head(y, glyph, name, accent, len(rows))
+                for phrase, desc in rows:
+                    y = self._command_row(y, phrase, desc, accent)
+                    shown += 1
+            if not shown:
+                L.create_text(W / 2, px(60), text="NO MATCHING COMMANDS", fill=AMBER, font=self.f_cat)
+                L.create_text(W / 2, px(86), text="Try another word, or press Esc to clear.",
+                              fill=TEXT_DIM, font=self.f_desc)
+                y = px(120)
         L.configure(scrollregion=(0, 0, W, y + px(10)))
-        self.cv.itemconfigure(self.count_txt, text=f"{shown:02d} / {len(self.commands)} ENTRIES")
+        total = len(self.usage[:FREQ_TOP_VIEW]) if freq_view else len(self.commands)
+        self.cv.itemconfigure(self.count_txt, text=f"{shown:02d} / {total} ENTRIES")
+        self._draw_scrollbar()
+
+    # ── ★ FREQUENT ────────────────────────────────────────────────────────────
+    def _load_usage(self) -> bool:
+        """Re-read command_usage.json if it changed. True when it did."""
+        try:
+            mt = os.path.getmtime(command_usage.USAGE_FILE)
+        except OSError:
+            mt = 0.0
+        if mt == self._usage_mtime:
+            return False
+        self._usage_mtime = mt
+        try:
+            self.usage = command_usage.top(FREQ_TOP_VIEW)
+        except Exception:
+            self.usage = []
+        return True
+
+    def _refresh_usage(self):
+        """A command was just counted: update the counts without losing your scroll place."""
+        if not self._load_usage() or not hasattr(self, "nav_geom"):
+            return
+        top = self.list.yview()[0]
+        self._draw_nav()
+        self.render_list()
+        self.list.yview_moveto(top)
         self._draw_scrollbar()
 
     def _draw_phrase(self, x, y, phrase) -> int:
@@ -1465,6 +1543,7 @@ class CommandCenter:
                         self._draw_log()
                 self.status.update(new)
                 self._apply_status()
+                self.root.after(400, self._refresh_usage)      # JARVIS counts it just after
         except (OSError, ValueError):
             pass
         self.root.after(STATUS_POLL_MS, self._poll_status)

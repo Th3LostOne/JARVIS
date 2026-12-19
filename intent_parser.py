@@ -29,7 +29,7 @@ _CLOSE_VERBS = (
 _PLAY_GENERIC = re.compile(
     r"(?:some\s+|my\s+|the\s+)?(?:music|songs?|tunes|something|anything|it|that|this|"
     r"pause|spotify|a song|something else|it again|that again|music again)")
-_PLAY_NOT_MUSIC = re.compile(r"(?:a\s+game|games?|chess|cards|with\s+.+|along|dead|nice|fair|"
+_PLAY_NOT_MUSIC = re.compile(r"(?:a\s+game|(?:some\s+|a\s+few\s+|a\s+couple\s+of\s+)?(?:video\s+)?games?(?:\s+.+)?|chess|cards|with\s+.+|along|dead|nice|fair|"
                              r"a\s+video|the\s+video|video|youtube|the\s+next\b.*|next\b.*|"
                              r"(?:the\s+)?(?:previous|last)\s+(?:song|track|one))")
 
@@ -216,6 +216,11 @@ def _spotify_control(t: str):
         return ("spotify_ctl", "repeat_track")
     if re.fullmatch(r"(?:repeat|loop)\s+(?:this|the)\s+(?:playlist|album)", t):
         return ("spotify_ctl", "repeat_context")
+    # Smart Shuffle (Spotify's recommended songs mixed in) — before plain shuffle.
+    if re.fullmatch(r"(?:turn\s+)?smart\s+shuffle\s+(?:on|off)|turn\s+(?:on|off)\s+(?:the\s+)?smart\s+shuffle"
+                    r"|(?:enable|disable|stop|start|use)\s+(?:the\s+)?smart\s+shuffle|smart\s+shuffle(?:\s+(?:this|it))?", t):
+        off = re.search(r"\b(?:off|disable|stop)\b", t) is not None
+        return ("spotify_ctl", "smart_off" if off else "smart_on")
     if re.fullmatch(r"(?:turn\s+)?shuffle\s+(on|off)|turn\s+(on|off)\s+shuffle|stop\s+shuffling|"
                     r"(?:enable|disable)\s+shuffle", t):
         on = ("on" in t.split() and "off" not in t.split()) or t.startswith("enable")
@@ -298,12 +303,19 @@ def _spotify_request(t: str):
          or re.fullmatch(r"queue(?:\s+up)?\s+(.+)", t))
     if m:
         return ("spotify_play", "track", m.group(1).strip(), "queue")
-    m = re.fullmatch(r"(play|shuffle|blast|throw on)\s+(.+?)(?:\s+(?:on|from|in|using)\s+spotify)?", t)
+    # "play my hype playlist on smart shuffle" / "smart shuffle my hnc playlist"
+    sm = re.fullmatch(r"(.+?)\s+(?:on|with|in|using)\s+smart\s+shuffle(?:\s+mode)?", t)
+    smart = bool(sm)
+    if sm:
+        t = sm.group(1)
+    m = re.fullmatch(r"(play|shuffle|smart\s+shuffle|blast|throw on)\s+(.+?)(?:\s+(?:on|from|in|using)\s+spotify)?", t)
     if not m:
         return None
+    smart = smart or m.group(1).startswith("smart")
     if re.fullmatch(r"(?:my|the)\s+(?:liked|saved|favou?rite)\s+(?:songs|tracks|music)|my\s+(?:likes|favou?rites)"
                     r"|(?:my\s+)?liked\s+songs(?:\s+playlist)?", m.group(2)):
-        return ("spotify_play", "liked", None, "shuffle" if m.group(1) == "shuffle" else "play")
+        return ("spotify_play", "liked", None,
+                "smart" if smart else "shuffle" if m.group(1) == "shuffle" else "play")
     verb, q = m.group(1), m.group(2).strip()
     if re.fullmatch(r"(?:the\s+)?next(?:\s+(?:song|track|one))?", q):
         return ("media", "next")
@@ -313,7 +325,7 @@ def _spotify_request(t: str):
         return None
     if q in APP_NAMES and q != "spotify":                  # "play rocket league" → the game
         return ("open_app", q, APP_MAP.get(q))
-    mode = "shuffle" if verb == "shuffle" else "play"
+    mode = "smart" if smart else "shuffle" if verb == "shuffle" else "play"
     for rx, kind in (
             (r"my\s+(.+?)\s+playlist", "my_playlist"),        # must be one of yours
             (r"(?:the)\s+(.+?)\s+playlist", "playlist"),
@@ -331,7 +343,7 @@ def _spotify_request(t: str):
     mine = re.fullmatch(r"my\s+(.+)", q)
     if mine:                                                # "shuffle my hype": a playlist of yours, if close
         return ("spotify_play", "mine", mine.group(1).strip(), mode)
-    if mode == "shuffle":                                   # "shuffle drake" → the artist
+    if mode in ("shuffle", "smart"):                        # "shuffle drake" → the artist
         return ("spotify_play", "artist", q, mode)
     return ("spotify_play", "track", q, mode)
 
@@ -863,6 +875,13 @@ def _network_request(t: str):
     m = re.fullmatch(rf"is\s+port\s+{port}\s+open(?:\s+on\s+(?:this|my)\s+(?:pc|computer))?", t)
     if m:
         return ("net_tool", "port", m.group(1), "localhost")
+    # "show me the ports i have opened" / "what ports are open" — listening ports on this PC
+    # (a host or a port number above is a port check; "how do i open a port" is a question)
+    if (re.search(r"\bports\b", t) and re.search(r"\b(?:open|opened|listening)\b", t)
+            and not re.match(r"(?:how|why|can|should|do\s+i\s+need)\b", t)
+            and not re.search(r"\bwhat(?:'s|\s+is|\s+are)\s+(?:an?\s+)?open\s+ports?\b", t)
+            and not re.search(r"\b(?:on|at|of)\s+(?!this\b|my\b)[a-z0-9-]+(?:\.|\s+dot\s+)", t)):
+        return ("net_tool", "listening", None, None)
     if re.fullmatch(r"(?:who(?:'s|\s+is)|what(?:'s|\s+is)|what\s+devices\s+are|which\s+devices\s+are|how\s+many\s+devices\s+are"
                     r"|what\s+is\s+connected|who\s+is\s+connected|what's\s+connected|who's\s+connected)\s+"
                     r"(?:connected\s+)?(?:on|to)\s+(?:my|the)\s+(?:network|wifi|wi-fi|lan|router|internet)"
@@ -932,8 +951,11 @@ def _round4_intents(t: str):
     if re.fullmatch(r"(?:summari[sz]e|sum\s+up)\s+(?:it|that\s+file|this\s+file|the\s+file|that\s+document)", t):
         return ("summarize_file", "last")
     m = re.fullmatch(r"(?:summari[sz]e|sum\s+up|give\s+me\s+(?:a\s+)?summary\s+of)\s+(?:my|the)\s+(.+?\s+(?:file|document|pdf|doc|slides|"
-                     r"assignment|essay|report|lab|notes|reading|chapter|presentation))", t)
+                     r"assignment|essay|report|lab|notes|reading|chapter|presentation|resume|cv))", t)
     if m and not re.search(r"\b(?:clipboard|screen|window|page|tab|video)\b", m.group(1)):
+        return ("summarize_file", m.group(1))
+    m = re.fullmatch(r"(?:summari[sz]e|sum\s+up)\s+(?:my|the)\s+(?:main\s+)?(resume|cv)", t)
+    if m:
         return ("summarize_file", m.group(1))
     # ── Find a file ──
     if re.fullmatch(r"open\s+(?:it|that\s+file|the\s+file|that\s+one)", t):
@@ -1047,6 +1069,189 @@ def _card_request(t: str) -> tuple | None:
 _SMALL_TALK = re.compile(r"(?:hey|hi|hello|yo|sup|what'?s\s+up|wh?at\s+up|how\s+are\s+you|how's\s+it\s+going"
                          r"|what's\s+good|what's\s+new|good\s+(?:afternoon|evening)|how\s+you\s+doing)"
                          r"(?:\s+(?:jarvis|man|bro|buddy|dude))?")
+
+
+# ── Reworded commands ────────────────────────────────────────────────────────
+# Common ways of saying a command that the rules above miss. Each one maps to a
+# catalog phrase, which is parsed again — so the slots and safety checks are the
+# normal ones. Without these the phrase went to the AI (1–3 s) and usually came
+# back as the same command. Add a line here when ai_misses.jsonl shows a "routed"
+# phrase that keeps turning up (tools/ai_bench.py lists ones the parser now takes).
+_SPOKEN_UNITS = {"zero": 0, "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4,
+                 "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+                 "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+                 "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+                 "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
+                 "seventy": 70, "eighty": 80, "ninety": 90}
+_SPOKEN_NUM_RE = re.compile(
+    r"\b(?:(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|"
+    r"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|"
+    r"seventy|eighty|ninety|hundred|thousand|and)(?:\s+|-|\b))+")
+
+
+def _spoken_number(words: str) -> int | None:
+    """'a hundred and fifty' → 150, 'twenty five' → 25; None if it isn't a number."""
+    total = cur = 0
+    seen = False
+    for w in re.split(r"[\s-]+", words.strip()):
+        if w == "and":
+            continue
+        if w in _SPOKEN_UNITS:
+            if w in ("a", "an") and seen:
+                return None
+            cur += _SPOKEN_UNITS[w]
+        elif w == "hundred":
+            cur = (cur or 1) * 100
+        elif w == "thousand":
+            total += (cur or 1) * 1000
+            cur = 0
+        else:
+            return None
+        seen = True
+    n = total + cur
+    return n if seen and words.strip() not in ("a", "an", "and") and n > 0 else None
+
+
+def _digits(t: str) -> str:
+    """Spoken amounts as digits: 'fifty pounds to euros' → '50 pounds to euros'."""
+    def sub(m):
+        n = _spoken_number(m.group(0))
+        return f"{n} " if n is not None else m.group(0)
+    return re.sub(r"\s+", " ", _SPOKEN_NUM_RE.sub(sub, t)).strip()
+
+
+_REWORD_LEAD = re.compile(r"^(?:(?:hey|ok|okay|yo)\s+)?(?:jarvis\s+)?(?:(?:can|could|would|will)\s+you\s+"
+                          r"(?:please\s+)?|please\s+)?")
+_REWORD_TAIL = re.compile(r"\s+(?:please|for me|real quick|right now|jarvis)$")
+_ROLE_APPS = (   # "i need my web browser" → open brave (first one installed)
+    (r"(?:web\s+)?browser|the\s+internet", ("brave", "chrome", "edge")),
+    (r"code\s+editor|ide", ("vs code",)),
+    (r"game\s+(?:store|launcher|library)|games\s+(?:store|launcher|library)", ("steam",)),
+    (r"chat\s+app|voice\s+chat|(?:thing|app)\s+i\s+(?:chat|talk|call)\s+(?:with|to)\s+"
+     r"(?:my\s+)?(?:friends|mates|people|the\s+boys)(?:\s+on)?", ("discord",)),
+    (r"music\s+(?:app|player)", ("spotify",)),
+    (r"text\s+editor", ("notepad",)),
+    (r"file\s+(?:explorer|manager)|files", ("explorer",)),
+    (r"word\s+processor", ("word",)),
+    (r"spreadsheet(?:\s+app)?|spreadsheets", ("excel",)),
+)
+_ROLE_RE = re.compile(
+    r"(?:open|launch|start|fire\s+up|boot\s+up|load\s+up|bring\s+up|pull\s+up|get|i\s+need|"
+    r"i\s+want|give\s+me)(?:\s+me)?(?:\s+up)?\s+(?:my\s+|the\s+|a\s+)?(.+?)(?:\s+up)?")
+_WEATHER_WORDS = (r"cold|chilly|freezing|hot|warm|rainy|sunny|windy|snowy|nice|humid|wet")
+_REWORDS = [   # (fullmatch pattern, catalog phrase or function of the match)
+    # volume
+    (r"(?:crank|pump|bump|ramp|turn)\s+(?:up\s+)?(?:the\s+|my\s+|this\s+)?(?:music|volume|sound|tunes|jams)"
+     r"(?:\s+up)?(?:\s+a\s+(?:bit|little|touch|notch|tad))?", "volume up"),
+    (r"i\s+(?:can\s+barely|can\s+hardly|can't|cant|cannot|can\s+not)\s+hear\s+"
+     r"(?:this|it|that|the\s+music|the\s+sound|the\s+video|anything)", "volume up"),
+    (r"(?:it's|its|it\s+is|this\s+is|that's|thats|the\s+music\s+is|music's|the\s+sound\s+is)"
+     r"(?:\s+(?:way|far|a\s+bit|kinda|really|so|a\s+little))?\s+too\s+(loud|quiet)(?:\s+in\s+here)?",
+     lambda m: "volume down" if m.group(1) == "loud" else "volume up"),
+    # weather
+    (rf"(?:is\s+it|will\s+it\s+be|is\s+it\s+going\s+to\s+be|is\s+it\s+gonna\s+be|it\s+gonna\s+be|gonna\s+be)"
+     rf"\s+(?:{_WEATHER_WORDS})(?:\s+(?:out|outside))?(?:\s+(today|tonight|tomorrow))?",
+     lambda m: "weather tomorrow" if m.group(1) == "tomorrow" else "what's the weather"),
+    (r"(?:do|will|should)\s+i\s+(?:need|bring|take|want)\s+(?:an?\s+)?(?:umbrella|jacket|coat|sunscreen|"
+     r"hoodie|sweater|raincoat)(?:\s+(today|tonight|tomorrow))?",
+     lambda m: "weather tomorrow" if m.group(1) == "tomorrow" else "what's the weather"),
+    # music
+    (r"this\s+(?:song|track|tune)\s+(?:sucks|is\s+(?:trash|garbage|bad|terrible|awful|boring|mid))"
+     r"|i\s+(?:hate|don't\s+like|dont\s+like)\s+this\s+(?:song|track|tune)", "skip"),
+    (r"(?:throw|put|stick|chuck|slap|whack)\s+on\s+some\s+(?:tunes|music|songs|beats|jams)", "play some music"),
+    (r"what\s+(?:tune|song|track|music)\s+is\s+(?:this|playing|on)(?:\s+(?:right\s+)?now)?", "what's playing"),
+    (r"what(?:'s|\s+is)\s+(?:that|this)\s+(?:tune|song|track)(?:\s+called)?", "what song is this"),
+    # timers and reminders
+    (r"wake\s+me(?:\s+up)?\s+in\s+(.+)", lambda m: f"set a timer for {m.group(1)}"),
+    (r"(?:give\s+me\s+a\s+heads\s+up|ping\s+me|nudge\s+me|shout\s+at\s+me|let\s+me\s+know|tell\s+me)"
+     r"\s+in\s+(.+?)\s+to\s+(.+)", lambda m: f"remind me in {m.group(1)} to {m.group(2)}"),
+    # screen, battery, storage, slow PC
+    (r"(?:snap|grab|take|get|capture|save)(?:\s+me)?\s+(?:a\s+|an\s+)?(?:picture|pic|photo|image|shot|"
+     r"snapshot|capture)\s+of\s+(?:my\s+|the\s+)?(?:screen|display|monitor|desktop)"
+     r"|(?:capture|snap|grab)\s+(?:my\s+|the\s+)?(?:screen|display|desktop)", "take a screenshot"),
+    (r"how\s+much\s+(?:juice|charge|battery(?:\s+life)?)\s+(?:.+\s+)?(?:left|have|got)", "battery"),
+    (r"(?:is\s+)?(?:my\s+|the\s+)?(?:disk|drive|hard\s+drive|ssd|c\s+drive|storage)\s+(?:is\s+)?"
+     r"(?:full|almost\s+full|nearly\s+full|running\s+out|filling\s+up)"
+     r"|am\s+i\s+(?:running\s+)?(?:out\s+of|low\s+on)\s+(?:space|storage|disk\s+space)|storage",
+     "how much storage do i have"),
+    (r"why\s+is\s+(?:my\s+|the\s+)?(?:pc|computer|laptop|system)\s+(?:so\s+|really\s+|being\s+)?"
+     r"(?:slow|laggy|lagging|sluggish)(?:\s+(?:right\s+now|today))?"
+     r"|(?:my\s+|the\s+)?(?:pc|computer|laptop)\s+is\s+(?:so\s+|really\s+)?(?:slow|laggy|lagging)",
+     "what's using my cpu"),
+    # focus
+    (r"(?:let's|lets|time\s+to|i\s+want\s+to|i\s+wanna|i\s+need\s+to)(?:\s+(?:knock\s+out|do|get|start|"
+     r"get\s+some|get\s+in))?(?:\s+some)?\s+(?:studying|study|revision|revising)(?:\s+(?:time|session))?"
+     r"(?:\s+(?:with\s+a\s+pomodoro|without\s+(?:any\s+)?distractions|with\s+no\s+distractions))?"
+     r"|(?:start|begin|do)\s+a\s+pomodoro", "start focus"),
+    # files and deadlines
+    (r"(?:find|get|pull\s+up|locate)\s+(?:me\s+)?(?:that|the|my)\s+(.+?)\s+(?:document|doc|file|pdf)",
+     lambda m: f"find my {m.group(1)}"),
+    (r"(?:open|show\s+me|pull\s+up|bring\s+up|dig\s+up|get|grab)\s+(?:me\s+)?(?:my|the)\s+(resume|résumé|cv)",
+     lambda m: ("open_named", m.group(1))),
+    (r"(?:make|set|use)\s+(?:that|it|this|that\s+one|this\s+one)\s+(?:as\s+)?my\s+main\s+(.+)"
+     r"|(?:that's|thats|that\s+is|this\s+is)\s+my\s+main\s+(.+)",
+     lambda m: ("pin", m.group(1) or m.group(2))),
+    (r"where\s+did\s+i\s+(?:save|download|store|put)\s+(?:my|the|that)\s+(.+?)(?:\s+(?:file|document|doc))?",
+     lambda m: f"find my {m.group(1)}"),
+    (r"what\s+(?:assignments|homework|coursework|projects|labs|quizzes|work)(?:\s+(?:do\s+i\s+have|have\s+i\s+got|"
+     r"is|are))?\s+(?:due|coming\s+up)(?:\s+(?:soon|this\s+week))?"
+     r"|(?:do\s+i\s+have|have\s+i\s+got|is\s+there|are\s+there)\s+(?:any\s+)?(?:assignments|homework|"
+     r"coursework|deadlines)(?:\s+due)?(?:\s+(?:soon|this\s+week))?", "what's due this week"),
+    # look and feel
+    (r"(?:switch|change|set|turn|put)\s+(?:the\s+)?(?:theme|windows|pc|it)\s+(?:to\s+|into\s+|on\s+)?"
+     r"(dark|light)(?:\s+(?:mode|theme))?", lambda m: f"switch to {m.group(1)} mode"),
+    (r"turn\s+(?:the\s+)?(?:lights?|brightness)\s+(down|up)\s+on\s+(?:the\s+|my\s+)?(?:screen|monitor|display)",
+     lambda m: f"brightness {m.group(1)}"),
+    (r"(?:make|set)\s+(?:the\s+|my\s+)?(?:screen|monitor|display)\s+(darker|dimmer|brighter|lighter)"
+     r"|(dim|darken|brighten)\s+(?:the\s+|my\s+)?(?:screen|monitor|display)"
+     r"|(?:the\s+|my\s+)?(?:screen|monitor|display)\s+is\s+(?:way\s+|far\s+|a\s+bit\s+|really\s+|so\s+)?"
+     r"too\s+(bright|dark)",
+     lambda m: "brightness " + ("down" if (m.group(1) or m.group(2) or m.group(3))
+                                in ("darker", "dimmer", "dim", "darken", "bright") else "up")),
+    # markets: "is bitcoin up today"
+    (r"(?:is|how's|hows|how\s+is)\s+(" + "|".join(sorted((re.escape(c) for c in CRYPTO_IDS), key=len, reverse=True))
+     + r")\s+(?:up|down|doing(?:\s+well)?|crashing|pumping|dumping|mooning)(?:\s+(?:today|right\s+now|this\s+week))?",
+     lambda m: f"price of {m.group(1)}"),
+    # F1
+    (r"f1\s+(?:points(?:\s+table)?|table|leaderboard|ladder)|who's\s+leading\s+f1|who\s+is\s+leading\s+f1",
+     "f1 standings"),
+    # "try again" after a command — run the last one again (handlers: state.last_command)
+    (r"(?:try|do|run)\s+(?:that|it)\s+again|try\s+again|again|redo(?:\s+that)?|one\s+more\s+time",
+     None),
+]
+_REWORDS = [(re.compile(p), c) for p, c in _REWORDS]
+_HOW_MANY_CUR = re.compile(r"how\s+(?:many|much)\s+([a-z][a-z. ]*?)\s+(?:is|are|do\s+i\s+get\s+for|"
+                           r"would\s+i\s+get\s+for|for)\s+(.+)")
+
+
+def _reworded(t: str) -> tuple | None:
+    s = _REWORD_TAIL.sub("", _REWORD_LEAD.sub("", t, count=1)).strip()
+    for rx, canon in _REWORDS:
+        m = rx.fullmatch(s)
+        if m:
+            if canon is None:
+                return ("redo", None)
+            phrase = canon(m) if callable(canon) else canon
+            if isinstance(phrase, tuple):       # a file action, not a phrase to re-parse
+                return ("find_file", phrase[0], phrase[1])
+            out = parse_intent(phrase)
+            return out if out[0] != "ai" else None
+    m = _ROLE_RE.fullmatch(s)
+    if m:
+        for rx, apps in _ROLE_APPS:
+            if re.fullmatch(rx, m.group(1)):
+                app = next((a for a in apps if APP_MAP.get(a)), None)
+                if app:
+                    return parse_intent(f"open {app}")
+                break
+    # "how many dollars is a hundred euro", "convert fifty pounds to euros"
+    m = _HOW_MANY_CUR.fullmatch(s)
+    phrase = f"convert {_digits(m.group(2))} to {m.group(1)}" if m else _digits(s)
+    if phrase != s:
+        out = parse_intent(phrase)
+        if out[0] == "currency":
+            return out
+    return None
 
 
 def parse_intent(text: str) -> tuple:
@@ -1372,7 +1577,17 @@ def parse_intent(text: str) -> tuple:
     if re.search(r"\b(?:play|put\s+on|start|turn\s+on)\s+(?:some\s+|my\s+|the\s+)?(?:music|tunes|songs)\b", t) \
             or re.fullmatch(r"(?:play\s+)?(?:some\s+)?music(?:\s+please)?", t):
         return ("media", "play_music")
-    if (re.search(r"\b(?:resume|unpause|continue\s+playing|start\s+playing|play\s+it|play\s+that)\b", t)
+    # "i want to play rocket league" / "let's play some league" = the game, not the music
+    _want_play = re.search(r"\b(?:want\s+to|wanna|let's|lets|gonna|going\s+to|time\s+to|i'll|ill)\s+(play\s+.+)", t)
+    if _want_play:
+        _g = parse_intent(re.sub(r"\s+(?:tonight|today|now|later|for\s+a\s+bit)$", "", _want_play.group(1)))
+        if _g[0] in ("steam_game", "open_app"):
+            return _g
+    _resume_noun = re.search(r"\b(?:my|the|a|an|your|this|that)\s+(?:main\s+|latest\s+|new\s+|old\s+|final\s+)?"
+                             r"(?:resume|résumé)s?\b", t)   # the CV, not "resume the music"
+    _games = re.search(r"\bplay\w*\s+(?:some\s+|a\s+|the\s+|a\s+few\s+)?(?:video\s+)?(?:games?|chess|cards)\b", t)
+    if not (_resume_noun or _games or _want_play) and (
+            re.search(r"\b(?:resume|unpause|continue\s+playing|start\s+playing|play\s+it|play\s+that)\b", t)
             or (re.search(r'\bplay\b', t) and not _question_ctx)):
         return ("media", "play")
 
@@ -1965,7 +2180,8 @@ def parse_intent(text: str) -> tuple:
         return ("define", _def_word)
 
     _wiki_m = re.search(r"^(?:who\s+(?:is|was|are|were)|tell me about)\s+(.+)", t)
-    if _wiki_m:
+    if _wiki_m and not re.fullmatch(r"(?:you|u|i|me|we|they|he|she|it|this|that|yourself|myself)(?:\s+.*)?",
+                                    _wiki_m.group(1)):
         return ("wikipedia", _wiki_m.group(1).strip().rstrip("?"))
 
     _disc_m = re.search(
@@ -2015,6 +2231,11 @@ def parse_intent(text: str) -> tuple:
         if re.search(r'\b(music|song|track|playlist)\b', t) and re.search(
                 r'\b(play|start|resume|put on|turn on)\b', t):
             return ("media", "play_music")
+
+    # ── Reworded commands ("i need my web browser", "is it gonna be cold") ────
+    _rw = _reworded(t)
+    if _rw:
+        return _rw
 
     # ── Fuzzy phrase recovery ────────────────────────────────────────────────
     # Last resort before treating this as an open-ended AI question: STT can

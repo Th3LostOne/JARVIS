@@ -480,6 +480,120 @@ def _set_shuffle(sp, on: bool, device: str | None = None, background: bool = Tru
         _go()
 
 
+# ── Smart Shuffle ─────────────────────────────────────────────────────────────
+# The Web API can't turn it on (shuffle is only true/false), but playback state reports
+# `smart_shuffle`. The desktop app's shuffle button cycles shuffle → Smart Shuffle → off and
+# its name says what the next press does ("Enable Smart Shuffle for H&C 3.0"). Spotify
+# ignores UIA Invoke while in the background (tested), so focus is borrowed for a second.
+# Turning it off needs no window: setting plain shuffle through the API ends Smart Shuffle.
+
+def _spotify_window():
+    """(uiautomation window, hwnd) of the Spotify desktop app, or (None, None)."""
+    import psutil
+    import uiautomation as auto
+    pids = {p.pid for p in psutil.process_iter(["name"])
+            if (p.info.get("name") or "").lower() == "spotify.exe"}
+    if not pids:
+        return None, None
+    for w in auto.GetRootControl().GetChildren():
+        if w.ProcessId in pids and w.ClassName.startswith("Chrome_WidgetWin") and w.Name:
+            return w, w.NativeWindowHandle
+    return None, None
+
+
+def _shuffle_button(win):
+    import uiautomation as auto
+    for c, _ in auto.WalkControl(win, maxDepth=25):
+        if c.ControlTypeName == "ButtonControl" and "shuffle" in (c.Name or "").lower():
+            return c
+    return None
+
+
+def _smart_state(sp) -> bool | None:
+    try:
+        return (sp.current_playback() or {}).get("smart_shuffle")
+    except Exception:
+        return None
+
+
+def _smart_shuffle_on(sp) -> str:
+    """Turn on Smart Shuffle for what's playing. "on", "unavailable" (album/artist/song —
+    Spotify only offers it for playlists and Liked Songs), "game" (won't steal focus from
+    a game), "no_window" or "failed"."""
+    if _smart_state(sp):
+        return "on"
+    if state.game_active:
+        return "game"
+    import uiautomation as auto
+    import win32con
+    import win32gui
+    import winfocus
+    prev = win32gui.GetForegroundWindow()
+    win, hwnd = _spotify_window()
+    opened = False
+    if win is None:                                   # closed to the tray: show it
+        try:
+            os.startfile("spotify:")
+        except OSError:
+            return "no_window"
+        for _ in range(16):
+            time.sleep(0.5)
+            win, hwnd = _spotify_window()
+            if win is not None:
+                break
+        if win is None:
+            return "no_window"
+        opened = True
+    was_min = bool(win32gui.IsIconic(hwnd))
+    result = "failed"
+    try:
+        with winfocus.borrowed(hwnd, give_back=False) as ok:
+            if not ok:
+                return "failed"
+            for _ in range(3):
+                b = _shuffle_button(win)
+                name = (b.Name or "").lower() if b else ""
+                if name.startswith("disable smart shuffle"):
+                    result = "on"
+                    break
+                if name.startswith("disable shuffle"):     # the next press would turn shuffle off
+                    result = "unavailable"
+                    break
+                if not (name.startswith("enable smart shuffle") or name.startswith("enable shuffle")):
+                    break
+                inv = b.GetPattern(auto.PatternId.InvokePattern)
+                if not inv:
+                    break
+                inv.Invoke()
+                time.sleep(0.6)
+    finally:
+        try:
+            if opened or was_min:                          # put it back where it was
+                win32gui.ShowWindow(hwnd, win32con.SW_SHOWMINNOACTIVE)
+            if prev and prev != hwnd and win32gui.IsWindow(prev):
+                winfocus.focus(prev)                       # back to what you were doing
+        except Exception:
+            pass
+    if result == "on":
+        for _ in range(4):                                 # confirm with Spotify itself
+            st = _smart_state(sp)
+            if st or st is None:
+                break
+            time.sleep(0.5)
+        else:
+            result = "failed"
+    log.info(f"Spotify: Smart Shuffle → {result}")
+    return result
+
+
+_SMART_SAID = {
+    "game": "Smart Shuffle needs a second of Spotify's window, so it's plain shuffle while you're in a game.",
+    "unavailable": "Spotify only does Smart Shuffle on playlists and Liked Songs, so it's plain shuffle.",
+    "no_window": "I couldn't open the Spotify app for Smart Shuffle, so it's plain shuffle.",
+    "failed": "Smart Shuffle didn't switch on, so it's plain shuffle.",
+}
+
+
 def _liked_context(sp) -> tuple[str, dict | None]:
     """Liked Songs context + a random start, so shuffle doesn't always open on the newest like."""
     uri = f"spotify:user:{sp.me()['id']}:collection"
@@ -917,11 +1031,67 @@ def _sound_score(heard: str, name: str) -> float:
     return min(score, 0.99)
 
 
+_NUM_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+              "eight": 8, "nine": 9, "ten": 10}
+
+
+def _playlist_key(text: str) -> tuple[str, int | None]:
+    """(name, version) for matching versioned playlists, heard or real:
+    "H&C 3.0" / "hnc three" / "h and c three point oh" / "h n c version 3" → ("hnc", 3);
+    "H&C" / "hnc" → ("hnc", None)."""
+    t = text.lower().replace("&", " & ")
+    t = re.sub(r"\b(\d+)\.0+\b", r"\1", t)                         # 3.0 → 3
+    t = re.sub(r"\s+(?:point|dot)\s+(?:oh|o|zero|0)\b", "", t)      # three point oh → three
+    words = [w for w in re.findall(r"[a-z0-9&']+", t)
+             if w not in ("the", "my", "playlist", "version", "v")]
+    words = [str(_NUM_WORDS[w]) if w in _NUM_WORDS else w for w in words]
+    out: list = []
+    i = 0
+    while i < len(words):                    # letter & letter → one word: h & c, h and c, h n c
+        if (i + 2 < len(words) and len(words[i]) == 1 and words[i].isalpha()
+                and words[i + 1] in ("&", "and", "n") and len(words[i + 2]) == 1
+                and words[i + 2].isalpha()):
+            out.append(words[i] + "n" + words[i + 2])
+            i += 3
+        else:
+            out.append(words[i])
+            i += 1
+    version = None
+    if len(out) > 1 and out[-1].isdigit():
+        version = int(out.pop())
+    return " ".join(out), version
+
+
+def _match_versioned(own: list, query: str) -> tuple[str, str] | None:
+    """"my hnc playlist" with H&C, H&C 2.0 and H&C 3.0 → the newest (3.0);
+    "hnc 2" → 2.0; "hnc 1" → the unnumbered original. (name, uri) or None."""
+    base, want = _playlist_key(query)
+    if not base:
+        return None
+    family = []
+    for name, uri in own:
+        b, v = _playlist_key(name)
+        if b == base:
+            family.append((v or 1, name, uri))
+    if not family:
+        return None
+    if want is None:
+        _, name, uri = max(family)
+        return name, uri
+    hit = next(((n, u) for v, n, u in family if v == want), None)
+    return hit
+
+
 def _match_own_playlist(sp, query: str, cutoff: float) -> dict | None:
     """Closest of your playlists to what was heard, if it scores at least cutoff and
-    clearly beats the runner-up."""
+    clearly beats the runner-up. Versioned names (H&C 3.0) are matched by name + number first."""
+    own = _own_playlists(sp)
+    hit = _match_versioned(own, query)
+    if hit:
+        log.info(f"Spotify: heard playlist {query!r}, playing your {hit[0]!r}.")
+        return {"uri": hit[1], "name": f"your {hit[0]} playlist", "by": ""}
     best: dict = {}
-    for name, uri in _own_playlists(sp):
+    for name, uri in own:
         s = _sound_score(query, name)
         if s > best.get(uri, (0, ""))[0]:
             best[uri] = (s, name)
@@ -1013,12 +1183,12 @@ def handle_spotify_play(kind: str, query: str, mode: str = "play") -> None:
             # Liked Songs has no playlist id; the user's "collection" context plays it.
             uri, liked_offset = _liked_context(sp)
             hit = {"uri": uri, "name": "your liked songs", "by": "",
-                   "offset": liked_offset if mode == "shuffle" else None}
+                   "offset": liked_offset if mode in ("shuffle", "smart") else None}
         else:
             hit = _spotify_find(sp, kind, query)
             if not hit and kind == "mine":
                 # "play my heart will go on": not a playlist of yours — a song (or artist).
-                kind = "artist" if mode == "shuffle" else "track"
+                kind = "artist" if mode in ("shuffle", "smart") else "track"
                 hit = _spotify_find(sp, kind, query)
         if not hit and kind == "my_playlist":
             names = _playlist_names()
@@ -1044,12 +1214,21 @@ def handle_spotify_play(kind: str, query: str, mode: str = "play") -> None:
                 else:
                     sp.start_playback(device_id=device, uris=[hit["uri"]])
             else:
-                if mode == "shuffle":
+                if mode in ("shuffle", "smart"):
                     _set_shuffle(sp, True, device, background=False, tries=1)
                 sp.start_playback(device_id=device, context_uri=hit["uri"],
                                   offset=hit.get("offset"))
-            _set_shuffle(sp, mode == "shuffle", device)
-            speak(f"{'Shuffling' if mode == 'shuffle' else 'Playing'} {spoken}.")
+            if mode == "smart":
+                # Shuffle must have taken (and the app loaded the new playlist) first,
+                # or a later shuffle call would switch Smart Shuffle straight back off.
+                _set_shuffle(sp, True, device, background=False)
+                time.sleep(1.0)
+                res = _smart_shuffle_on(sp) if kind != "track" else "unavailable"
+                speak(f"Smart shuffling {spoken}." if res == "on"
+                      else f"Shuffling {spoken}. " + _SMART_SAID[res])
+            else:
+                _set_shuffle(sp, mode == "shuffle", device)
+                speak(f"{'Shuffling' if mode == 'shuffle' else 'Playing'} {spoken}.")
         log.info(f"Spotify {mode}: {kind} {query!r} → {hit['uri']}")
     except spotipy.SpotifyException as e:
         reason = (getattr(e, "reason", "") or "") + " " + str(e)
@@ -1109,6 +1288,17 @@ def handle_spotify_control(action: str) -> None:
         elif action.startswith("shuffle_"):
             _set_shuffle(sp, action == "shuffle_on", background=False)
             speak(_CTL_SAID[action])
+        elif action == "smart_on":
+            if not (sp.current_playback() or {}).get("item"):
+                speak("Nothing's playing on Spotify.")
+                return
+            _set_shuffle(sp, True, background=False)
+            res = _smart_shuffle_on(sp)
+            speak("Smart Shuffle on." if res == "on" else _SMART_SAID[res])
+        elif action == "smart_off":
+            # Plain shuffle through the API ends Smart Shuffle — no window needed.
+            _set_shuffle(sp, True, background=False)
+            speak("Smart Shuffle off. Still on plain shuffle.")
         elif action == "save":
             _save_song(sp)
         log.info(f"Spotify control: {action}")

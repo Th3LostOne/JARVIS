@@ -57,10 +57,12 @@ from handlers.info import (
 )
 from handlers.network import (
     handle_traceroute, handle_dns_lookup, handle_port_check, handle_network_scan, handle_internet_watch,
+    handle_open_ports,
 )
 from handlers.downloads import handle_download_watch, handle_download_status
 from handlers.screentime import handle_screen_time
-from handlers.files import handle_find_file, handle_open_found, handle_summarize_file
+from handlers.files import (handle_find_file, handle_open_found, handle_summarize_file,
+                            handle_open_named, handle_pin_file)
 from handlers.scheduler import handle_schedule
 from handlers import lecture
 from handlers.dictation import handle_dictation
@@ -91,6 +93,7 @@ from handlers.memory import (
     recall_from_question,
 )
 import hud_bridge
+import command_usage
 
 log = logging.getLogger("JARVIS")
 
@@ -141,10 +144,22 @@ def process_command(text: str) -> None:
             th.start()
         for th in threads:
             th.join(timeout=180)
+        state.last_command = text             # "try again" reruns the whole thing
         return
     intent, *args = parse_intent(text)
+    if intent == "redo":
+        last = state.last_command
+        if not last:
+            speak("There's nothing to run again yet.")
+            return
+        log.info(f"\U0001f501 Again: {last!r}")
+        process_command(last)
+        return
     log.info(f"\U0001f3af {intent} | {args}")
     hud_bridge.publish(heard=text, intent=intent)
+    _count_use(intent, text)
+    if intent not in _NO_REDO:
+        state.last_command = text
     try:
         _dispatch(text, intent, args)
     except Exception as e:
@@ -152,6 +167,19 @@ def process_command(text: str) -> None:
         # is silent: no log line, no voice feedback.
         log.error(f"Handler for {intent!r} crashed: {e}", exc_info=True)
         speak("Something went wrong with that one.")
+
+
+# Never rerun by "try again": power, deletes, sends, closes (ROUTE_BLOCKED), questions
+# (the AI would only say the same), and replies that only make sense once.
+_NO_REDO = ROUTE_BLOCKED | {"redo", "repeat_last", "abort", "resume_speech", "quiz", "card", "hud"}
+
+
+def _count_use(intent: str, text: str) -> None:
+    """Command Center ★ FREQUENT list: count the catalog command this was (never the words)."""
+    try:
+        command_usage.record(intent, text)
+    except Exception as e:
+        log.debug(f"Usage count failed: {e}")
 
 
 def _is_play(intent: str, args: list) -> bool:
@@ -293,12 +321,16 @@ def _dispatch(text: str, intent: str, args: list) -> None:
         elif what == "dns":   handle_dns_lookup(a)
         elif what == "port":  handle_port_check(a, b)
         elif what == "scan":  handle_network_scan()
+        elif what == "listening": handle_open_ports()
         else:                 handle_internet_watch()
     elif intent == "downloads":
         handle_download_watch() if args[0] == "watch" else handle_download_status()
     elif intent == "screen_time":     handle_screen_time(args[0], args[1])
     elif intent == "find_file":
-        handle_find_file(args[1]) if args[0] == "find" else handle_open_found(args[0])
+        if   args[0] == "find":       handle_find_file(args[1])
+        elif args[0] == "open_named": handle_open_named(args[1])
+        elif args[0] == "pin":        handle_pin_file(args[1])
+        else:                         handle_open_found(args[0])
     elif intent == "summarize_file":  handle_summarize_file(args[0])
     elif intent == "f1_alerts":       handle_f1_alerts(args[0])
     elif intent == "monitors_off":    handle_monitors_off()
@@ -401,16 +433,35 @@ def _dispatch(text: str, intent: str, args: list) -> None:
             wt = threading.Thread(target=lambda: wolf.update(r=ask_wolfram(args[0])),
                                   daemon=True, name="wolfram")
             wt.start()
-            reply = ask_ai(args[0], history=history, route=True)
+            # Spoken answers start at the first finished sentence, not the last. Not when
+            # the answer belongs on the Command Center (quiet mode / HUD open: a card).
+            streamed: list = []
+
+            def _on_sentence(s: str) -> None:
+                if not streamed and wt.is_alive():
+                    wt.join(timeout=8)    # a Wolfram answer beats Ollama's: check first
+                if wolf.get("r") or _ai_cancelled.is_set() or state.superseded():
+                    return
+                streamed.append(s)
+                speak(s)
+
+            stream = not (state.quiet_mode or hud_bridge.hud_visible())
+            reply = ask_ai(args[0], history=history, route=True,
+                           on_sentence=_on_sentence if stream else None)
             cmd = command_from_reply(reply) if reply else None
-            if cmd is None:
+            if cmd is None and not streamed:
                 wt.join(timeout=8)
                 reply = wolf.get("r") or reply
             if _ai_cancelled.is_set() or not reply or state.superseded():
                 return
             if cmd is None:
                 log_miss(text, "answered")
-                _say_answer(args[0], reply)
+                if streamed:
+                    log.info(f"\U0001f50a (streamed {len(streamed)} parts) AI answer done.")
+                    with state.state_lock:
+                        state._last_spoken = reply     # "repeat that" = the whole answer
+                else:
+                    _say_answer(args[0], reply)
             else:
                 routed, *rargs = parse_intent(cmd)
                 if routed in ROUTE_BLOCKED or not route_plausible(text, cmd, routed):
@@ -421,6 +472,9 @@ def _dispatch(text: str, intent: str, args: list) -> None:
                     log.info(f"\U0001f9ed AI understood {text!r} as {cmd!r} → {routed} | {rargs}")
                     log_miss(text, "routed", cmd)
                     hud_bridge.publish(heard=text, intent=routed)
+                    _count_use(routed, cmd)
+                    if routed not in _NO_REDO:
+                        state.last_command = cmd
                     state.ai_processing = False
                     _dispatch(cmd, routed, rargs)
                     return

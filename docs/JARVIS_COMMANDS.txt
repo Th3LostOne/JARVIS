@@ -314,6 +314,15 @@
                                 own playlists, then public ones
   "play lofi beats playlist"    Any public playlist
   "shuffle my racing playlist"  Shuffle on   ("shuffle drake" = artist)
+  "smart shuffle my hnc playlist"  Smart Shuffle: Spotify's picks mixed into any
+                                playlist of yours or Liked Songs. Also "play my
+                                hype playlist on smart shuffle". Spotify comes to
+                                the front for about a second, then you're handed
+                                back; in a game it's plain shuffle instead
+  "turn on smart shuffle"       On what's playing ("smart shuffle off")
+  "play my hnc playlist"        Numbered playlists (H&C, H&C 2.0, H&C 3.0): the
+                                bare name plays the newest; "hnc 2" picks 2.0,
+                                "hnc 1" the original. "h and c", "h n c" work too
   "queue sicko mode"            Adds to the queue ("add X to the queue")
   "play my liked songs"         Your Liked Songs ("shuffle my liked songs")
   "like this song"              Saves what's playing to Liked Songs
@@ -775,6 +784,8 @@
   "random number between 1 and 50"   Random in custom range
   "say that again"              Repeats JARVIS's last spoken line
   "repeat that"                 ↑ same
+  "try again"                   Runs your last command again ("do that again", "one more time")
+                                Never power, send, close or delete commands
 
 ════════════════════════════════════════════════════════════════════
   CLIPBOARD
@@ -1057,6 +1068,8 @@
   "trace route to google.com"        Hops + latency
   "dns lookup github.com"            Also "what's the ip of google dot com"
   "is port 443 open on google.com"   Open / closed / filtered
+  "what ports do i have open"        Listening ports on this PC, the program behind each,
+                                     and whether other devices can reach it
   "who's on my network"              Devices, names and makers
   "tell me when the internet's back"
 
@@ -1068,6 +1081,9 @@
   "how long have i been on discord"  minutes are kept, on this PC.
 
   "find my subnetting assignment"    Searches Desktop, Documents, Downloads…
+  "open my resume"                   Opens your main resume straight away ("pull up my cv")
+  "make that my main resume"         After a find: that file comes first for that name, even
+                                     when a newer copy exists
   "open it" / "show it in the folder"
   "summarise it"                     AI summary: PDF, Word, PowerPoint, text
   "summarise my latest download"

@@ -12,9 +12,13 @@ import subprocess
 import time
 import zipfile
 
+import json
+import threading
+
 import state
 from config import FILE_SEARCH_DIRS
 from logging_config import log
+from paths import data
 from tts import speak, show_or_say
 
 _SKIP_DIRS = {"node_modules", ".git", "__pycache__", "appdata", "site-packages", "venv", ".venv",
@@ -32,6 +36,47 @@ _CHUNK = 7000          # Ollama's default context: keep each prompt under ~8,000
 _MAX_CHUNKS = 6
 
 last_found: str | None = None
+
+
+# ── Main files ("make that my main resume") ──────────────────────────────────
+# One file per name always comes first, however many copies or newer drafts exist.
+# Kept in %LOCALAPPDATA%\JARVIS (paths, names — not in the repo).
+PINS_FILE = data("file_pins.json")
+_SAME_NAME = {"cv": "resume", "résumé": "resume", "resumes": "resume", "cvs": "resume"}
+_pins_lock = threading.Lock()
+
+
+def pin_key(query: str) -> str:
+    """'my CV' / 'resume' → 'resume'; 'subnetting assignment' → 'assignment subnetting'."""
+    words = [_SAME_NAME.get(w, w) for w in _words(query.replace("é", "e"))]
+    words = [_SAME_NAME.get(w, w) for w in words]
+    return " ".join(sorted(set(words)))
+
+
+def load_pins() -> dict:
+    try:
+        with open(PINS_FILE, encoding="utf-8") as f:
+            pins = json.load(f)
+        return pins if isinstance(pins, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def set_pin(query: str, path: str) -> str:
+    key = pin_key(query)
+    with _pins_lock:
+        pins = load_pins()
+        pins[key] = path
+        tmp = PINS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(pins, f, indent=1, ensure_ascii=False)
+        os.replace(tmp, PINS_FILE)
+    return key
+
+
+def pinned(query: str) -> str | None:
+    p = load_pins().get(pin_key(query))
+    return p if p and os.path.isfile(p) else None
 
 
 # ── Search ────────────────────────────────────────────────────────────────────
@@ -68,7 +113,20 @@ def _score(query_words: list, name: str) -> float:
 
 
 def find_files(query: str, limit: int = 8, budget_s: float = 4.0) -> list:
-    """[(score, mtime, path)] best first. Names only; stops after budget_s."""
+    """[(score, mtime, path)] best first, the main file for that name (pinned) first of
+    all. Names only; stops after budget_s."""
+    main = pinned(query)
+    if main:
+        rest = [h for h in _find_files(query, limit, budget_s)
+                if os.path.normcase(h[2]) != os.path.normcase(main)]
+        try:
+            return [(9.0, os.path.getmtime(main), main)] + rest[:limit - 1]
+        except OSError:
+            pass
+    return _find_files(query, limit, budget_s)
+
+
+def _find_files(query: str, limit: int, budget_s: float) -> list:
     words = _words(query)
     exts = ()
     for kw, e in _KIND_WORDS.items():
@@ -125,7 +183,9 @@ def handle_find_file(query: str) -> None:
         return
     last_found = hits[0][2]
     top = hits[0][2]
-    msg = f"Found {_spoken_name(top)} in {_where(top)}, changed {_ago(hits[0][1])}."
+    main = hits[0][0] >= 9
+    msg = (f"Your main {query} is {_spoken_name(top)}, in {_where(top)}." if main
+           else f"Found {_spoken_name(top)} in {_where(top)}, changed {_ago(hits[0][1])}.")
     if len(hits) > 1:
         msg += f" And {len(hits) - 1} other match{'es' * (len(hits) > 2)}."
     msg += " Say open it, or summarise it."
@@ -133,6 +193,30 @@ def handle_find_file(query: str) -> None:
     show_or_say(msg, {"title": "FILES", "subtitle": query.upper()[:40], "rows": rows,
                       "row_colors": ["amber"], "cols": [[0, "w"], [0.62, "w"], [1.0, "e"]], "text": msg})
     log.info(f"find {query!r}: {[p for _, _, p in hits]}")
+
+
+def handle_open_named(query: str) -> None:
+    """"open my resume": the main one if set, else the best match — opened straight away."""
+    global last_found
+    hits = find_files(query, limit=3)
+    if not hits:
+        speak(f"I couldn't find your {query}.")
+        return
+    last_found = hits[0][2]
+    if hits[0][0] < 9 and len(hits) > 1:
+        log.info(f"open {query!r}: no main file set, newest best match {last_found!r}")
+    handle_open_found("open")
+
+
+def handle_pin_file(what: str) -> None:
+    """"make that my main resume" — after a find, the found file comes first from now on."""
+    what = re.sub(r"\s+(?:file|document|doc|one|copy|version)$", "", what.strip())
+    if not last_found or not os.path.isfile(last_found):
+        speak(f"Find it first: say find my {what}, then make that my main {what}.")
+        return
+    set_pin(what, last_found)
+    log.info(f"main {what!r} → {last_found!r}")
+    speak(f"Done. {_spoken_name(last_found)} is your main {what} now.")
 
 
 def handle_open_found(action: str = "open") -> None:

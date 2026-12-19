@@ -85,6 +85,9 @@ held_messages: list = []
 # ── Focus session running (handlers/timers.py): study time, games are blocked ─
 focus_session = False
 
+# ── Last command run (handlers.process_command) — "try again" runs it again ──
+last_command: str | None = None
+
 # ── An action waiting for "yes" / "do it" (e.g. app updates) ─────────────────
 # {"kind": "app_updates", "data": ..., "at": time.time()}
 pending_action: dict | None = None
