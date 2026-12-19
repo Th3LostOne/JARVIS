@@ -74,7 +74,9 @@ HOVER      = "#06263a"
 WHITE      = "#effdff"
 
 FRAME_MS = 33          # ~30 fps while speaking / listening / a card just arrived
-FRAME_IDLE_MS = 100    # ~10 fps standing by — motion is dt-based (same speed); ~half the CPU of 30 fps
+FRAME_IDLE_MS = 83     # ~12 fps standing by — smooth drift; ~+0.4% total CPU over 8 fps
+ROTATE_IDLE, ROTATE_ACTIVE = 0.10, 0.60   # globe turn (rad/s) standing by / speaking (was 0.22 / 0.95)
+SPIN_IDLE, SPIN_ACTIVE = 0.45, 1.8        # rings and arcs revolving (was 1.0 / 2.6)
 FRAME_HIDDEN_MS = 250  # another window covers the HUD's monitor, or the PC is locked
 STATUS_POLL_MS = 120
 SIGNAL_POLL_MS = 200
@@ -382,7 +384,7 @@ class NeuralGlobe:
                      for _ in range(4)]
 
     def _coords(self, item, *xy):
-        key = tuple(round(v, 1) for v in xy)
+        key = tuple(round(v) for v in xy)      # Tk draws whole pixels: sub-pixel moves are no-ops
         if self._cache.get(("xy", item)) != key:
             self.cv.coords(item, *xy)
             self._cache[("xy", item)] = key
@@ -423,8 +425,8 @@ class NeuralGlobe:
         self.lphase += dt * 2 * math.pi / 1.15
         breath = 0.5 + 0.5 * math.sin(self.lphase)        # listening heartbeat
         lb = listen * breath
-        self.rot += dt * lerp(0.22, 0.95, energy)
-        self.spin += dt * lerp(1.0, 2.6, energy)
+        self.rot += dt * lerp(ROTATE_IDLE, ROTATE_ACTIVE, energy)
+        self.spin += dt * lerp(SPIN_IDLE, SPIN_ACTIVE, energy)
         Rg = R * (1 + lerp(0.008, 0.035, energy) * (pulse - 0.5) * 2
                   + 0.055 * listen * (breath - 0.5) * 2)            # breathing
 
