@@ -460,7 +460,10 @@
   "reset stopwatch"             Clears the stopwatch
   "pause the timer"             Pauses running timers ("resume the timer")
   "start a pomodoro"            25-min focus, then a 5-min break (long break
-                                every 4th); "focus for 45 minutes"; "stop focus"
+                                every 4th); "focus for 45 minutes"; "stop focus".
+                                Study time: games, Steam and gaming/racing/movie/
+                                anime modes are refused until it ends, and a game
+                                that's running (or starts) gets "close it?"
   "add 5 minutes to the timer"  Extends the one finishing soonest
   "lap" / "stopwatch lap"       Records a lap
 

@@ -82,6 +82,9 @@ party_mode = False
 game_active: str | None = None
 held_messages: list = []
 
+# ── Focus session running (handlers/timers.py): study time, games are blocked ─
+focus_session = False
+
 # ── An action waiting for "yes" / "do it" (e.g. app updates) ─────────────────
 # {"kind": "app_updates", "data": ..., "at": time.time()}
 pending_action: dict | None = None

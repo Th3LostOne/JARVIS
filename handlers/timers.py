@@ -9,7 +9,9 @@ import shutil
 import logging
 import threading
 import subprocess
+import time
 
+import state
 from config import (
     _TIMER_APP, _TIMER_QUEUE, _TIMER_STATE, _TIMER_PID,
     PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE,
@@ -346,7 +348,18 @@ def _focus_worker(stop: threading.Event, focus_secs: int, break_secs: int) -> No
     _timer_send({"cmd": "timer", "label": "Break", "secs": brk})
     if stop.wait(brk):
         return
+    if _focus_stop is stop:
+        state.focus_session = False                         # session over: games allowed again
     speak("Break's over. Say start a focus session when you're ready for another round.")
+
+
+def _offer_close_game() -> None:
+    """Focus mode is for studying: if a game is already running, offer to close it."""
+    game = state.game_active
+    if not game:
+        return
+    state.pending_action = {"kind": "close_game", "data": game, "at": time.time()}
+    speak(f"{game} is still running. Close it so you can study? Say yes.")
 
 
 def handle_focus(action: str = "start", minutes: int | None = None) -> None:
@@ -356,6 +369,7 @@ def handle_focus(action: str = "start", minutes: int | None = None) -> None:
             speak("There's no focus session running.")
             return
         _focus_stop.set()
+        state.focus_session = False
         _timer_send({"cmd": "cancel_timer", "label": "Focus"})
         _timer_send({"cmd": "cancel_timer", "label": "Break"})
         speak("Focus session stopped.")
@@ -368,8 +382,11 @@ def handle_focus(action: str = "start", minutes: int | None = None) -> None:
     mins = max(1, min(int(minutes or 25), 180))
     brk = 5 * 60 if mins <= 30 else 10 * 60
     _focus_stop = threading.Event()
+    state.focus_session = True
     _timer_send({"cmd": "timer", "label": "Focus", "secs": mins * 60})
     threading.Thread(target=_focus_worker, args=(_focus_stop, mins * 60, brk),
                      name="focus-session", daemon=True).start()
-    speak(f"Focus session started: {_spoken_duration(mins * 60)}, then a {brk // 60}-minute break.")
+    speak(f"Study time: {_spoken_duration(mins * 60)}, then a {brk // 60}-minute break. "
+          "Games are off until then.")
+    _offer_close_game()
     log.info(f"Focus session: {mins} min")

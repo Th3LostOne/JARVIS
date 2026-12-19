@@ -152,7 +152,25 @@ def process_command(text: str) -> None:
         speak("Something went wrong with that one.")
 
 
+def _is_play(intent: str, args: list) -> bool:
+    """A command that starts a game or a game/watch mode — refused during focus mode."""
+    from config import FOCUS_BLOCKED_APPS, FOCUS_BLOCKED_MODES
+    if intent == "steam_game":
+        return True
+    if intent == "open_app":
+        return str(args[0]).lower() in FOCUS_BLOCKED_APPS
+    if intent == "sequence":
+        return args[0] in FOCUS_BLOCKED_MODES
+    if intent == "multi_sequence":
+        return any(m in FOCUS_BLOCKED_MODES for m in args[0])
+    return False
+
+
 def _dispatch(text: str, intent: str, args: list) -> None:
+    if state.focus_session and _is_play(intent, args):
+        log.info(f"Focus mode: refused {intent} {args}")
+        speak("Focus mode's on, so that's a no. Study first, or say stop focus.")
+        return
     if   intent == "abort":
         state.pending_action = None
         handle_abort()

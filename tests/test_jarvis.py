@@ -276,6 +276,37 @@ class Clips(unittest.TestCase):
                          "Monster Hunter Wilds")
 
 
+class FocusMode(unittest.TestCase):
+    """Focus mode is for studying: game launches and game/watch modes are refused."""
+
+    def test_play_commands_blocked(self):
+        from handlers import _is_play
+        for phrase in ("open steam", "gaming mode", "racing mode", "open league of legends"):
+            intent, *args = parse_intent(phrase)
+            self.assertTrue(_is_play(intent, args), f"{phrase!r} → {intent} {args}")
+        self.assertTrue(_is_play("steam_game", ["Enshrouded", "1203620"]))
+
+    def test_study_commands_allowed(self):
+        from handlers import _is_play
+        for phrase in ("open word", "open brave", "start a quiz", "what's 2 plus 2", "work mode"):
+            intent, *args = parse_intent(phrase)
+            self.assertFalse(_is_play(intent, args), f"{phrase!r} → {intent} {args}")
+
+    def test_dispatch_refuses_during_session(self):
+        import state
+        import handlers
+        from unittest import mock
+        state.focus_session = True
+        try:
+            with mock.patch.object(handlers, "handle_sequence") as seq, \
+                 mock.patch.object(handlers, "speak") as said:
+                handlers._dispatch("gaming mode", "sequence", ["gaming mode"])
+            seq.assert_not_called()
+            self.assertIn("Focus mode", said.call_args[0][0])
+        finally:
+            state.focus_session = False
+
+
 class Catalog(unittest.TestCase):
     def test_every_documented_phrase_routes(self):
         import contextlib

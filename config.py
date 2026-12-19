@@ -453,6 +453,13 @@ GAME_PROCS = {
 # Steam apps that report as "running" but aren't games (Wallpaper Engine runs all day).
 GAME_WATCH_IGNORE_APPIDS = {"431960"}
 
+# ── Focus mode = study, not play (handlers/timers.py handle_focus) ───────────
+# While a focus session (and its break) runs, these won't open and Steam games
+# won't launch; a game that starts anyway gets an offer to close it.
+FOCUS_BLOCKED_APPS  = {"steam", "league of legends", "riot client", "iracing", "assetto corsa",
+                       "rocket league", "garage 61", "crew chief", "moza"}
+FOCUS_BLOCKED_MODES = {"gaming mode", "racing mode", "movie mode", "anime mode"}
+
 # ── Racing setup — "racing mode", or automatically when the iRacing sim starts ─
 RACE_AUTO_SETUP     = True          # apply the setup when the sim starts
 RACE_COMPANIONS     = ["garage 61", "crew chief", "moza"]   # opened if not running
