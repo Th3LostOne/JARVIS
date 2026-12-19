@@ -11,7 +11,7 @@ Install (run with py -3.10 -m pip install ...):
          demucs torch torchaudio  ← anime OST isolation (vocal removal)
          "numpy<2.0"              ← keep numpy 1.x; torch 2.2.2 crashes on numpy 2.x
          pypresence               ← Discord RPC for voice channel joining
-Requires Ollama running locally: https://ollama.com  (ollama pull llama3)
+Requires Ollama running locally: https://ollama.com  (ollama pull llama3.1:8b)
 """
 import sys
 import time

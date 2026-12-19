@@ -63,7 +63,7 @@ echo   NEXT STEPS:
 echo  ============================================================
 echo.
 echo  1. Install Ollama:   https://ollama.com
-echo  2. Pull a model:     ollama pull llama3
+echo  2. Pull a model:     ollama pull llama3.1:8b
 echo  3. Run JARVIS:       double-click START_JARVIS.bat
 echo  4. Optional keys:    create local_secrets.py ^(see README^)
 echo.

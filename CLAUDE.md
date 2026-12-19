@@ -10,7 +10,7 @@ Run with: `py -3.10 jarvis.py`
 - **Language:** Python 3.10 (hard requirement — no 3.11+)
 - **Voice input:** `speechrecognition` (mic + phrase detection) → `faster-whisper` on the CPU (`stt.py`, `STT_MODEL`); Google STT only if the local model can't load
 - **TTS:** `edge-tts` (primary, async) + `pyttsx3` (fallback), played via `pygame`
-- **AI:** Ollama running locally (`llama3` model, `localhost:11434`)
+- **AI:** Ollama running locally (`llama3.1:8b` model — `OLLAMA_MODEL`, `localhost:11434`)
 - **System tray:** `pystray` + `Pillow`
 - **Media:** `pygame`, `pyaudiowpatch` (WASAPI loopback), `demucs` (vocal removal), Shazamio
 - **Spotify:** `spotipy` (OAuth2 PKCE)
@@ -106,6 +106,8 @@ Jarvis/
 ├── setup.bat              # First-time setup helper
 ├── tests/
 │   └── test_jarvis.py     # unittest suite: routing, power safety, catalog, clock parsing, calc
+├── tools/
+│   └── ai_bench.py        # benchmark Ollama models on the real AI prompt (routing, answers, speed)
 ├── docs/
 │   └── JARVIS_COMMANDS.txt # User-facing command reference
 ├── assets/
@@ -145,6 +147,7 @@ OneDrive-synced repo — never build a runtime path from `BASE_DIR`:
 ├── .f1_alerts.json        # F1 alerts on/off + sessions already announced
 ├── oui.csv                # IEEE MAC-prefix → manufacturer list (LAN scan), refreshed every 90 days
 ├── lecture_*.wav          # a recording in progress / awaiting transcription (deleted once transcribed)
+├── ai_misses.jsonl        # phrases the parser sent to the AI + what it made of them (AI_MISS_LOG)
 ```
 
 ---
@@ -205,6 +208,20 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **Intent matching is whole-word**: use `_has_any()` / `_verb_then_app()` in `intent_parser.py`, never bare `"x" in t` for short words (substring matching made "shut down discord" power off the PC). Power intents (`shutdown`/`restart`/`sleep`) must `fullmatch`.
 - **Tests**: run `py -3.10 -m unittest discover tests` after any parser/handler change. Add a case to `tests/test_jarvis.py` for every new intent (and a `TO_AI` case for phrases it must *not* steal).
 - **AI command routing**: phrases the parser misses go to Ollama with the whole `command_catalog` in the system prompt; it may answer `CMD: <catalog phrase>`, which is re-parsed and dispatched. Intents in `ai_handler.ROUTE_BLOCKED` (power, recycle bin, send) are never run this way. The AI also scrubs Marvel role-play from replies (`_strip_lore`).
+  `route_plausible()` runs a routed command if it shares a word with what was said, or if the request
+  had 3+ content words and the intent isn't a known fallback pick (`_ROUTE_SUSPECT`: HUD, card, stop…).
+  Routing calls use `OLLAMA_ROUTE_TEMPERATURE`. Benchmark models with phrases that reach the AI
+  (`parse_intent(p)[0] == "ai"`), never ones the parser already handles: `py -3.10 tools/ai_bench.py <model>`.
+- **Missed-phrase log** (`ai_handler.log_miss` → `ai_misses.jsonl`, `AI_MISS_LOG` to turn off): every
+  AI-fallback phrase as `routed` / `refused` / `answered`, with the picked `cmd`. Never store the AI's
+  reply. Use it to add parser rules (routed/refused = the parser's gaps), and as real training data.
+- **Fine-tuning (future option, not done)**: a LoRA on `llama3.1:8b` trained on a free Google Colab
+  GPU — local training on the RX 9070 under Windows is unreliable (4-bit training tools are mostly
+  NVIDIA/Linux) and must never share JARVIS's env (torch 2.2.2, numpy<2). Data: catalog phrases +
+  paraphrases → `CMD: …`, plus questions that must stay answers, plus `ai_misses.jsonl`. Upload only
+  synthetic/command phrases — ask before uploading anything from the log. Export GGUF → Ollama
+  Modelfile, must stay ~5 GB VRAM (user's limit; qwen3:14b at 9.6 GB was rejected). Judge it with
+  `tools/ai_bench.py` against llama3.1; retrain when commands change.
 - **Command Center catalog**: when adding/renaming a voice command, update `command_catalog.py` too (the AI router learns it from there automatically) and run `py -3.10 -c "import command_catalog as c; raise SystemExit(c.selftest())"` — it checks every listed phrase routes to its declared intent.
 - **HUD full screen** is native (strip WS_CAPTION, SetWindowPos to the monitor rect). Tk 8.6's `-fullscreen` always fills the *primary* monitor. Target monitor = EDID code in `hud_app.TARGET_MONITOR_IDS` (HP = `HPN`/`HWP`).
 - **Crash handling** lives in `logging_config.py`: `threading.excepthook` + `sys.excepthook` log CRITICAL with traceback → `_CrashReportHandler` writes `crash_reports/`. `recent_problems()` is an in-memory WARNING+ buffer (diagnostics reads that, never `jarvis.log`). Deliberate exits must call `end_session()` first, or the next start reports a crash.

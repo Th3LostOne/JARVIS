@@ -32,8 +32,14 @@ def _secret(name: str, optional: bool = False) -> str:
 OLLAMA_HOST     = "http://127.0.0.1:11434"
 OLLAMA_URL      = f"{OLLAMA_HOST}/api/generate"
 OLLAMA_CHAT_URL = f"{OLLAMA_HOST}/api/chat"
-OLLAMA_MODEL    = "llama3"
-OLLAMA_WARM_AT_START = False  # True: load llama3 at startup (first answer faster, ~5 GB held for 10 min)
+OLLAMA_MODEL    = "llama3.1:8b"   # beat llama3 at command routing in benchmarks; ~5.3 GB VRAM
+OLLAMA_ROUTE_TEMPERATURE = 0.3    # fallback questions (command routing): lower = more consistent picks
+# Missed-phrase log (%LOCALAPPDATA%\JARVIS\ai_misses.jsonl): every phrase the parser didn't
+# know, with what the AI made of it — material for new parser rules, or for fine-tuning later.
+# What you said only, never the AI's reply. Stays on this PC; False turns it off.
+AI_MISS_LOG     = True
+AI_MISS_LOG_MAX = 3000            # newest lines kept
+OLLAMA_WARM_AT_START = False  # True: load the model at startup (first answer faster, ~5 GB held for 10 min)
 OLLAMA_KEEP_ALIVE = "10m"    # unload after 10 min idle (frees ~4.5 GB RAM); cold load is ~6 s
 
 # ── Wake word / TTS ───────────────────────────────────────────────────────────
@@ -452,6 +458,13 @@ GAME_PROCS = {
 }
 # Steam apps that report as "running" but aren't games (Wallpaper Engine runs all day).
 GAME_WATCH_IGNORE_APPIDS = {"431960"}
+
+# ── Focus mode = study, not play (handlers/timers.py handle_focus) ───────────
+# While a focus session (and its break) runs, these won't open and Steam games
+# won't launch; a game that starts anyway gets an offer to close it.
+FOCUS_BLOCKED_APPS  = {"steam", "league of legends", "riot client", "iracing", "assetto corsa",
+                       "rocket league", "garage 61", "crew chief", "moza"}
+FOCUS_BLOCKED_MODES = {"gaming mode", "racing mode", "movie mode", "anime mode"}
 
 # ── Racing setup — "racing mode", or automatically when the iRacing sim starts ─
 RACE_AUTO_SETUP     = True          # apply the setup when the sim starts

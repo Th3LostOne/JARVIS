@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import subprocess
+import threading
 import time
 
 import requests
@@ -12,11 +13,44 @@ import requests
 from logging_config import _NO_WINDOW
 from config import (
     OLLAMA_URL, OLLAMA_CHAT_URL, OLLAMA_MODEL, OLLAMA_HOST, OLLAMA_KEEP_ALIVE,
+    OLLAMA_ROUTE_TEMPERATURE, AI_MISS_LOG, AI_MISS_LOG_MAX,
     WOLFRAM_APP_ID, TEMP_UNIT,
 )
+from paths import data as _data_path
 from tts import speak, _ai_cancelled
 
 log = logging.getLogger("JARVIS")
+
+# ── Missed-phrase log ─────────────────────────────────────────────────────────
+# One JSON line per phrase the parser sent to the AI:
+#   routed   — the AI ran it as `cmd` (a parser rule could catch it directly)
+#   refused  — the AI picked `cmd` but JARVIS wouldn't run it (blocked / filtered / unknown)
+#   answered — the AI answered it as conversation (a real question, or a missed command)
+# Only what was heard and the command picked; the AI's answers are never stored.
+MISS_LOG = _data_path("ai_misses.jsonl")
+_miss_lock = threading.Lock()
+
+
+def log_miss(heard: str, kind: str, cmd: str | None = None) -> None:
+    if not AI_MISS_LOG or not heard.strip():
+        return
+    entry = {"t": datetime.datetime.now().isoformat(timespec="seconds"), "kind": kind,
+             "heard": heard.strip(), "model": OLLAMA_MODEL}
+    if cmd:
+        entry["cmd"] = cmd
+    try:
+        with _miss_lock:
+            with open(MISS_LOG, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            if os.path.getsize(MISS_LOG) > AI_MISS_LOG_MAX * 400:     # trim now and then
+                with open(MISS_LOG, encoding="utf-8") as f:
+                    lines = f.readlines()[-AI_MISS_LOG_MAX:]
+                tmp = MISS_LOG + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.writelines(lines)
+                os.replace(tmp, MISS_LOG)
+    except OSError as e:
+        log.debug(f"Missed-phrase log write failed: {e}")
 
 _SYSTEM_PROMPT_BASE = (
     "You are JARVIS, a helpful voice assistant. Reply in 1-2 sentences maximum. "
@@ -58,7 +92,9 @@ ROUTE_BLOCKED = {"shutdown", "restart", "sleep", "restart_jarvis", "restart_app"
                  "layout", "clip_history", "schedule", "dictation",
                  # closes or deletes things — only when you say it yourself
                  "close_app", "close_sequence", "forget_fact", "tab_close_current",
-                 "tab_close_others", "tab_close_named"}
+                 "tab_close_others", "tab_close_named",
+                 # end your evening or lock you out — "i'm feeling tired" became goodnight
+                 "goodnight", "lock", "monitors_off"}
 
 
 def _command_list() -> str:
@@ -78,6 +114,12 @@ _ROUTER_PROMPT = (
     "as listed, with [slots] replaced by what the user said>. Examples: "
     "'crank it up' -> CMD: volume up; 'fire up discord' -> CMD: open discord; "
     "'is it gonna be cold tomorrow' -> CMD: weather tomorrow. "
+    "You CANNOT see live information: prices, weather, the calendar, assignments, files, "
+    "exchange rates, sports results or how the PC is doing. Never make it up — use the "
+    "command that looks it up. Examples: 'is bitcoin up today' -> CMD: price of bitcoin; "
+    "'what homework is due' -> CMD: what's due this week; 'do i need a jacket' -> "
+    "CMD: what's the weather; 'how many dollars is 20 euro' -> CMD: convert 20 euros to us dollars; "
+    "'why is my pc slow' -> CMD: system status. "
     "If you are not sure which command they mean, do NOT guess one — answer normally. "
     "If it is a question or chat rather than a command, just answer it normally "
     "and never write CMD."
@@ -100,17 +142,25 @@ _ROUTE_STOP = {"the", "a", "an", "to", "of", "on", "in", "for", "my", "me", "it"
                "that", "i", "do", "be", "jarvis", "some", "your", "with", "at", "from"}
 
 
-def route_plausible(heard: str, cmd: str) -> bool:
-    """llama3 falls back to the first catalog entry ("show commands") or a random one when
-    it's unsure — "please" became quiet mode, "path to jarvis" opened the HUD. Only run a
-    routed command that shares a real word (or word stem) with what was actually said."""
+# What llama3 grabbed when it was unsure (the first catalog entries, "stop"). These only
+# run when what was said shares a word with them.
+_ROUTE_SUSPECT = {"hud", "card", "quiet_mode", "party_mode", "resume_speech", "abort",
+                  "repeat_last"}
+
+
+def route_plausible(heard: str, cmd: str, intent: str | None = None) -> bool:
+    """llama3 fell back to the first catalog entry ("show commands") or a random one when
+    unsure — "please" became quiet mode, "path to jarvis" opened the HUD. A routed command
+    runs if it shares a real word (or word stem) with what was said; without one, only when
+    the request was a real sentence (3+ content words: "i need my web browser" → open brave)
+    and the command isn't one of those fallbacks."""
     def words(s):
         return {w for w in re.findall(r"[a-z0-9']+", s.lower()) if w not in _ROUTE_STOP and len(w) > 1}
     h, c = words(heard), words(cmd)
-    if h & c:
+    if h & c or any(len(a) >= 4 and len(b) >= 4 and (a.startswith(b[:4]) or b.startswith(a[:4]))
+                    for a in h for b in c):
         return True
-    return any(len(a) >= 4 and len(b) >= 4 and (a.startswith(b[:4]) or b.startswith(a[:4]))
-               for a in h for b in c)
+    return len(h) >= 3 and intent is not None and intent not in _ROUTE_SUSPECT
 
 
 def _system_prompt(route: bool = False) -> str:
@@ -235,6 +285,8 @@ def _ask_ollama(prompt: str, history: list | None = None, route: bool = False) -
             messages.append({"role": "user", "content": prompt})
             data = {"model": OLLAMA_MODEL, "messages": messages, "stream": True,
                     "keep_alive": OLLAMA_KEEP_ALIVE}
+            if route:                       # picking a command: steadier, fewer odd choices
+                data["options"] = {"temperature": OLLAMA_ROUTE_TEMPERATURE}
             with requests.post(OLLAMA_CHAT_URL, json=data, timeout=180, stream=True) as r:
                 if r.status_code != 200:
                     log.error(f"Ollama chat HTTP {r.status_code}: {r.text[:200]}")
@@ -260,6 +312,8 @@ def _ask_ollama(prompt: str, history: list | None = None, route: bool = False) -
         else:
             data = {"model": OLLAMA_MODEL, "prompt": prompt, "stream": True,
                     "system": _system_prompt(route), "keep_alive": OLLAMA_KEEP_ALIVE}
+            if route:                       # picking a command: steadier, fewer odd choices
+                data["options"] = {"temperature": OLLAMA_ROUTE_TEMPERATURE}
             with requests.post(OLLAMA_URL, json=data, timeout=180, stream=True) as r:
                 if r.status_code != 200:
                     log.error(f"Ollama HTTP {r.status_code}: {r.text[:200]}")

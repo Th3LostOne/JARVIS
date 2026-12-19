@@ -82,6 +82,9 @@ party_mode = False
 game_active: str | None = None
 held_messages: list = []
 
+# ── Focus session running (handlers/timers.py): study time, games are blocked ─
+focus_session = False
+
 # ── An action waiting for "yes" / "do it" (e.g. app updates) ─────────────────
 # {"kind": "app_updates", "data": ..., "at": time.time()}
 pending_action: dict | None = None
@@ -91,6 +94,23 @@ dictation = False
 
 # ── Subnetting quiz in progress (handlers/study.py) ──────────────────────────
 quiz: dict | None = None
+
+
+# ── Windows notifications from the tray icon (set by tray.build_tray) ───────
+tray_icon = None
+
+
+def notify(title: str, text: str) -> bool:
+    """A Windows notification from JARVIS's tray icon. False if the tray isn't up."""
+    icon = tray_icon
+    if icon is None:
+        return False
+    try:
+        icon.notify(text, title)
+        return True
+    except Exception as e:
+        log.debug(f"Tray notification failed: {e}")
+        return False
 
 
 def say_or_hold(text: str) -> bool:

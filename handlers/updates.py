@@ -137,6 +137,16 @@ def handle_confirm(yes: bool) -> bool:
         {"shutdown": system.handle_shutdown, "restart": system.handle_restart,
          "sleep": system.handle_sleep}[act["data"]]()
         return True
+    if act["kind"] == "close_game":
+        if not yes:
+            speak("Okay. It's still study time, though.")
+            return True
+        import game_watch                     # lazy: game_watch imports tts/state at load
+        if game_watch.close_game(act["data"]):
+            speak(f"Closed {act['data']}. Back to studying.")
+        else:
+            speak(f"Couldn't close {act['data']}. You'll have to quit it yourself.")
+        return True
     if not yes:
         speak("Okay, leaving them.")
         return True

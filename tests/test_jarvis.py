@@ -276,6 +276,97 @@ class Clips(unittest.TestCase):
                          "Monster Hunter Wilds")
 
 
+class FocusMode(unittest.TestCase):
+    """Focus mode is for studying: game launches and game/watch modes are refused."""
+
+    def test_play_commands_blocked(self):
+        from handlers import _is_play
+        for phrase in ("open steam", "gaming mode", "racing mode", "open league of legends"):
+            intent, *args = parse_intent(phrase)
+            self.assertTrue(_is_play(intent, args), f"{phrase!r} → {intent} {args}")
+        self.assertTrue(_is_play("steam_game", ["Enshrouded", "1203620"]))
+
+    def test_study_commands_allowed(self):
+        from handlers import _is_play
+        for phrase in ("open word", "open brave", "start a quiz", "what's 2 plus 2", "work mode"):
+            intent, *args = parse_intent(phrase)
+            self.assertFalse(_is_play(intent, args), f"{phrase!r} → {intent} {args}")
+
+    def test_dispatch_refuses_during_session(self):
+        import state
+        import handlers
+        from unittest import mock
+        state.focus_session = True
+        try:
+            with mock.patch.object(handlers, "handle_sequence") as seq, \
+                 mock.patch.object(handlers, "speak") as said:
+                handlers._dispatch("gaming mode", "sequence", ["gaming mode"])
+            seq.assert_not_called()
+            self.assertIn("Focus mode", said.call_args[0][0])
+        finally:
+            state.focus_session = False
+
+
+class FocusLoop(unittest.TestCase):
+    """Study → break → study … until stop focus or the timer is closed; notify at each switch."""
+
+    def _wait(self, readings, secs=999):
+        import threading
+        from unittest import mock
+        from handlers import timers
+        seq = iter(readings)
+        with mock.patch.object(timers, "_FOCUS_POLL", 0.001), \
+             mock.patch.object(timers, "_focus_timer", lambda label: next(seq)):
+            return timers._focus_wait(threading.Event(), "Focus", secs)
+
+    def test_wait_follows_the_timer_window(self):
+        from handlers.timers import _UNKNOWN
+        live, done = {"label": "Focus", "done": False}, {"label": "Focus", "done": True}
+        self.assertEqual(self._wait([live, live, done]), "done")
+        self.assertEqual(self._wait([live, None, None]), "closed")
+        # a half-written state file or one missing read doesn't end focus mode
+        self.assertEqual(self._wait([live, _UNKNOWN, None, live, done]), "done")
+        # the window never showed the timer: go by the clock
+        self.assertEqual(self._wait([None] * 5, secs=0), "done")
+
+    def test_rounds_repeat_and_notify(self):
+        import threading
+        from unittest import mock
+        from handlers import timers
+        stop = threading.Event()
+        results = iter(["done", "done", "done", "stopped"])   # focus, break, focus, (stop)
+        sent, notes = [], []
+        with mock.patch.object(timers, "_focus_wait", lambda *a: next(results)), \
+             mock.patch.object(timers, "_timer_send", sent.append), \
+             mock.patch.object(timers, "speak"), \
+             mock.patch.object(timers.state, "notify", lambda t, m: notes.append(t)):
+            timers._focus_stop = stop
+            timers._focus_worker(stop, 1500, 300)
+        self.assertEqual(notes, ["Break time", "Break's over", "Break time"])
+        new = [c["label"] for c in sent if c["cmd"] == "timer"]
+        self.assertEqual(new, ["Break", "Focus", "Break"])
+
+    def test_closing_the_timer_ends_focus_mode(self):
+        import threading
+        import state
+        from unittest import mock
+        from handlers import timers
+        stop = threading.Event()
+        state.focus_session = True
+        try:
+            with mock.patch.object(timers, "_focus_wait", lambda *a: "closed"), \
+                 mock.patch.object(timers, "_timer_send"), \
+                 mock.patch.object(timers, "speak") as said:
+                timers._focus_stop = stop
+                timers._focus_worker(stop, 1500, 300)
+            self.assertFalse(state.focus_session)
+            self.assertTrue(stop.is_set())
+            self.assertIn("Focus mode stopped", said.call_args[0][0])
+        finally:
+            state.focus_session = False
+            timers._focus_stop = None
+
+
 class Catalog(unittest.TestCase):
     def test_every_documented_phrase_routes(self):
         import contextlib
@@ -1251,6 +1342,51 @@ class RoutePlausible(unittest.TestCase):
                            ("file location to", "show commands")):
             with self.subTest(heard=heard):
                 self.assertFalse(route_plausible(heard, cmd))
+
+    def test_real_sentences_trust_the_model(self):
+        """No shared word, but a full request: run it — unless it's a known fallback pick."""
+        from handlers.ai_handler import route_plausible
+        for heard, cmd in (("i need my web browser", "open brave"),
+                           ("launch the thing i chat with friends on", "open discord"),
+                           ("i want to study without distractions", "start a pomodoro")):
+            with self.subTest(heard=heard):
+                self.assertTrue(route_plausible(heard, cmd, parse_intent(cmd)[0]))
+        for heard, cmd in (("tell me something nice today", "show commands"),
+                           ("this song really sucks", "stop"),
+                           ("path to jarvis", "show commands")):
+            with self.subTest(heard=heard):
+                self.assertFalse(route_plausible(heard, cmd, parse_intent(cmd)[0]))
+
+    def test_missed_phrase_log(self):
+        import json
+        import tempfile
+        from unittest import mock
+        from handlers import ai_handler
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ai_misses.jsonl")
+            with mock.patch.object(ai_handler, "MISS_LOG", path), \
+                 mock.patch.object(ai_handler, "AI_MISS_LOG_MAX", 2):
+                ai_handler.log_miss("i need my web browser", "routed", "open brave")
+                ai_handler.log_miss("who wrote dune", "answered")
+                with open(path, encoding="utf-8") as f:
+                    rows = [json.loads(x) for x in f]
+                self.assertEqual(rows[0]["cmd"], "open brave")
+                self.assertEqual(rows[1]["kind"], "answered")
+                self.assertNotIn("cmd", rows[1])
+                for i in range(10):                     # trims to the newest lines
+                    ai_handler.log_miss(f"phrase number {i} " + "x" * 300, "answered")
+                with open(path, encoding="utf-8") as f:
+                    self.assertLessEqual(len(f.readlines()), 3)
+            with mock.patch.object(ai_handler, "MISS_LOG", path + "2"), \
+                 mock.patch.object(ai_handler, "AI_MISS_LOG", False):
+                ai_handler.log_miss("off means off", "answered")
+                self.assertFalse(os.path.exists(path + "2"))
+
+    def test_ai_cannot_end_the_evening(self):
+        from handlers.ai_handler import ROUTE_BLOCKED
+        for cmd in ("goodnight", "lock the pc", "turn off the monitors"):
+            with self.subTest(cmd=cmd):
+                self.assertIn(parse_intent(cmd)[0], ROUTE_BLOCKED)
 
 
 class SpotifySaveAndShuffle(unittest.TestCase):

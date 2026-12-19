@@ -459,8 +459,15 @@
   "check stopwatch"             Speaks elapsed time without stopping
   "reset stopwatch"             Clears the stopwatch
   "pause the timer"             Pauses running timers ("resume the timer")
-  "start a pomodoro"            25-min focus, then a 5-min break (long break
-                                every 4th); "focus for 45 minutes"; "stop focus"
+  "start a pomodoro"            25-min study, 5-min break (long break every 4th),
+                                then the next round starts by itself — on and on
+                                until "stop focus" or you close the timer.
+                                "focus for 45 minutes" sets the round length.
+                                A Windows notification + voice at every break and
+                                when it's over; pausing the timer pauses the round.
+                                Study time: games, Steam and gaming/racing/movie/
+                                anime modes are refused until it ends, and a game
+                                that's running (or starts) gets "close it?"
   "add 5 minutes to the timer"  Extends the one finishing soonest
   "lap" / "stopwatch lap"       Records a lap
 
@@ -835,11 +842,11 @@
   AI  —  fallback for anything not matched above
 ════════════════════════════════════════════════════════════════════
 
-  Any unrecognised question or request is sent to Ollama (llama3).
+  Any unrecognised question or request is sent to Ollama (llama3.1).
 
   Behaviour:
     ✓  Auto-starts Ollama if not running
-    ✓  Auto-pulls llama3 on first use  (one-time download)
+    ✓  Auto-pulls llama3.1 on first use  (one-time download)
 
 ════════════════════════════════════════════════════════════════════
   CONVERSATIONAL MODE  —  multi-turn chat without repeating "JARVIS"
@@ -903,7 +910,7 @@
   Optional (Discord voice channel):
     pip install pypresence
 
-  Ollama:        https://ollama.com  →  ollama pull llama3
+  Ollama:        https://ollama.com  →  ollama pull llama3.1:8b
                  (auto-started and auto-pulled by JARVIS if needed)
 
   SoundSwitch:   must be running in the system tray for audio switching

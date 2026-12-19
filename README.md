@@ -9,7 +9,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white" alt="Python 3.10">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white" alt="Windows 10 | 11">
-  <img src="https://img.shields.io/badge/AI-Ollama%20(llama3)-000000?logo=ollama&logoColor=white" alt="Ollama llama3">
+  <img src="https://img.shields.io/badge/AI-Ollama%20(llama3.1)-000000?logo=ollama&logoColor=white" alt="Ollama llama3.1">
   <img src="https://img.shields.io/badge/Voice-edge--tts-0A84FF" alt="edge-tts">
   <img src="https://img.shields.io/badge/APIs-free%2C%20no%20keys-3DFFB0" alt="Free APIs, no keys">
 </p>
@@ -172,7 +172,7 @@ JARVIS runs quietly in the Windows system tray and listens for its wake word. Sa
 
 ### AI fallback
 
-Anything that isn't a command is answered in character by **Ollama (llama3)** running
+Anything that isn't a command is answered in character by **Ollama (llama3.1)** running
 locally. Factual questions can optionally go to Wolfram|Alpha first if you add a free key.
 
 The complete phrase list is in [`docs/JARVIS_COMMANDS.txt`](docs/JARVIS_COMMANDS.txt).
@@ -266,7 +266,7 @@ py -3.10 -m pip install speechrecognition pyaudio pyttsx3 edge-tts pygame pystra
     spotipy shazamio pyaudiowpatch pypresence
 
 # AI model
-ollama pull llama3
+ollama pull llama3.1:8b
 ```
 
 `numpy` must stay below 2.0: the PyTorch build used for vocal removal crashes on numpy 2.

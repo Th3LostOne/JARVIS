@@ -152,7 +152,7 @@ CATEGORIES = [
         ("lap",                           "Record a stopwatch lap", "stopwatch"),
         ("pause the timer",               "Also: resume the timer", "timer_ctl"),
         ("add 5 minutes to the timer",    "Extend the running timer", "timer_ctl"),
-        ("start a pomodoro",              "25 min focus + break; \"focus for 45 minutes\", \"stop focus\"", "focus"),
+        ("start a pomodoro",              "25 min study + break, repeating until \"stop focus\" or you close the timer; games blocked", "focus"),
         ("record this lecture",           "Records what the PC plays; 'record this class from my mic' for the room", "lecture"),
         ("stop recording the lecture",    "Transcribe it locally + AI study notes → Documents\\JARVIS Lectures", "lecture"),
         ("open my lecture notes",         "Open the newest lecture transcript + summary", "lecture"),

@@ -121,7 +121,7 @@ class InstallerApp:
 
         self.var_ollama = tk.BooleanVar(value=True)
         tk.Checkbutton(
-            opts, text="Ollama  (local AI — llama3 auto-pulled on first use)",
+            opts, text="Ollama  (local AI — llama3.1 auto-pulled on first use)",
             variable=self.var_ollama,
             fg=WHITE, bg=BG_PANEL, selectcolor=BG,
             activebackground=BG_PANEL, activeforeground=WHITE,
@@ -308,7 +308,7 @@ def _install_ollama(log, tick):
         tick()
         log("Running Ollama installer...", "dim")
         subprocess.run([tmp], check=False)
-        log("✓  Ollama installed — llama3 will auto-pull on first JARVIS AI query", "ok")
+        log("✓  Ollama installed — llama3.1 will auto-pull on first JARVIS AI query", "ok")
         tick(2)
     except Exception as e:
         log(f"✗  Ollama download failed: {e}", "err")

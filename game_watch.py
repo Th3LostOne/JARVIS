@@ -53,6 +53,55 @@ def detect_game() -> str | None:
     return _steam_running_game()
 
 
+def _steam_game_dir(game: str) -> str | None:
+    """Install folder of a Steam game, from its appmanifest."""
+    import re
+    from config import steam_libraries
+    appid = STEAM_GAMES.get(game)
+    if not appid:
+        return None
+    for lib in steam_libraries():
+        apps = os.path.join(lib, "steamapps")
+        try:
+            with open(os.path.join(apps, f"appmanifest_{appid}.acf"),
+                      encoding="utf-8", errors="replace") as f:
+                m = re.search(r'"installdir"\s+"(.+?)"', f.read())
+        except OSError:
+            continue
+        if m:
+            return os.path.normcase(os.path.join(apps, "common", m.group(1)))
+    return None
+
+
+def close_game(game: str) -> bool:
+    """Close the running game (focus mode). Asks politely first, then forces.
+    True when none of its processes are left."""
+    import psutil
+    gdir = _steam_game_dir(game)
+    procs = []
+    for p in psutil.process_iter(["name", "exe"]):
+        name = (p.info.get("name") or "").lower().removesuffix(".exe")
+        exe = os.path.normcase(p.info.get("exe") or "")
+        if GAME_PROCS.get(name) == game or (gdir and exe.startswith(gdir + os.sep)):
+            procs.append(p)
+    if not procs:
+        return detect_game() != game
+    for p in procs:
+        try:
+            p.terminate()
+        except psutil.Error:
+            pass
+    _, alive = psutil.wait_procs(procs, timeout=8)
+    for p in alive:
+        try:
+            p.kill()
+        except psutil.Error:
+            pass
+    _, alive = psutil.wait_procs(alive, timeout=3)
+    log.info(f"Focus mode: closed {game} ({len(procs)} process(es), {len(alive)} left).")
+    return not alive
+
+
 def _touch_flag(game: str) -> None:
     try:
         with open(GAME_FLAG, "w", encoding="utf-8") as f:
@@ -95,6 +144,11 @@ def _on_start(game: str) -> None:
     state.game_active = game
     _touch_flag(game)
     log.info(f"🎮 Game started: {game} — holding reminders until it closes.")
+    if state.focus_session:
+        # Focus mode is for studying: no race setup, and offer to shut the game.
+        state.pending_action = {"kind": "close_game", "data": game, "at": time.time()}
+        speak(f"You're meant to be studying. Want me to close {game}? Say yes.")
+        return
     if game == IRACING:
         from handlers import racing
         racing.on_sim_start()
