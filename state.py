@@ -96,6 +96,23 @@ dictation = False
 quiz: dict | None = None
 
 
+# ── Windows notifications from the tray icon (set by tray.build_tray) ───────
+tray_icon = None
+
+
+def notify(title: str, text: str) -> bool:
+    """A Windows notification from JARVIS's tray icon. False if the tray isn't up."""
+    icon = tray_icon
+    if icon is None:
+        return False
+    try:
+        icon.notify(text, title)
+        return True
+    except Exception as e:
+        log.debug(f"Tray notification failed: {e}")
+        return False
+
+
 def say_or_hold(text: str) -> bool:
     """Queue `text` for after the game if one is running. True if held."""
     if game_active:

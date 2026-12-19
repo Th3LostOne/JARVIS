@@ -333,24 +333,101 @@ _focus_stop: threading.Event | None = None
 _focus_rounds = {"day": None, "n": 0}
 
 
+_FOCUS_POLL  = 2          # seconds between looks at the timer window
+_UNKNOWN = object()       # the timer window's state file was mid-write
+
+
+def _timer_app_running() -> bool:
+    try:
+        with open(_TIMER_PID) as f:
+            return _timer_pid_alive(int(f.read().strip()))
+    except (OSError, ValueError):
+        return False
+
+
+def _focus_timer(label: str) -> dict | None:
+    """The timer window's live (not finished) timer for `label`, else a finished one, else None.
+    None too when the window isn't running (its last state file would look live forever);
+    _UNKNOWN when the state file can't be read right now."""
+    if not _timer_app_running():
+        return None
+    try:
+        with open(_TIMER_STATE) as f:
+            timers = json.load(f).get("timers", [])
+    except (OSError, ValueError):
+        return _UNKNOWN
+    mine = [t for t in timers
+            if t.get("label") == label or str(t.get("label", "")).startswith(label + " (")]
+    return next((t for t in mine if not t.get("done")), mine[0] if mine else None)
+
+
+def _focus_wait(stop: threading.Event, label: str, secs: int) -> str:
+    """Wait out one Focus/Break round. Follows the timer window, so pausing the timer
+    there pauses the round. "done", "stopped" (stop focus / replaced), or "closed": you
+    closed that timer or the timer window."""
+    start, seen, missing = time.time(), False, 0
+    while not stop.wait(_FOCUS_POLL):
+        t = _focus_timer(label)
+        if t is _UNKNOWN:
+            continue
+        if t is not None and not t.get("done"):
+            seen, missing = True, 0
+            continue
+        if seen:
+            if t is not None:
+                return "done"
+            missing += 1
+            if missing >= 2:                 # gone twice in a row, not a blip
+                return "closed"
+            continue
+        if time.time() - start >= secs:      # the window never showed it: go by the clock
+            return "done"
+    return "stopped"
+
+
+def _focus_end(stop: threading.Event, why: str) -> None:
+    if _focus_stop is not stop:
+        return                               # a newer session has taken over
+    stop.set()
+    state.focus_session = False              # games allowed again
+    for label in ("Focus", "Break"):
+        _timer_send({"cmd": "cancel_timer", "label": label})
+    log.info(f"Focus mode ended ({why}).")
+    speak("Focus mode stopped. Nice work." if why == "closed" else "Focus mode stopped.")
+
+
 def _focus_worker(stop: threading.Event, focus_secs: int, break_secs: int) -> None:
-    if stop.wait(focus_secs):
-        return
-    today = datetime.date.today()
-    if _focus_rounds["day"] != today:
-        _focus_rounds.update(day=today, n=0)
-    _focus_rounds["n"] += 1
-    n = _focus_rounds["n"]
-    long_break = n % 4 == 0
-    brk = max(break_secs, 15 * 60) if long_break else break_secs
-    tally = f"That's {n} focus sessions today. " if n > 1 else ""
-    speak(f"Focus session done. {tally}Take a {brk // 60}-minute {'long ' * long_break}break.")
-    _timer_send({"cmd": "timer", "label": "Break", "secs": brk})
-    if stop.wait(brk):
-        return
-    if _focus_stop is stop:
-        state.focus_session = False                         # session over: games allowed again
-    speak("Break's over. Say start a focus session when you're ready for another round.")
+    """Study → break → study … until "stop focus" or you close the timer."""
+    while True:
+        r = _focus_wait(stop, "Focus", focus_secs)
+        if r != "done":
+            if r == "closed":
+                _focus_end(stop, r)
+            return
+        today = datetime.date.today()
+        if _focus_rounds["day"] != today:
+            _focus_rounds.update(day=today, n=0)
+        _focus_rounds["n"] += 1
+        n = _focus_rounds["n"]
+        long_break = n % 4 == 0
+        brk = max(break_secs, 15 * 60) if long_break else break_secs
+        tally = f"That's {n} focus sessions today. " if n > 1 else ""
+        msg = f"Study round done. {tally}Take a {brk // 60}-minute {'long ' * long_break}break."
+        state.notify("Break time", msg)
+        speak(msg)
+        _timer_send({"cmd": "cancel_timer", "label": "Focus"})      # clear the finished card
+        _timer_send({"cmd": "timer", "label": "Break", "secs": brk})
+        r = _focus_wait(stop, "Break", brk)
+        if r != "done":
+            if r == "closed":
+                _focus_end(stop, r)
+            return
+        msg = (f"Break's over. Round {n + 1}: {_spoken_duration(focus_secs)} of study. "
+               "Say stop focus to finish.")
+        state.notify("Break's over", msg)
+        speak(msg)
+        _timer_send({"cmd": "cancel_timer", "label": "Break"})
+        _timer_send({"cmd": "timer", "label": "Focus", "secs": focus_secs})
 
 
 def _offer_close_game() -> None:
@@ -375,10 +452,10 @@ def handle_focus(action: str = "start", minutes: int | None = None) -> None:
         speak("Focus session stopped.")
         log.info("Focus session stopped.")
         return
-    if _focus_stop is not None and not _focus_stop.is_set():
-        _focus_stop.set()                                   # replace the running one
-        _timer_send({"cmd": "cancel_timer", "label": "Focus"})
-        _timer_send({"cmd": "cancel_timer", "label": "Break"})
+    if _focus_stop is not None:
+        _focus_stop.set()                                   # replace a running one
+    for label in ("Focus", "Break"):                        # and clear finished cards
+        _timer_send({"cmd": "cancel_timer", "label": label})
     mins = max(1, min(int(minutes or 25), 180))
     brk = 5 * 60 if mins <= 30 else 10 * 60
     _focus_stop = threading.Event()
@@ -386,7 +463,7 @@ def handle_focus(action: str = "start", minutes: int | None = None) -> None:
     _timer_send({"cmd": "timer", "label": "Focus", "secs": mins * 60})
     threading.Thread(target=_focus_worker, args=(_focus_stop, mins * 60, brk),
                      name="focus-session", daemon=True).start()
-    speak(f"Study time: {_spoken_duration(mins * 60)}, then a {brk // 60}-minute break. "
-          "Games are off until then.")
+    speak(f"Study time: {_spoken_duration(mins * 60)} rounds with {brk // 60}-minute breaks, "
+          "until you say stop focus or close the timer. Games are off till then.")
     _offer_close_game()
     log.info(f"Focus session: {mins} min")

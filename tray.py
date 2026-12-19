@@ -15,6 +15,7 @@ from tts import speak
 from handlers import process_command
 from handlers.ai_handler import _ensure_ollama
 import hud_bridge
+import state
 
 log = logging.getLogger("JARVIS")
 
@@ -158,4 +159,5 @@ def build_tray(on_ready=None) -> pystray.Icon:
     )
     tray = pystray.Icon("JARVIS", make_icon(), "JARVIS \u2014 Listening", menu)
     tray._jarvis_setup = _setup
+    state.tray_icon = tray                      # state.notify() shows Windows notifications
     return tray

@@ -307,6 +307,66 @@ class FocusMode(unittest.TestCase):
             state.focus_session = False
 
 
+class FocusLoop(unittest.TestCase):
+    """Study → break → study … until stop focus or the timer is closed; notify at each switch."""
+
+    def _wait(self, readings, secs=999):
+        import threading
+        from unittest import mock
+        from handlers import timers
+        seq = iter(readings)
+        with mock.patch.object(timers, "_FOCUS_POLL", 0.001), \
+             mock.patch.object(timers, "_focus_timer", lambda label: next(seq)):
+            return timers._focus_wait(threading.Event(), "Focus", secs)
+
+    def test_wait_follows_the_timer_window(self):
+        from handlers.timers import _UNKNOWN
+        live, done = {"label": "Focus", "done": False}, {"label": "Focus", "done": True}
+        self.assertEqual(self._wait([live, live, done]), "done")
+        self.assertEqual(self._wait([live, None, None]), "closed")
+        # a half-written state file or one missing read doesn't end focus mode
+        self.assertEqual(self._wait([live, _UNKNOWN, None, live, done]), "done")
+        # the window never showed the timer: go by the clock
+        self.assertEqual(self._wait([None] * 5, secs=0), "done")
+
+    def test_rounds_repeat_and_notify(self):
+        import threading
+        from unittest import mock
+        from handlers import timers
+        stop = threading.Event()
+        results = iter(["done", "done", "done", "stopped"])   # focus, break, focus, (stop)
+        sent, notes = [], []
+        with mock.patch.object(timers, "_focus_wait", lambda *a: next(results)), \
+             mock.patch.object(timers, "_timer_send", sent.append), \
+             mock.patch.object(timers, "speak"), \
+             mock.patch.object(timers.state, "notify", lambda t, m: notes.append(t)):
+            timers._focus_stop = stop
+            timers._focus_worker(stop, 1500, 300)
+        self.assertEqual(notes, ["Break time", "Break's over", "Break time"])
+        new = [c["label"] for c in sent if c["cmd"] == "timer"]
+        self.assertEqual(new, ["Break", "Focus", "Break"])
+
+    def test_closing_the_timer_ends_focus_mode(self):
+        import threading
+        import state
+        from unittest import mock
+        from handlers import timers
+        stop = threading.Event()
+        state.focus_session = True
+        try:
+            with mock.patch.object(timers, "_focus_wait", lambda *a: "closed"), \
+                 mock.patch.object(timers, "_timer_send"), \
+                 mock.patch.object(timers, "speak") as said:
+                timers._focus_stop = stop
+                timers._focus_worker(stop, 1500, 300)
+            self.assertFalse(state.focus_session)
+            self.assertTrue(stop.is_set())
+            self.assertIn("Focus mode stopped", said.call_args[0][0])
+        finally:
+            state.focus_session = False
+            timers._focus_stop = None
+
+
 class Catalog(unittest.TestCase):
     def test_every_documented_phrase_routes(self):
         import contextlib
@@ -1296,6 +1356,31 @@ class RoutePlausible(unittest.TestCase):
                            ("path to jarvis", "show commands")):
             with self.subTest(heard=heard):
                 self.assertFalse(route_plausible(heard, cmd, parse_intent(cmd)[0]))
+
+    def test_missed_phrase_log(self):
+        import json
+        import tempfile
+        from unittest import mock
+        from handlers import ai_handler
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ai_misses.jsonl")
+            with mock.patch.object(ai_handler, "MISS_LOG", path), \
+                 mock.patch.object(ai_handler, "AI_MISS_LOG_MAX", 2):
+                ai_handler.log_miss("i need my web browser", "routed", "open brave")
+                ai_handler.log_miss("who wrote dune", "answered")
+                with open(path, encoding="utf-8") as f:
+                    rows = [json.loads(x) for x in f]
+                self.assertEqual(rows[0]["cmd"], "open brave")
+                self.assertEqual(rows[1]["kind"], "answered")
+                self.assertNotIn("cmd", rows[1])
+                for i in range(10):                     # trims to the newest lines
+                    ai_handler.log_miss(f"phrase number {i} " + "x" * 300, "answered")
+                with open(path, encoding="utf-8") as f:
+                    self.assertLessEqual(len(f.readlines()), 3)
+            with mock.patch.object(ai_handler, "MISS_LOG", path + "2"), \
+                 mock.patch.object(ai_handler, "AI_MISS_LOG", False):
+                ai_handler.log_miss("off means off", "answered")
+                self.assertFalse(os.path.exists(path + "2"))
 
     def test_ai_cannot_end_the_evening(self):
         from handlers.ai_handler import ROUTE_BLOCKED

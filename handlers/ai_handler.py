@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import subprocess
+import threading
 import time
 
 import requests
@@ -12,12 +13,44 @@ import requests
 from logging_config import _NO_WINDOW
 from config import (
     OLLAMA_URL, OLLAMA_CHAT_URL, OLLAMA_MODEL, OLLAMA_HOST, OLLAMA_KEEP_ALIVE,
-    OLLAMA_ROUTE_TEMPERATURE,
+    OLLAMA_ROUTE_TEMPERATURE, AI_MISS_LOG, AI_MISS_LOG_MAX,
     WOLFRAM_APP_ID, TEMP_UNIT,
 )
+from paths import data as _data_path
 from tts import speak, _ai_cancelled
 
 log = logging.getLogger("JARVIS")
+
+# ── Missed-phrase log ─────────────────────────────────────────────────────────
+# One JSON line per phrase the parser sent to the AI:
+#   routed   — the AI ran it as `cmd` (a parser rule could catch it directly)
+#   refused  — the AI picked `cmd` but JARVIS wouldn't run it (blocked / filtered / unknown)
+#   answered — the AI answered it as conversation (a real question, or a missed command)
+# Only what was heard and the command picked; the AI's answers are never stored.
+MISS_LOG = _data_path("ai_misses.jsonl")
+_miss_lock = threading.Lock()
+
+
+def log_miss(heard: str, kind: str, cmd: str | None = None) -> None:
+    if not AI_MISS_LOG or not heard.strip():
+        return
+    entry = {"t": datetime.datetime.now().isoformat(timespec="seconds"), "kind": kind,
+             "heard": heard.strip(), "model": OLLAMA_MODEL}
+    if cmd:
+        entry["cmd"] = cmd
+    try:
+        with _miss_lock:
+            with open(MISS_LOG, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            if os.path.getsize(MISS_LOG) > AI_MISS_LOG_MAX * 400:     # trim now and then
+                with open(MISS_LOG, encoding="utf-8") as f:
+                    lines = f.readlines()[-AI_MISS_LOG_MAX:]
+                tmp = MISS_LOG + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.writelines(lines)
+                os.replace(tmp, MISS_LOG)
+    except OSError as e:
+        log.debug(f"Missed-phrase log write failed: {e}")
 
 _SYSTEM_PROMPT_BASE = (
     "You are JARVIS, a helpful voice assistant. Reply in 1-2 sentences maximum. "
