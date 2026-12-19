@@ -410,7 +410,7 @@ def _dispatch(text: str, intent: str, args: list) -> None:
                 _say_answer(args[0], reply)
             else:
                 routed, *rargs = parse_intent(cmd)
-                if routed in ROUTE_BLOCKED or not route_plausible(text, cmd):
+                if routed in ROUTE_BLOCKED or not route_plausible(text, cmd, routed):
                     log.info(f"AI suggested {cmd!r} → {routed} for {text!r}; not running it.")
                     speak("Didn't catch that.")
                 else:

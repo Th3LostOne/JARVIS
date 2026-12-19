@@ -838,11 +838,11 @@
   AI  —  fallback for anything not matched above
 ════════════════════════════════════════════════════════════════════
 
-  Any unrecognised question or request is sent to Ollama (llama3).
+  Any unrecognised question or request is sent to Ollama (llama3.1).
 
   Behaviour:
     ✓  Auto-starts Ollama if not running
-    ✓  Auto-pulls llama3 on first use  (one-time download)
+    ✓  Auto-pulls llama3.1 on first use  (one-time download)
 
 ════════════════════════════════════════════════════════════════════
   CONVERSATIONAL MODE  —  multi-turn chat without repeating "JARVIS"
@@ -906,7 +906,7 @@
   Optional (Discord voice channel):
     pip install pypresence
 
-  Ollama:        https://ollama.com  →  ollama pull llama3
+  Ollama:        https://ollama.com  →  ollama pull llama3.1:8b
                  (auto-started and auto-pulled by JARVIS if needed)
 
   SoundSwitch:   must be running in the system tray for audio switching

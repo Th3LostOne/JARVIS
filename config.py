@@ -32,8 +32,9 @@ def _secret(name: str, optional: bool = False) -> str:
 OLLAMA_HOST     = "http://127.0.0.1:11434"
 OLLAMA_URL      = f"{OLLAMA_HOST}/api/generate"
 OLLAMA_CHAT_URL = f"{OLLAMA_HOST}/api/chat"
-OLLAMA_MODEL    = "llama3"
-OLLAMA_WARM_AT_START = False  # True: load llama3 at startup (first answer faster, ~5 GB held for 10 min)
+OLLAMA_MODEL    = "llama3.1:8b"   # beat llama3 at command routing in benchmarks; ~5.3 GB VRAM
+OLLAMA_ROUTE_TEMPERATURE = 0.3    # fallback questions (command routing): lower = more consistent picks
+OLLAMA_WARM_AT_START = False  # True: load the model at startup (first answer faster, ~5 GB held for 10 min)
 OLLAMA_KEEP_ALIVE = "10m"    # unload after 10 min idle (frees ~4.5 GB RAM); cold load is ~6 s
 
 # ── Wake word / TTS ───────────────────────────────────────────────────────────

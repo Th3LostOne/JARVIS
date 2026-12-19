@@ -1283,6 +1283,26 @@ class RoutePlausible(unittest.TestCase):
             with self.subTest(heard=heard):
                 self.assertFalse(route_plausible(heard, cmd))
 
+    def test_real_sentences_trust_the_model(self):
+        """No shared word, but a full request: run it — unless it's a known fallback pick."""
+        from handlers.ai_handler import route_plausible
+        for heard, cmd in (("i need my web browser", "open brave"),
+                           ("launch the thing i chat with friends on", "open discord"),
+                           ("i want to study without distractions", "start a pomodoro")):
+            with self.subTest(heard=heard):
+                self.assertTrue(route_plausible(heard, cmd, parse_intent(cmd)[0]))
+        for heard, cmd in (("tell me something nice today", "show commands"),
+                           ("this song really sucks", "stop"),
+                           ("path to jarvis", "show commands")):
+            with self.subTest(heard=heard):
+                self.assertFalse(route_plausible(heard, cmd, parse_intent(cmd)[0]))
+
+    def test_ai_cannot_end_the_evening(self):
+        from handlers.ai_handler import ROUTE_BLOCKED
+        for cmd in ("goodnight", "lock the pc", "turn off the monitors"):
+            with self.subTest(cmd=cmd):
+                self.assertIn(parse_intent(cmd)[0], ROUTE_BLOCKED)
+
 
 class SpotifySaveAndShuffle(unittest.TestCase):
     def test_save_phrases(self):
