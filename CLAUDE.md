@@ -228,7 +228,9 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
   + what was said (`_dispatch(heard=)`, `state.spoken_n`). Recording only the catalog phrase made the AI
   repeat the first sum for every "how about 30 an hour". A `CMD:` that doesn't parse (made-up command)
   is re-asked as a plain question (`invented` in the log). Cut-off phrases ("…c-") never run a guess.
-- **Pay maths** (`wage`, `misc.handle_wage`): exact, never the AI; follow-ups reuse `state.last_wage`.
+- **Pay maths** (`wage`, `misc.handle_wage`): exact, never the AI; follow-ups ("how about 30 an hour",
+  "what's monthly", "how about 35 hours a week") reuse `state.last_wage`. A full new question (amount +
+  period) starts again at 40 h/week.
 - **Main files** (`files.PINS_FILE` = `file_pins.json` in DATA_DIR, never the repo — it holds personal
   paths): "make that my main resume" pins `last_found`; `find_files` puts the pin first. `pin_key` folds
   cv/résumé into "resume". "open my resume" = find + open in one go.

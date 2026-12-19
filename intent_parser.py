@@ -1267,12 +1267,22 @@ _WAGE_YEARLY = re.compile(_WAGE_AMT + r"(?:(?:a|per|/)\s*year|annually|yearly|sa
                           r"|salary\s+of\s+" + _WAGE_AMT)
 _WAGE_PERIOD = (("year", r"year|yearly|annual|annually|salary|a\s+yr"), ("month", r"month|monthly"),
                 ("week", r"week|weekly|paycheck"), ("day", r"day|daily"), ("hour", r"hour|hourly"))
-_WAGE_HOURS = re.compile(r"(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)\s+(?:a|per|each|every)\s+week")
+_WAGE_HOURS = re.compile(r"(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)\s+(?:a|per|each|every|in\s+a)\s+week")
+_WAGE_LEAD = (r"(?:(?:and|so|ok|okay|but)\s+)?(?:(?:how|what)\s+about|what\s+if(?:\s+(?:i|it's|it\s+is|it\s+was))?"
+              r"(?:\s+(?:work|worked|did|do|only\s+work|only\s+worked))?|if\s+i\s+(?:work|worked)|make\s+it|change\s+it\s+to"
+              r"|i\s+(?:work|only\s+work)|with|at)")
+# "how about 35 hours a week" / "make it 30 hours": same pay, new hours
+_WAGE_HOURS_ONLY = re.compile(_WAGE_LEAD + r"\s+(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)(?:\s+(?:a|per|each|every|in\s+a)\s+week)?"
+                              r"(?:\s+instead)?|(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)\s+(?:a|per)\s+week(?:\s+instead)?")
 
 
 def _wage_request(t: str):
     """('wage', amount, 'hour'|'year', target period or None, hours a week or None)."""
     t = _digits(t.replace(",", ""))
+    h = _WAGE_HOURS_ONLY.fullmatch(t)
+    if h:
+        hrs = float(h.group(1) or h.group(2))
+        return ("wage", None, None, None, hrs) if 0 < hrs <= 100 else None
     hours = _WAGE_HOURS.search(t)
     hours = float(hours.group(1)) if hours else None
     rest = _WAGE_HOURS.sub(" ", t)
@@ -1281,9 +1291,10 @@ def _wage_request(t: str):
         m, unit = _WAGE_YEARLY.search(rest), "year"
     if not m:
         # "what about monthly" / "and per week" after a pay question: same amount, new period
-        f = re.fullmatch(r"(?:(?:and|so|ok|okay)\s+)?(?:(?:how|what)\s+about\s+)?(?:per\s+|a\s+|an\s+|by\s+the\s+|each\s+)?"
+        f = re.fullmatch(r"(?:(?:and|so|ok|okay|but)\s+)?(?:(?:how|what)\s+about\s+|what(?:'s|\s+is)\s+(?:that\s+|it\s+)?"
+                         r"|what\s+would\s+(?:that|it)\s+be\s+)?(?:per\s+|a\s+|an\s+|by\s+the\s+|each\s+|in\s+a\s+)?"
                          r"(year|yearly|annually|month|monthly|week|weekly|day|daily|hour|hourly)", rest.strip())
-        if f and (rest.strip().split()[0] in ("and", "so", "ok", "okay", "how", "what")):
+        if f and (rest.strip().split()[0] in ("and", "so", "ok", "okay", "but", "how", "what", "what's")):
             word = f.group(1)
             period = next(p for p, rx in _WAGE_PERIOD if re.fullmatch(rx, word))
             return ("wage", None, None, period, hours)
@@ -1292,10 +1303,12 @@ def _wage_request(t: str):
     amount = float(num.replace(",", ".")) * (1000 if mult else 1)
     others = rest[:m.start()] + " " + rest[m.end():]
     period = next((p for p, rx in _WAGE_PERIOD if p != unit and re.search(rf"\b(?:{rx})\b", others)), None)
-    follow_up = re.fullmatch(r"(?:and|so|ok|okay)?\s*(?:how|what)\s+about\s+.+|and\s+.+|(?:at|for)\s+.+", rest.strip())
+    follow_up = re.fullmatch(r"(?:and|so|ok|okay)?\s*(?:how|what)\s+(?:about|for)\s+.+|and\s+.+|(?:at|for)\s+.+", rest.strip())
+    if period is None and hours is not None:
+        return ("wage", amount, unit, None, hours)   # "35 an hour at 30 hours a week"
     if period is None and not follow_up:
         return None                     # "i get paid 20 an hour" alone isn't a question
-    if period is None and not re.fullmatch(r"(?:(?:and|so|ok|okay)\s+)?(?:(?:how|what)\s+about|at|for)?\s*"
+    if period is None and not re.fullmatch(r"(?:(?:and|so|ok|okay)\s+)?(?:(?:how|what)\s+(?:about|for)|at|for)?\s*"
                                            + _WAGE_AMT + r"\S*(?:\s+\S+){0,3}", rest.strip()):
         return None
     return ("wage", amount, unit, period, hours)

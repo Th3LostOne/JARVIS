@@ -2068,6 +2068,31 @@ class PayMaths(unittest.TestCase):
                                 "$60,000 a year is about $28.85 an hour, at 40 hours a week."])
         state.last_wage = None
 
+    def test_changing_hours(self):
+        from unittest import mock
+        from handlers import misc
+        import state
+        for p, hrs in (("how about 35 hours a week", 35.0), ("make it 30 hours", 30.0),
+                       ("what if i worked 45 hours a week", 45.0)):
+            with self.subTest(phrase=p):
+                self.assertEqual(parse_intent(p), ("wage", None, None, None, hrs))
+        self.assertEqual(parse_intent("what's monthly"), ("wage", None, None, "month", None))
+        self.assertEqual(parse_intent("35 an hour at 30 hours a week"), ("wage", 35.0, "hour", None, 30.0))
+        said = []
+        state.last_wage = None
+        with mock.patch.object(misc, "speak", said.append):
+            misc.handle_wage(35.0, "hour", "year", None)
+            misc.handle_wage(None, None, None, 35.0)        # how about 35 hours a week
+            misc.handle_wage(None, None, "month", None)     # what about monthly — keeps 35 h
+            misc.handle_wage(30.0, "hour", None, None)      # how about 30 an hour — keeps 35 h, monthly
+            misc.handle_wage(60000.0, "year", "hour", None)  # a new question: back to 40 h
+        self.assertEqual(said, ["$35 an hour is about $72,800 a year, at 40 hours a week.",
+                                "$35 an hour at 35 hours a week is about $63,700 a year, or $5,308 a month.",
+                                "$35 an hour is about $5,308 a month, at 35 hours a week.",
+                                "$30 an hour is about $4,550 a month, at 35 hours a week.",
+                                "$60,000 a year is about $28.85 an hour, at 40 hours a week."])
+        state.last_wage = None
+
 
 class RoutedFollowUps(unittest.TestCase):
     """An AI-routed command keeps your words + what was run in the follow-up history

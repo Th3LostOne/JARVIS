@@ -454,7 +454,10 @@ def wage(amount: float, unit: str, period: str, hours: float) -> float:
 
 def handle_wage(amount: float | None, unit: str | None, period: str | None, hours: float | None) -> None:
     last = state.last_wage or {}
-    if amount is None:                          # "what about monthly": the last amount again
+    new_hours = hours is not None and period is None   # "how about 35 hours a week"
+    if amount is not None and period is not None:      # a new question, not a follow-up:
+        last = {}                                       # 40 h/week unless it says otherwise
+    if amount is None:                          # a follow-up: the last pay again
         if not last.get("amount"):
             speak("Which pay? Say something like 35 an hour monthly.")
             return
@@ -463,11 +466,17 @@ def handle_wage(amount: float | None, unit: str | None, period: str | None, hour
         period = last.get("period") if last.get("unit", "hour") == unit else None
         period = period or ("year" if unit == "hour" else "hour")
     if hours is None:
-        hours = last.get("hours") or _WAGE_DEFAULT_HOURS
+        hours = last.get("hours") or _WAGE_DEFAULT_HOURS     # changed hours stick for follow-ups
     if period == unit:
         period = "year" if unit == "hour" else "hour"
     state.last_wage = {"period": period, "hours": hours, "unit": unit, "amount": amount}
-    result = wage(amount, unit, period, hours)
     per = {"hour": "an hour", "day": "a day", "week": "a week", "month": "a month", "year": "a year"}
     hrs = f"{hours:g}"
+    if new_hours and unit == "hour":
+        # New hours change every total: give the year and the month together.
+        y, m = wage(amount, unit, "year", hours), wage(amount, unit, "month", hours)
+        speak(f"{_money(amount)} an hour at {hrs} hours a week is about {_money(y)} a year, "
+              f"or {_money(m)} a month.")
+        return
+    result = wage(amount, unit, period, hours)
     speak(f"{_money(amount)} {per[unit]} is about {_money(result)} {per[period]}, at {hrs} hours a week.")
