@@ -1573,6 +1573,26 @@ class NewMessages(unittest.TestCase):
         self.assertIn("No new messages on WhatsApp", text)
         self.assertIn("2 unread chats", text)
 
+    def test_reply_alert(self):
+        from handlers import inbox
+        inbox._awaiting.clear()
+        sent = time.time()
+        inbox.await_reply("discord", "Alex", "alex")
+        msg = lambda i, app, title, t, server=False: {"id": i, "app": app, "title": title,
+                                                      "body": "yeah 9pm", "time": t, "server": server}
+        # older message, other app, other person, server message: no alert
+        self.assertEqual(inbox.reply_alerts([msg(1, "discord", "Alex", sent - 600),
+                                             msg(2, "whatsapp", "Alex", sent + 5),
+                                             msg(3, "discord", "Sam", sent + 5),
+                                             msg(4, "discord", "Alex (#general, Club)", sent + 5, True)],
+                                            sent + 6), [])
+        alerts = inbox.reply_alerts([msg(5, "discord", "alex", sent + 30)], sent + 31)
+        self.assertEqual([line for _, line in alerts], ["alex replied on Discord: yeah 9pm"])
+        self.assertEqual(inbox.reply_alerts([msg(6, "discord", "Alex", sent + 40)], sent + 41), [])  # once
+        inbox.await_reply("whatsapp", "Mum")
+        self.assertEqual(inbox.reply_alerts([msg(7, "whatsapp", "Mum", time.time() + 1)],
+                                            time.time() + inbox.REPLY_WATCH_S + 10), [])          # expired
+
 
 class OwnPlaylistGuess(unittest.TestCase):
     def test_high_means_hype(self):

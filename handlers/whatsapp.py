@@ -371,6 +371,8 @@ def handle_send_pending(confirm: bool = True) -> None:
                             time.sleep(0.3)
                             outcome = f"Sent to {pending['to']}."
                             log.info("WhatsApp: message sent.")
+                            from handlers import inbox    # lazy: handlers don't import each other at load
+                            inbox.await_reply("whatsapp", pending.get("chat") or pending["to"], pending["to"])
         speak(outcome)
     except Exception as e:
         log.warning(f"WhatsApp send failed: {type(e).__name__}: {e}")

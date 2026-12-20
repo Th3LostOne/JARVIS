@@ -158,7 +158,7 @@ def handle_discord_message(target: str, text: str | None) -> None:
         speak(f"Here's your chat with {label}.")
         return
     shown = chat_from_title(after) or label
-    state.pending_message = {"app": "discord", "to": shown, "text": text,
+    state.pending_message = {"app": "discord", "to": shown, "label": label, "text": text,
                              "title": after, "at": time.time()}
     speak(f"Discord message to {shown}: {text}. Say send it, or cancel.")
     log.info(f"Discord draft to {label} ({len(text)} chars) — awaiting confirmation.")
@@ -196,6 +196,8 @@ def handle_discord_send_pending(confirm: bool = True) -> None:
         speak(f"Sent to {pending['to']}." if confirm else "Okay, deleted it.")
         if confirm:
             log.info(f"Discord: sent to {pending['to']}.")
+            from handlers import inbox            # lazy: handlers don't import each other at load
+            inbox.await_reply("discord", pending["to"], pending.get("label", ""))
     except Exception as e:
         log.warning(f"Discord send failed: {type(e).__name__}: {e}")
         speak("Something went wrong sending that. The draft is still in Discord.")

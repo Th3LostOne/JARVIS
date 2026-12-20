@@ -73,7 +73,8 @@ Jarvis/
 │   │                      #   chats via UI Automation, verify the chat header; sent only on "send it"
 │   ├── discord_msg.py     # Discord DMs/channels via the app's Ctrl+K switcher; draft, sent only on "send it"
 │   ├── inbox.py           # "any new messages": Discord/WhatsApp toasts from wpndatabase.db (read-only),
-│   │                      #   message-watch thread buffers them in memory only; text never logged
+│   │                      #   message-watch thread buffers them in memory only; text never logged;
+│   │                      #   after "send it", announces the recipient's reply (await_reply, 3 h)
 │   ├── morse.py           # "translate X to morse" / "decode dot dash…" → morse_app.py window + beeps
 │   ├── memory.py          # personal facts ("remember my X is Y"); recall hooked into the AI fallback
 │   ├── racing.py          # race setup/restore (RACE_* in config) + live iRacing info (pyirsdk)

@@ -11,6 +11,10 @@ every POLL seconds, so a message still counts after its pop-up is cleared from t
 notification centre. Memory only: never written to disk, gone when JARVIS exits,
 and message text is never logged. Other apps' notifications are never read.
 
+Reply alerts: after you send someone a message through JARVIS ("send it"), the same
+thread watches for their answer for REPLY_WATCH_S and says "Alex replied on Discord: …"
+(held during a game, a card in quiet mode). One alert per message sent.
+
 Only works while the apps' notifications are on (Discord also skips its pop-up while
 you're looking at Discord). WhatsApp withdraws a chat's notifications once you read
 it — that's treated as read here too.
@@ -36,6 +40,8 @@ _FILETIME_EPOCH = 11644473600    # seconds from 1601-01-01 to 1970-01-01
 _LABEL = {"whatsapp": "WhatsApp", "discord": "Discord"}
 _buffer: dict = {}               # notification id → message dict
 _reported: set = set()           # ids already read out
+_awaiting: dict = {}             # (app, normalised name) → {"name", "since"}: replies wanted
+REPLY_WATCH_S = 3 * 3600
 _lock = threading.Lock()
 
 
@@ -64,6 +70,37 @@ def parse_toast(xml: bytes | str) -> tuple[str, str] | None:
 def is_server_message(app: str, title: str) -> bool:
     """Discord titles server messages "name (#channel, Server)"; DMs are just the name."""
     return app == "discord" and bool(re.search(r"\(#", title))
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+def await_reply(app: str, *names: str) -> None:
+    """Announce the next message from this person / chat (any of `names`, as JARVIS knows them)."""
+    now = time.time()
+    with _lock:
+        for n in {_norm(n) for n in names if _norm(n)}:
+            _awaiting[(app, n)] = {"name": names[0], "since": now}
+
+
+def reply_alerts(fresh: list, now: float | None = None) -> list:
+    """Messages in `fresh` that answer a watched chat → [(message, spoken line)]; stops those watches."""
+    now = now or time.time()
+    out = []
+    with _lock:
+        for key in [k for k, w in _awaiting.items() if now - w["since"] > REPLY_WATCH_S]:
+            _awaiting.pop(key)
+        for m in sorted(fresh, key=lambda m: m["time"]):
+            w = _awaiting.get((m["app"], _norm(m["title"])))
+            if m["server"] or not w or m["time"] < w["since"] - 5:
+                continue
+            for key in [k for k, v in _awaiting.items() if v is w]:
+                _awaiting.pop(key)
+            body = _clip(m["body"], 200)
+            out.append((m, f"{m['title']} replied on {_LABEL[m['app']]}"
+                           + (f": {body}" if body else ".")))
+    return out
 
 
 def _connect():
@@ -106,9 +143,12 @@ def _refresh() -> dict:
     """Merge the database into the buffer; returns the badge counts."""
     current, badges = _read_db()
     now = time.time()
+    fresh = []
     with _lock:
         for nid, m in current.items():
-            _buffer.setdefault(nid, m)
+            if nid not in _buffer:
+                _buffer[nid] = m
+                fresh.append(m)
         for nid in list(_buffer):
             m = _buffer[nid]
             gone = nid not in current
@@ -116,7 +156,20 @@ def _refresh() -> dict:
                 # WhatsApp withdraws notifications for chats you've opened: read already.
                 _buffer.pop(nid)
                 _reported.discard(nid)
+    if fresh and _awaiting:
+        _announce(reply_alerts(fresh, now))
     return badges
+
+
+def _announce(alerts: list) -> None:
+    import state
+    for m, line in alerts:
+        with _lock:
+            _reported.add(m["id"])          # "any new messages" won't read it out again
+        log.info(f"Reply alert ({m['app']}).")     # no names or text in the log
+        if not state.say_or_hold(line):
+            show_or_say(line, {"title": "Reply", "subtitle": f"{m['title']} · {_LABEL[m['app']]}",
+                               "text": line, "big": _clip(m["body"], 80) or "…"})
 
 
 def _loop() -> None:
