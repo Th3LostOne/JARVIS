@@ -7,7 +7,8 @@ the web (handlers.info._home_location: HOME_CITY or ipinfo), and it is cached in
 
 Config: PRAYER_METHOD (ISNA, MWL, Egypt, Makkah, Karachi, Tehran, Jafari),
 PRAYER_ASR ("standard" or "hanafi"), PRAYER_REMIND_BEFORE (minutes, 0 = off),
-PRAYER_PAUSE_MUSIC (pause Spotify — only music, never a video — when a prayer begins).
+PRAYER_LOCATION / PRAYER_OFFSETS (local_secrets.py: fixed city, minutes per prayer to
+match a mosque's timetable), PRAYER_PAUSE_MUSIC (pause Spotify — only music, never a video — when a prayer begins).
 """
 import datetime
 import json
@@ -120,13 +121,18 @@ def calc_times(day: datetime.date, lat: float, lon: float, tz_hours: float,
     return out
 
 
-def times_for(day: datetime.date, loc: dict, method: str, asr: str) -> dict:
-    """{name: aware local datetime} for one day, rounded to the minute."""
+def times_for(day: datetime.date, loc: dict, method: str, asr: str, offsets: dict | None = None) -> dict:
+    """{name: aware local datetime} for one day, rounded to the minute. `offsets` (minutes per
+    prayer, default PRAYER_OFFSETS) shift the result to match a mosque's own timetable."""
+    if offsets is None:
+        from config import PRAYER_OFFSETS
+        offsets = PRAYER_OFFSETS
     noon = datetime.datetime.combine(day, datetime.time(12)).astimezone()
     tz = noon.utcoffset().total_seconds() / 3600
     hrs = calc_times(day, loc["lat"], loc["lon"], tz, method, asr)
     base = datetime.datetime.combine(day, datetime.time(0)).replace(tzinfo=noon.tzinfo)
-    return {k: base + datetime.timedelta(minutes=math.floor(h * 60 + 0.5)) for k, h in hrs.items()}
+    return {k: base + datetime.timedelta(minutes=math.floor(h * 60 + 0.5) + int(offsets.get(k, 0) or 0))
+            for k, h in hrs.items()}
 
 
 # ── State (.prayer_alerts.json in DATA_DIR) ───────────────────────────────────
@@ -153,7 +159,11 @@ def _save(st: dict) -> None:
 
 
 def _location(st: dict | None = None) -> dict | None:
-    """Home location (lazy: handlers.info), falling back to the last one saved."""
+    """PRAYER_LOCATION if set, else the home location (lazy: handlers.info), falling back
+    to the last one saved."""
+    from config import PRAYER_LOCATION
+    if PRAYER_LOCATION:
+        return PRAYER_LOCATION
     with _lock:
         st = st if st is not None else _state()
         loc = None
@@ -285,6 +295,30 @@ def _until(dt: datetime.datetime, now: datetime.datetime) -> str:
     return " and ".join(parts)
 
 
+# When each prayer's time runs out: the next prayer (Fajr ends at sunrise, Isha at the next Fajr).
+_ENDS = {"fajr": "sunrise", "dhuhr": "asr", "asr": "maghrib", "maghrib": "isha", "isha": "fajr"}
+
+
+def prayer_sentence(which: str, today: dict, tomorrow: dict, now: datetime.datetime) -> str:
+    """'Asr is at 2:05 PM, in 1 hour…' before it; how long is left while it's on;
+    tomorrow's time + countdown once it has passed."""
+    t = today[which]
+    name = _name(which, t)
+    if which == "isha" and now < today["fajr"]:          # after midnight: last night's Isha still runs
+        return (f"Isha's time is still on. You have {_until(today['fajr'], now)} left, "
+                f"until Fajr at {_clock(today['fajr'])}.")
+    if t > now:
+        return f"{name} is at {_clock(t)}, in {_until(t, now)}."
+    end_key = _ENDS[which]
+    end = tomorrow[end_key] if which == "isha" else today[end_key]
+    if now < end:
+        end_name = "sunrise" if end_key == "sunrise" else _name(end_key, end)
+        return (f"{name} started at {_clock(t)}. You have {_until(end, now)} left, "
+                f"until {end_name} at {_clock(end)}.")
+    t2 = tomorrow[which]
+    return f"{name} was at {_clock(t)} today. Tomorrow it's at {_clock(t2)}, in {_until(t2, now)}."
+
+
 def handle_prayer_times(which: str | None = None, next_day: bool = False) -> None:
     """which: None (the whole day), "next", or one prayer ("asr", "jumuah"…).
     next_day: the user said "tomorrow"."""
@@ -317,12 +351,8 @@ def handle_prayer_times(which: str | None = None, next_day: bool = False) -> Non
         if next_day:
             t = tomorrow[which]
             speak(f"Tomorrow {_name(which, t)} is at {_clock(t)}.")
-        elif today[which] <= now:
-            t, t2 = today[which], tomorrow[which]
-            speak(f"{_name(which, t)} was at {_clock(t)} today. Tomorrow it's at {_clock(t2)}.")
         else:
-            t = today[which]
-            speak(f"{_name(which, t)} is at {_clock(t)}, in {_until(t, now)}.")
+            speak(prayer_sentence(which, today, tomorrow, now))
         return
     if next_day:
         listed = ", ".join(f"{_name(p, tomorrow[p])} {_clock(tomorrow[p])}" for p in PRAYERS)

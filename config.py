@@ -155,7 +155,7 @@ GOOGLE_MAPS_API_KEY = _secret("GOOGLE_MAPS_API_KEY", optional=True)
 BUS_HOME            = _secret("BUS_HOME", optional=True)         # "45.38,-75.70" or an address
 BUS_DESTINATION     = _secret("BUS_DESTINATION", optional=True)  # default "to" for Google, e.g. "Carleton University"
 BUS_ROUTES          = (_secret("BUS_ROUTES", optional=True) or "").split()  # only these routes, e.g. "88 57"
-BUS_STOP_RADIUS     = 400                                         # metres around BUS_HOME to look for stops
+BUS_STOP_RADIUS     = 700                                         # metres around BUS_HOME to look for stops
 BUS_WALK_MINUTES    = 5                                           # door → stop, for "tell me when to leave"
 
 
@@ -840,6 +840,12 @@ F1_ALERT_MINUTES   = 15             # spoken heads-up this long before each F1 s
 PRAYER_METHOD        = "ISNA"       # prayer-time angles: ISNA, MWL, Egypt, Makkah, Karachi, Tehran, Jafari
 PRAYER_ASR           = "standard"   # "standard" (Shafi'i/Maliki/Hanbali) or "hanafi" (later Asr)
 PRAYER_REMIND_BEFORE = 0            # minutes: extra heads-up before each prayer (0 = only at the time)
+# Where to calculate for: {"name", "lat", "lon"} — set PRAYER_LOCATION in local_secrets.py (it's your
+# city, so not committed). None = HOME_CITY / IP location, which a VPN can move to another city.
+PRAYER_LOCATION      = getattr(_local_secrets, "PRAYER_LOCATION", None)
+# Minutes added to each calculated athan time to match your mosque's printed timetable,
+# e.g. {"fajr": 2, "isha": -3}. Also read from local_secrets.py.
+PRAYER_OFFSETS       = getattr(_local_secrets, "PRAYER_OFFSETS", None) or {}
 PRAYER_PAUSE_MUSIC   = True         # pause Spotify (music only, never videos) when a prayer begins;
                                     #   "don't pause music at prayer time" switches it off by voice
 SCREEN_TIME_SAMPLE = 5              # seconds between foreground-app samples

@@ -1471,6 +1471,16 @@ class PrayerTimes(unittest.TestCase):
         self.assertEqual(got, {"fajr": "03:45", "sunrise": "05:36", "dhuhr": "13:19",
                                "asr": "18:40", "maghrib": "21:03", "isha": "22:53"})
 
+    def test_offsets_shift_only_their_prayer(self):
+        import datetime as dt
+        from handlers.prayer import times_for
+        loc = {"lat": 43.65, "lon": -79.38}
+        base = times_for(dt.date(2026, 12, 20), loc, "ISNA", "standard", {})
+        moved = times_for(dt.date(2026, 12, 20), loc, "ISNA", "standard", {"fajr": 2, "isha": -3})
+        self.assertEqual((moved["fajr"] - base["fajr"]).total_seconds(), 120)
+        self.assertEqual((moved["isha"] - base["isha"]).total_seconds(), -180)
+        self.assertEqual(moved["asr"], base["asr"])
+
     def test_high_latitude_has_no_gaps(self):
         import datetime as dt, math
         from handlers.prayer import calc_times
@@ -1478,6 +1488,29 @@ class PrayerTimes(unittest.TestCase):
         self.assertFalse(any(math.isnan(v) for v in t.values()))
         self.assertLess(t["fajr"], t["sunrise"])
         self.assertLess(t["maghrib"], t["isha"])
+
+    def test_sentence_counts_down_to_start_or_end(self):
+        import datetime as dt
+        from handlers.prayer import prayer_sentence
+        tz = dt.timezone(dt.timedelta(hours=-5))
+        day = dt.datetime(2026, 12, 20, tzinfo=tz)       # a Sunday
+        hm = {"fajr": (6, 20), "sunrise": (7, 47), "dhuhr": (12, 15), "asr": (14, 26),
+              "maghrib": (16, 43), "isha": (18, 10)}
+        today = {k: day.replace(hour=h, minute=m) for k, (h, m) in hm.items()}
+        tomorrow = {k: v + dt.timedelta(days=1) for k, v in today.items()}
+        at = lambda h, m: day.replace(hour=h, minute=m)
+        self.assertEqual(prayer_sentence("asr", today, tomorrow, at(12, 35)),
+                         "Asr is at 2:26 PM, in 1 hour and 51 minutes.")
+        self.assertEqual(prayer_sentence("asr", today, tomorrow, at(15, 0)),
+                         "Asr started at 2:26 PM. You have 1 hour and 43 minutes left, until Maghrib at 4:43 PM.")
+        self.assertEqual(prayer_sentence("fajr", today, tomorrow, at(7, 0)),
+                         "Fajr started at 6:20 AM. You have 47 minutes left, until sunrise at 7:47 AM.")
+        self.assertEqual(prayer_sentence("isha", today, tomorrow, at(23, 0)),
+                         "Isha started at 6:10 PM. You have 7 hours and 20 minutes left, until Fajr at 6:20 AM.")
+        self.assertEqual(prayer_sentence("asr", today, tomorrow, at(17, 0)),
+                         "Asr was at 2:26 PM today. Tomorrow it's at 2:26 PM, in 21 hours and 26 minutes.")
+        self.assertEqual(prayer_sentence("isha", today, tomorrow, at(1, 0)),
+                         "Isha's time is still on. You have 5 hours and 20 minutes left, until Fajr at 6:20 AM.")
 
     def test_due_alerts_once_and_not_stale(self):
         import datetime as dt

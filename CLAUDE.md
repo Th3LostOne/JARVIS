@@ -343,7 +343,10 @@ Never read or modify these — they are runtime-generated (in `%LOCALAPPDATA%\JA
 - **Prayer reminders** (`handlers/prayer.py`): times are computed offline (PrayTimes.org formulas; the test
   pins Toronto against api.aladhan.com). Spoken when a prayer begins (≤10 min late, once per day per prayer),
   optional heads-up `PRAYER_REMIND_BEFORE`; skipped when idle 15 min, held as "Asr began at …" during games.
-  Dhuhr on Friday is spoken as Jumu'ah. `PRAYER_PAUSE_MUSIC` (voice toggle stored as `pause_music` in the
+  Dhuhr on Friday is spoken as Jumu'ah. `PRAYER_LOCATION` / `PRAYER_OFFSETS` come from `local_secrets.py`
+  (the user's city — never commit it): a fixed place, so a VPN can't move the times, and minutes per prayer
+  to match the mosque. Mawaqit (where many mosques publish) obfuscates its timetable and its API is
+  partner-only — don't scrape or decode it. `PRAYER_PAUSE_MUSIC` (voice toggle stored as `pause_music` in the
   state file) pauses Spotify via `media.pause_music()` — its own window, only if the title shows a track —
   never the global media key, which would also pause a browser video. Name matching is fullmatch over `intent_parser._PRAYER_NAMES` (STT
   spellings) — a bare 3-letter "asr" and names like "aisha" never match.
