@@ -69,6 +69,18 @@ def _control_spotify(action: str) -> bool:
     return True
 
 
+def pause_music() -> bool:
+    """Pause the Spotify desktop app if (and only if) it is playing. True if paused.
+    Music only: WM_APPCOMMAND goes to Spotify's own window, so a video in the browser,
+    VLC or a game is never touched — unlike the global media key."""
+    if _get_spotify_now_playing() is None:          # paused, closed, or an ad/podcast title
+        return False
+    if not _control_spotify("playpause"):
+        return False
+    log.info("Spotify paused (prayer time)")
+    return True
+
+
 def _get_spotify_now_playing() -> str | None:
     user32 = ctypes.windll.user32
     try:

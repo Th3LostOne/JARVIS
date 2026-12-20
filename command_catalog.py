@@ -146,6 +146,13 @@ CATEGORIES = [
         ("constructor standings",         "Constructors' championship top 3", "f1_standings"),
         ("f1 news",                       "Latest paddock headlines", "f1_news"),
     ]),
+    ("Prayer", "#7fd88f", "☾", [
+        ("prayer times",                  "Today's Fajr, Dhuhr, Asr, Maghrib and Isha (calculated locally)", "prayer_times"),
+        ("when's the next prayer",        "Next prayer + how long until it", "prayer_times"),
+        ("when is asr",                   "One prayer — also 'what time is maghrib', 'when is jummah'", "prayer_times"),
+        ("turn on prayer reminders",      "Spoken athan reminder at each prayer time — 'turn off prayer reminders'", "prayer_alerts"),
+        ("pause music at prayer time",    "Spotify pauses when a prayer begins (videos keep playing) — 'don't pause music at prayer time'", "prayer_alerts"),
+    ]),
     ("Timers & Notes", "#00e0b0", "◷", [
         ("set a timer for 10 minutes",    "Countdown in the timer app", "timer"),
         ("remind me in 20 minutes to [task]", "Reminder with a message", "reminder"),

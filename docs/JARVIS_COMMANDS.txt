@@ -403,6 +403,16 @@
   "f1 standings"                Drivers championship top 3
   "constructor standings"       Constructors top 3
 
+  Prayer times  (calculated on this PC — PRAYER_METHOD / PRAYER_ASR in config.py)
+  "prayer times"                Today's Fajr, Dhuhr, Asr, Maghrib, Isha (card if HUD open)
+  "when's the next prayer"      Next prayer + how long until it
+  "when is asr" / "what time is maghrib" / "what time is fajr tomorrow"
+  "when is jummah"              Friday's Dhuhr time
+  "turn on prayer reminders"    Spoken athan reminder at each prayer time
+  "turn off prayer reminders"   (held during games, skipped if the PC is idle)
+  "pause music at prayer time"  Spotify pauses when a prayer begins — videos keep playing
+  "don't pause music at prayer time"   (say "resume" afterwards to carry on)
+
   Translate  (result also copied to your clipboard)
   "translate where is the station to french"
   "how do you say thank you in japanese"

@@ -837,6 +837,11 @@ SPORTS_TEAMS = [   # (league, espn id, full name, nickname) from ESPN, static
 
 # ── Round 4: lectures, schedules, F1 alerts, network tools, screen time, files ──
 F1_ALERT_MINUTES   = 15             # spoken heads-up this long before each F1 session
+PRAYER_METHOD        = "ISNA"       # prayer-time angles: ISNA, MWL, Egypt, Makkah, Karachi, Tehran, Jafari
+PRAYER_ASR           = "standard"   # "standard" (Shafi'i/Maliki/Hanbali) or "hanafi" (later Asr)
+PRAYER_REMIND_BEFORE = 0            # minutes: extra heads-up before each prayer (0 = only at the time)
+PRAYER_PAUSE_MUSIC   = True         # pause Spotify (music only, never videos) when a prayer begins;
+                                    #   "don't pause music at prayer time" switches it off by voice
 SCREEN_TIME_SAMPLE = 5              # seconds between foreground-app samples
 SCREEN_TIME_IDLE   = 300            # no keyboard/mouse this long → not counted
 SCREEN_TIME_DAYS   = 35             # days of screen time kept

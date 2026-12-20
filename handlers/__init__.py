@@ -64,6 +64,7 @@ from handlers.screentime import handle_screen_time
 from handlers.files import (handle_find_file, handle_open_found, handle_summarize_file,
                             handle_open_named, handle_pin_file)
 from handlers.scheduler import handle_schedule
+from handlers.prayer import handle_prayer_times, handle_prayer_alerts
 from handlers import lecture
 from handlers.dictation import handle_dictation
 from handlers.ai_handler import (
@@ -335,6 +336,8 @@ def _dispatch(text: str, intent: str, args: list, heard: str | None = None) -> N
         else:                         handle_open_found(args[0])
     elif intent == "summarize_file":  handle_summarize_file(args[0])
     elif intent == "f1_alerts":       handle_f1_alerts(args[0])
+    elif intent == "prayer_times":    handle_prayer_times(args[0], args[1])
+    elif intent == "prayer_alerts":   handle_prayer_alerts(args[0])
     elif intent == "monitors_off":    handle_monitors_off()
     elif intent == "goodnight":       handle_goodnight()
     elif intent == "steam_game":      handle_steam_game(args[0], args[1])

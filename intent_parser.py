@@ -986,6 +986,67 @@ def _round4_intents(t: str):
         return ("f1_alerts", "off")
     if re.fullmatch(rf"(?:are|is)\s+(?:the\s+)?{f1}\s+alerts?\s+on|{f1}\s+alerts(?:\s+status)?", t):
         return ("f1_alerts", "status")
+    return _prayer_intents(t)
+
+
+# Common speech-to-text spellings of the prayer names → canonical key.
+_PRAYER_NAMES = {
+    "fajr": "fajr", "fajar": "fajr", "fajer": "fajr", "fadjr": "fajr", "fajur": "fajr",
+    "dhuhr": "dhuhr", "duhr": "dhuhr", "zuhr": "dhuhr", "zohr": "dhuhr", "zuhur": "dhuhr", "dhuhur": "dhuhr",
+    "duhur": "dhuhr", "dhur": "dhuhr", "dohr": "dhuhr", "zohar": "dhuhr", "thuhr": "dhuhr", "duhar": "dhuhr",
+    "asr": "asr", "asar": "asr", "aser": "asr", "asir": "asr", "assr": "asr", "asser": "asr",
+    "maghrib": "maghrib", "magrib": "maghrib", "maghreb": "maghrib", "magreb": "maghrib", "mughrib": "maghrib",
+    "maghrab": "maghrib",
+    "isha": "isha", "eesha": "isha", "esha": "isha", "ishaa": "isha",
+    "jummah": "jumuah", "jumuah": "jumuah", "jumah": "jumuah", "juma": "jumuah", "jumma": "jumuah",
+    "jummuah": "jumuah",
+}
+_PRAYER_WORD = r"(?:prayer|salah|salat|salaah|namaz|namaaz|athan|adhan|azan|azaan|adan)"
+
+
+def _prayer_intents(t: str):
+    """Prayer times / athan reminders. Fullmatch only — "aisha" (a name) must never match."""
+    names = "|".join(sorted(_PRAYER_NAMES, key=len, reverse=True))
+    pw = _PRAYER_WORD
+    rem = r"(?:reminders?|alerts?|notifications?)"
+    m = (re.fullmatch(rf"(?:turn|switch)\s+(on|off)\s+(?:the\s+|my\s+)?{pw}\s+(?:time\s+)?{rem}", t)
+         or re.fullmatch(rf"(?:turn|switch)\s+(?:the\s+|my\s+)?{pw}\s+(?:time\s+)?{rem}\s+(on|off)", t)
+         or re.fullmatch(rf"{pw}\s+(?:time\s+)?{rem}\s+(on|off)", t))
+    if m:
+        return ("prayer_alerts", m.group(1))
+    if re.fullmatch(rf"(?:enable|start)\s+(?:the\s+)?{pw}\s+(?:time\s+)?{rem}"
+                    rf"|remind\s+me\s+(?:(?:for|of|about)\s+(?:every\s+|each\s+)?{pw}s?(?:\s+times?)?"
+                    rf"|when\s+it(?:'s|\s+is)\s+(?:time\s+to\s+pray|{pw}\s+time))"
+                    rf"|tell\s+me\s+when\s+it(?:'s|\s+is)\s+(?:time\s+to\s+pray|{pw}\s+time)", t):
+        return ("prayer_alerts", "on")
+    if re.fullmatch(rf"(?:disable|stop)\s+(?:the\s+)?{pw}\s+(?:time\s+)?{rem}|stop\s+reminding\s+me\s+to\s+pray", t):
+        return ("prayer_alerts", "off")
+    if re.fullmatch(rf"(?:are|is)\s+(?:the\s+|my\s+)?{pw}\s+(?:time\s+)?{rem}\s+on|{pw}\s+{rem}(?:\s+status)?", t):
+        return ("prayer_alerts", "status")
+    # ── Pause music when it's time to pray ──
+    music = r"(?:(?:my|the)\s+)?(?:music|spotify|songs?)"
+    when = rf"(?:at|for|during|when\s+it(?:'s|\s+is))\s+(?:the\s+)?{pw}(?:\s+times?)?"
+    if re.fullmatch(rf"(?:don't|do\s+not|stop|never)\s+paus(?:e|ing)\s+{music}\s+{when}"
+                    rf"|(?:turn|switch)\s+off\s+(?:the\s+)?{pw}\s+music\s+paus(?:e|ing)"
+                    rf"|(?:let|keep)\s+{music}\s+(?:play(?:ing)?\s+)?{when}", t):
+        return ("prayer_alerts", "music_off")
+    if re.fullmatch(rf"(?:always\s+)?paus(?:e|ing)\s+{music}\s+{when}"
+                    rf"|(?:turn|switch)\s+on\s+(?:the\s+)?{pw}\s+music\s+paus(?:e|ing)", t):
+        return ("prayer_alerts", "music_on")
+    # ── Times ──
+    m = re.fullmatch(rf"(?:(?:what\s+are|what's|show\s+me|tell\s+me|give\s+me|read\s+me)\s+)?(?:the\s+|today's\s+|(tomorrow's)\s+|my\s+)?"
+                     rf"{pw}\s+times?(?:\s+(?:for\s+)?(?:today|(tomorrow)))?(?:\s+please)?"
+                     rf"|when\s+(?:do\s+i|should\s+i|can\s+i)\s+pray(?:\s+today|\s+(tomorrow))?", t)
+    if m:
+        return ("prayer_times", None, any(m.groups()))
+    if re.fullmatch(rf"(?:when(?:'s|\s+is)|what(?:'s|\s+is)|what\s+time\s+is)\s+(?:the\s+)?next\s+{pw}(?:\s+time)?"
+                    rf"|next\s+{pw}(?:\s+time)?|how\s+long\s+(?:until|till|til|before)\s+(?:the\s+)?next\s+{pw}", t):
+        return ("prayer_times", "next", False)
+    m = re.fullmatch(rf"(?:(?:when(?:'s|\s+is)|what\s+time\s+is|what\s+time's|what\s+time\s+do\s+i\s+pray"
+                     rf"|what(?:'s|\s+is)\s+the\s+time\s+(?:for|of)|how\s+long\s+(?:until|till|til|before)|time\s+for)\s+)?"
+                     rf"({names})(?:\s+{pw})?(?:\s+time)?(?:\s+today|\s+(tomorrow))?", t)
+    if m and (m.group(0) != m.group(1) or len(m.group(1)) > 3):
+        return ("prayer_times", _PRAYER_NAMES[m.group(1)], bool(m.group(2)))
     return None
 
 

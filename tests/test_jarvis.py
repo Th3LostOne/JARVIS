@@ -1411,6 +1411,93 @@ class Round4Routing(unittest.TestCase):
         self.assertIn("dictation", ROUTE_BLOCKED)
 
 
+class PrayerTimes(unittest.TestCase):
+    CASES = [
+        ("prayer times", ("prayer_times", None, False)),
+        ("what are the prayer times today", ("prayer_times", None, False)),
+        ("salah times tomorrow", ("prayer_times", None, True)),
+        ("when's the next prayer", ("prayer_times", "next", False)),
+        ("how long until the next prayer", ("prayer_times", "next", False)),
+        ("when is asr", ("prayer_times", "asr", False)),
+        ("what time is isha prayer", ("prayer_times", "isha", False)),
+        ("what time is fajr tomorrow", ("prayer_times", "fajr", True)),
+        ("what's the time for maghrib", ("prayer_times", "maghrib", False)),
+        ("when is zuhr", ("prayer_times", "dhuhr", False)),
+        ("when is jummah", ("prayer_times", "jumuah", False)),
+        ("turn on prayer reminders", ("prayer_alerts", "on")),
+        ("turn off athan reminders", ("prayer_alerts", "off")),
+        ("adhan alerts on", ("prayer_alerts", "on")),
+        ("stop prayer reminders", ("prayer_alerts", "off")),
+        ("are prayer reminders on", ("prayer_alerts", "status")),
+        ("pause music at prayer time", ("prayer_alerts", "music_on")),
+        ("pause my music when it's prayer time", ("prayer_alerts", "music_on")),
+        ("don't pause music at prayer time", ("prayer_alerts", "music_off")),
+        ("stop pausing my music for salah", ("prayer_alerts", "music_off")),
+        ("keep the music playing during prayer", ("prayer_alerts", "music_off")),
+    ]
+    NOT_PRAYER = ["message aisha", "asr", "play maghrib", "what time is it", "when is sunset", "pause music"]
+
+    def test_pause_music_only_when_spotify_plays(self):
+        from unittest import mock
+        import handlers.media as media
+        with mock.patch.object(media, "_get_spotify_now_playing", return_value=None), \
+             mock.patch.object(media, "_control_spotify") as ctl:
+            self.assertFalse(media.pause_music())          # paused already: never toggles it back on
+            ctl.assert_not_called()
+        with mock.patch.object(media, "_get_spotify_now_playing", return_value="Artist - Song"), \
+             mock.patch.object(media, "_control_spotify", return_value=True) as ctl:
+            self.assertTrue(media.pause_music())
+            ctl.assert_called_once_with("playpause")
+
+    def test_routes(self):
+        for phrase, want in self.CASES:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), want)
+
+    def test_not_prayer(self):
+        for phrase in self.NOT_PRAYER:
+            with self.subTest(phrase=phrase):
+                self.assertNotIn(parse_intent(phrase)[0], ("prayer_times", "prayer_alerts"))
+
+    def test_calculation_matches_published_timetable(self):
+        # Toronto, checked against api.aladhan.com (ISNA; standard and Hanafi Asr).
+        import datetime as dt
+        from handlers.prayer import calc_times
+        hm = lambda h: f"{int(h * 60 + 0.5) // 60:02d}:{int(h * 60 + 0.5) % 60:02d}"
+        got = {k: hm(v) for k, v in calc_times(dt.date(2026, 12, 20), 43.65, -79.38, -5).items()}
+        self.assertEqual(got, {"fajr": "06:20", "sunrise": "07:47", "dhuhr": "12:15",
+                               "asr": "14:26", "maghrib": "16:43", "isha": "18:10"})
+        got = {k: hm(v) for k, v in calc_times(dt.date(2027, 6, 21), 43.65, -79.38, -4, "ISNA", "hanafi").items()}
+        self.assertEqual(got, {"fajr": "03:45", "sunrise": "05:36", "dhuhr": "13:19",
+                               "asr": "18:40", "maghrib": "21:03", "isha": "22:53"})
+
+    def test_high_latitude_has_no_gaps(self):
+        import datetime as dt, math
+        from handlers.prayer import calc_times
+        t = calc_times(dt.date(2027, 6, 21), 60.0, 10.0, 2, "MWL")
+        self.assertFalse(any(math.isnan(v) for v in t.values()))
+        self.assertLess(t["fajr"], t["sunrise"])
+        self.assertLess(t["maghrib"], t["isha"])
+
+    def test_due_alerts_once_and_not_stale(self):
+        import datetime as dt
+        from handlers.prayer import due_alerts
+        tz = dt.timezone(dt.timedelta(hours=-5))
+        day = dt.datetime(2026, 12, 18, tzinfo=tz)        # a Friday
+        times = {k: day.replace(hour=h, minute=m) for k, (h, m) in
+                 {"fajr": (6, 20), "sunrise": (7, 47), "dhuhr": (12, 15), "asr": (14, 26),
+                  "maghrib": (16, 43), "isha": (18, 10)}.items()}
+        out = due_alerts(times, day.replace(hour=14, minute=27), [], 0)
+        self.assertEqual([k for k, *_ in out], ["2026-12-18-asr"])
+        self.assertEqual(out[0][1], "It's time for Asr.")
+        self.assertEqual(due_alerts(times, day.replace(hour=14, minute=27), ["2026-12-18-asr"], 0), [])
+        self.assertEqual(due_alerts(times, day.replace(hour=14, minute=50), [], 0), [])     # too late
+        self.assertIn("Jumu'ah", due_alerts(times, day.replace(hour=12, minute=15), [], 0)[0][1])
+        pre = due_alerts(times, day.replace(hour=16, minute=33), [], 10)
+        self.assertEqual(pre[0][0], "2026-12-18-maghrib-pre")
+        self.assertIsNone(pre[0][2])
+
+
 class StartupWindow(unittest.TestCase):
     """Right after "Online." no wake word is needed — but only for a clear command."""
 

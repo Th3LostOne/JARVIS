@@ -84,6 +84,7 @@ if __name__ == "__main__":
     for _mod, _fn, _what in (("handlers.scheduler", "start_schedule_watch", "Scheduled commands"),
                              ("handlers.inbox", "start_message_watch", "New-message watch"),
                              ("handlers.info", "start_f1_watch", "F1 alerts"),
+                             ("handlers.prayer", "start_prayer_watch", "Prayer reminders"),
                              ("handlers.screentime", "start_screen_time", "Screen time")):
         try:
             getattr(__import__(_mod, fromlist=[_fn]), _fn)()

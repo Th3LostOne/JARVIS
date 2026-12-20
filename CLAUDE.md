@@ -62,6 +62,8 @@ Jarvis/
 │   ├── system.py          # shutdown/restart/sleep, screenshot, brightness, theme, etc.
 │   ├── hud.py             # "show commands" / "close commands" → hud_bridge
 │   ├── diagnostics.py     # "run diagnostics" / "repair jarvis": ~40 checks, report, safe fixes
+│   ├── prayer.py          # prayer times calculated locally (sun angles, PRAYER_METHOD/PRAYER_ASR) + athan
+│   │                      #   reminders ("prayer-watch" thread, .prayer_alerts.json)
 │   ├── info.py            # live info via free APIs: weather, currency, crypto, stocks,
 │   │                      #   F1 data, translate, morning briefing
 │   ├── timers.py          # timer, stopwatch, reminder (IPC to timer_app.py via JSON)
@@ -147,6 +149,7 @@ OneDrive-synced repo — never build a runtime path from `BASE_DIR`:
 ├── schedules.json         # scheduled commands
 ├── screen_time.json       # seconds per process per day (no window titles), SCREEN_TIME_DAYS kept
 ├── .f1_alerts.json        # F1 alerts on/off + sessions already announced
+├── .prayer_alerts.json    # prayer reminders on/off, prayers already announced, last home location
 ├── oui.csv                # IEEE MAC-prefix → manufacturer list (LAN scan), refreshed every 90 days
 ├── lecture_*.wav          # a recording in progress / awaiting transcription (deleted once transcribed)
 ├── ai_misses.jsonl        # phrases the parser sent to the AI + what it made of them (AI_MISS_LOG)
@@ -254,7 +257,7 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **HUD full screen** is native (strip WS_CAPTION, SetWindowPos to the monitor rect). Tk 8.6's `-fullscreen` always fills the *primary* monitor. Target monitor = EDID code in `hud_app.TARGET_MONITOR_IDS` (HP = `HPN`/`HWP`).
 - **Crash handling** lives in `logging_config.py`: `threading.excepthook` + `sys.excepthook` log CRITICAL with traceback → `_CrashReportHandler` writes `crash_reports/`. `recent_problems()` is an in-memory WARNING+ buffer (diagnostics reads that, never `jarvis.log`). Deliberate exits must call `end_session()` first, or the next start reports a crash.
 - **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`, `game-watch`, `deadline-watch`, `clipboard-watch`,
-  `schedule-watch`, `f1-watch`, `screen-time`, `message-watch`).
+  `schedule-watch`, `f1-watch`, `prayer-watch`, `screen-time`, `message-watch`).
 - **Screen-first answers**: handlers answer with `tts.show_or_say(text, card)` — a Command Center card when
   the HUD is visible (or `state.quiet_mode`, which opens it; never while a game runs), else spoken. Card schema
   is in `hud_bridge.show_card` (rows, sections, colours, `{"until": epoch}` live countdowns); display time is
@@ -337,5 +340,12 @@ Never read or modify these — they are runtime-generated (in `%LOCALAPPDATA%\JA
 - **Lecture transcription** shares `stt._model` with the listener (CTranslate2 serialises calls), so commands are a
   little slower while a lecture is being transcribed. Loopback delivers no frames during silence — poll
   `get_read_available()`, never block on `read()`. "stop recording" goes to the lecture when one is recording.
+- **Prayer reminders** (`handlers/prayer.py`): times are computed offline (PrayTimes.org formulas; the test
+  pins Toronto against api.aladhan.com). Spoken when a prayer begins (≤10 min late, once per day per prayer),
+  optional heads-up `PRAYER_REMIND_BEFORE`; skipped when idle 15 min, held as "Asr began at …" during games.
+  Dhuhr on Friday is spoken as Jumu'ah. `PRAYER_PAUSE_MUSIC` (voice toggle stored as `pause_music` in the
+  state file) pauses Spotify via `media.pause_music()` — its own window, only if the title shows a track —
+  never the global media key, which would also pause a browser video. Name matching is fullmatch over `intent_parser._PRAYER_NAMES` (STT
+  spellings) — a bare 3-letter "asr" and names like "aisha" never match.
 - **F1 alerts** are skipped when the PC has been idle 15 min (overnight sessions), and held during games.
 - **LAN scan** names makers from the MAC prefix; a "locally administered" MAC (phones with Wi-Fi privacy) has none.
