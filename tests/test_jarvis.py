@@ -146,6 +146,16 @@ class Routing(unittest.TestCase):
         ("when is the next 88 bus", ("bus", "88", None)),
         ("what time is the next bus to carleton university", ("bus", None, "carleton university")),
         ("bus times", ("bus", None, None)),
+        ("show me the bus times", ("bus_screen", None)),
+        ("i want to take this bus", ("bus_leave", "this", None)),
+        ("i want to take this bus notify me when to leave", ("bus_leave", "this", None)),
+        ("i want to take the 88", ("bus_leave", "start", "88")),
+        ("i'll take the 12 to downtown", ("bus_leave", "start", "12", "downtown")),
+        ("i'm gonna catch the 34 bus and tell me when to leave", ("bus_leave", "start", "34")),
+        ("show me the buses", ("bus_screen", None)),
+        ("put the bus times on the screen", ("bus_screen", None)),
+        ("show me the 88 times", ("bus_screen", "88")),
+        ("show me the 111 bus times", ("bus_screen", "111")),
         ("message mom on whatsapp saying i'm on my way", ("whatsapp", "mom", "i'm on my way")),
         ("send a whatsapp to dad saying open spotify", ("whatsapp", "dad", "open spotify")),
         ("send john a whatsapp saying hi", ("whatsapp", "john", "hi")),
@@ -1409,6 +1419,80 @@ class Round4Routing(unittest.TestCase):
         from handlers.ai_handler import ROUTE_BLOCKED
         self.assertIn("schedule", ROUTE_BLOCKED)
         self.assertIn("dictation", ROUTE_BLOCKED)
+
+
+class NextEvent(unittest.TestCase):
+    def test_wording(self):
+        import datetime as dt
+        from handlers.agenda import next_event_when
+        now = dt.datetime(2026, 12, 20, 13, 0).astimezone()
+        ev = lambda d, h=0, all_day=False: {"start": (now.replace(hour=h, minute=0) + dt.timedelta(days=d)),
+                                            "all_day": all_day}
+        self.assertEqual(next_event_when(ev(8, all_day=True), now), "on Monday December 28, all day")
+        self.assertEqual(next_event_when(ev(1, all_day=True), now), "tomorrow, all day")
+        self.assertEqual(next_event_when(ev(1, 9), now), "tomorrow at 9 AM")
+        self.assertEqual(next_event_when(ev(3, 14), now), "Wednesday at 2 PM")
+        self.assertEqual(next_event_when(ev(10, 14), now), "on Wednesday December 30 at 2 PM")
+        self.assertEqual(next_event_when({"start": now + dt.timedelta(minutes=20), "all_day": False}, now), "in 20 minutes")
+
+
+class WolframAnswers(unittest.TestCase):
+    def test_tidy_drops_the_timestamp(self):
+        from handlers.ai_handler import tidy_wolfram
+        self.assertEqual(tidy_wolfram("The distance from Earth to the Moon at 1:34 P.M. Eastern Standard Time, "
+                                      "Sunday, December 20, 2026 is about 368295 kilometers"),
+                         "The distance from Earth to the Moon is about 368295 kilometers.")
+        self.assertEqual(tidy_wolfram("There are about 105 dietary Calories in a banana"),
+                         "There are about 105 dietary Calories in a banana.")
+
+    def test_lookup_intents_are_real_intents(self):
+        from handlers.ai_handler import LOOKUP_INTENTS, ROUTE_BLOCKED
+        self.assertEqual(parse_intent("search for calories in a banana")[0], "web_search")
+        self.assertLessEqual(LOOKUP_INTENTS, {"web_search", "wikipedia", "define"})
+        self.assertFalse(LOOKUP_INTENTS & ROUTE_BLOCKED)
+
+
+class BusBoard(unittest.TestCase):
+    def test_board_groups_routes_and_directions(self):
+        from handlers.transit import bus_board_card
+        now = 1_800_000_000.0
+        dep = lambda r, h, s, mins, live=True: {"route": r, "headsign": h, "stop": s,
+                                                "time": now + mins * 60, "live": live}
+        deps = sorted([dep("12", "Downtown", "Main / First", 6), dep("12", "Westgate", "Main / First", 14),
+                       dep("12", "Downtown", "Main / First", 27), dep("34", "Hillside", "Oak / Second", 15),
+                       dep("34", "University", "Oak / Third", 11, live=False)], key=lambda d: d["time"])
+        card = bus_board_card(deps, now)
+        self.assertEqual([s["heading"] for s in card["sections"]], ["ROUTE 12", "ROUTE 34"])
+        r12 = card["sections"][0]
+        self.assertEqual(r12["right"], "MAIN / FIRST \u00b7 5 MIN WALK")    # one stop: in the heading
+        self.assertEqual(r12["rows"][0][:3], ["Downtown", {"until": now + 360}, {"until": now + 1620}])
+        self.assertEqual(r12["rows"][1][2], "")                              # only one Westgate bus
+        r34 = card["sections"][1]
+        self.assertEqual(r34["right"], "5 MIN WALK")                         # two stops: in each row
+        self.assertEqual(r34["rows"][0][0], "University · Oak / Third")
+        self.assertEqual(r34["rows"][0][3]["t"], "SCHED")
+        self.assertTrue(card["text"].startswith("The 12 to Downtown in 6 minutes."))
+
+
+class BusLeave(unittest.TestCase):
+    def test_walk_depends_on_stop_distance(self):
+        from handlers.transit import walk_seconds
+        from config import BUS_DOOR_MINUTES, BUS_WALK_SPEED, BUS_WALK_MINUTES
+        self.assertAlmostEqual(walk_seconds({"dist": 450}), (BUS_DOOR_MINUTES + 450 * 1.3 / BUS_WALK_SPEED) * 60)
+        self.assertLess(walk_seconds({"dist": 40}), walk_seconds({"dist": 600}))
+        self.assertEqual(walk_seconds({"dist": None}), BUS_WALK_MINUTES * 60)
+
+    def test_pick_skips_buses_you_cannot_reach(self):
+        from handlers.transit import pick_bus
+        now = 1_800_000_000.0
+        deps = [{"route": "12", "headsign": "Downtown", "stop": "A", "dist": 600, "time": now + 300, "live": True},
+                {"route": "34", "headsign": "Hillside", "stop": "B", "dist": 40, "time": now + 360, "live": True},
+                {"route": "12", "headsign": "Westgate", "stop": "A", "dist": 600, "time": now + 900, "live": True},
+                {"route": "12", "headsign": "Downtown", "stop": "A", "dist": 600, "time": now + 1500, "live": True}]
+        self.assertEqual(pick_bus(deps, now)["route"], "34")                    # the 12 in 5 min is too far
+        self.assertEqual(pick_bus(deps, now, "12")["headsign"], "Westgate")
+        self.assertEqual(pick_bus(deps, now, "12", "downtown")["time"], now + 1500)
+        self.assertIsNone(pick_bus(deps, now, "99"))
 
 
 class PrayerTimes(unittest.TestCase):

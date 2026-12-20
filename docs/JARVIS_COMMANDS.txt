@@ -562,7 +562,13 @@
   "when's the bus coming"       Live departures at the stops near BUS_HOME
   "when's the 88 coming"        Just one route
   "next bus to carleton"        Next trip there + arrival time (Google Maps key)
-  "tell me when to leave for the bus"   Alert timed to your walk (BUS_WALK_MINUTES in config.py)
+  "show me the bus times"       Bus board on the Command Center (opens it): every route, both
+                                directions, next two buses; live times refresh every minute
+                                for 15 min. "show me the 88 times" = one route. Spoken in a game.
+  "tell me when to leave for the bus"   Alert timed to your walk to that bus's stop
+  "i want to take this bus"     Leave alert for the first bus on the board / last answer
+  "i'll take the 88 to [place]" That route and direction — skips buses you can't walk to in time
+                                (walk = BUS_DOOR_MINUTES + stop distance at BUS_WALK_SPEED, config.py)
   "cancel the bus alert"
   No key? It opens Google Maps transit directions instead.
 

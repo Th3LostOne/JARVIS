@@ -166,6 +166,25 @@ def last_card() -> dict | None:
     return _last_card
 
 
+def update_card(card: dict, seconds: float) -> bool:
+    """Rewrite the card on screen in place (same id, so the HUD redraws it without a new
+    pop-in) and keep it up `seconds` more. False if no card is up — e.g. it was dismissed."""
+    global _last_card
+    cur = card_on_screen()
+    if cur is None:
+        return False
+    try:
+        full = {**card, "id": cur["id"], "ttl": time.time() - cur["id"] + seconds}
+        if cur.get("pinned"):
+            full["pinned"] = True
+        _write_atomic(HUD_CARD, json.dumps(full))
+        _last_card = full
+        return True
+    except Exception as e:
+        log.warning(f"HUD card update failed: {e}")
+        return False
+
+
 def pin_card() -> bool:
     """Keep the current card up until dismissed. False if no card is showing."""
     global _last_card

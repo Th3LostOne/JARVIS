@@ -70,7 +70,9 @@ Jarvis/
 │   ├── routines.py        # multi-step routines ("goodnight"); lazy-imports other handlers
 │   ├── agenda.py          # calendar from private iCal links (CALENDAR_ICS_URL), used by briefing;
 │   │                      #   deadlines (BRIGHTSPACE_ICS_URL) + 24 h alerts (deadline-watch thread)
-│   ├── transit.py         # bus times: Transit app API → Google Routes API → Google Maps in browser
+│   ├── transit.py         # bus times: Transit app API → Google Routes API → Google Maps in browser;
+│   │                      #   "show me the bus times" = HUD bus board, refreshed in place ("bus-board" thread);
+│   │                      #   leave alerts use each stop's own walk (walk_seconds), "this bus" = _last_shown
 │   ├── whatsapp.py        # WhatsApp Desktop: saved number → whatsapp://send; else search WhatsApp's own
 │   │                      #   chats via UI Automation, verify the chat header; sent only on "send it"
 │   ├── discord_msg.py     # Discord DMs/channels via the app's Ctrl+K switcher; draft, sent only on "send it"
@@ -220,6 +222,11 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
   had 3+ content words and the intent isn't a known fallback pick (`_ROUTE_SUSPECT`: HUD, card, stop…).
   Routing calls use `OLLAMA_ROUTE_TEMPERATURE`. Benchmark models with phrases that reach the AI
   (`parse_intent(p)[0] == "ai"`), never ones the parser already handles: `py -3.10 tools/ai_bench.py <model>`.
+- **Wolfram vs. routed lookups**: Wolfram (`/v1/spoken`, `WOLFRAM_APP_ID`) runs beside Ollama for factual
+  questions. A routed command beats it — except `ai_handler.LOOKUP_INTENTS` (web_search, wikipedia, define):
+  the AI often turns "how many calories in a banana" into a web search, so Wolfram's answer wins there.
+  Wikipedia misses ("who is the prime minister of canada") fall back to Wolfram. `tidy_wolfram` drops the
+  "at 1:34 P.M. Eastern Standard Time, Sunday, …" stamp from live values.
 - **Reworded commands** (`intent_parser._REWORDS`, run just before fuzzy recovery): fullmatch patterns
   → a catalog phrase that is parsed again, so slots and safety checks stay the normal ones. Add one when
   `ai_misses.jsonl` keeps showing the same `routed` phrase. `tools/ai_bench.py` ROUTE must stay AI-bound;
@@ -262,7 +269,8 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
   the HUD is visible (or `state.quiet_mode`, which opens it; never while a game runs), else spoken. Card schema
   is in `hud_bridge.show_card` (rows, sections, colours, `{"until": epoch}` live countdowns); display time is
   `card_seconds()` (6–45 s by content). The HUD deletes `.hud_card.json` when a card times out/is dismissed,
-  so `card_on_screen()` is reliable. Weather, currency, crypto, stocks, F1, sports, bus, calendar, deadlines,
+  so `card_on_screen()` is reliable. `hud_bridge.update_card(card, seconds)` rewrites the card on screen with the
+  same id (redrawn in place, no pop-in) — the bus board refreshes this way and stops once it's dismissed. Weather, currency, crypto, stocks, F1, sports, bus, calendar, deadlines,
   long AI answers (`handlers._say_answer`) and the briefing dashboard use it; card `text` is what "read it out" says.
 - **Cut-in**: "Jarvis, <command>" while JARVIS speaks/thinks stops it and runs the new command
   (`voice_listener._cut_in`); a bare "Jarvis" stops it and asks "Yes?". Without the wake word a phrase

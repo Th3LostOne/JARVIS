@@ -281,7 +281,10 @@ def handle_wikipedia(query: str) -> None:
             else:
                 speak("No summary available.")
         else:
-            speak("Nothing on Wikipedia for that.")
+            # "who is the prime minister of canada" — a role, not a page title. Wolfram knows.
+            from handlers.ai_handler import ask_wolfram          # lazy — handlers don't import each other at load
+            ans = ask_wolfram(f"who is {query}") or ask_wolfram(f"what is {query}")
+            speak(ans or "Nothing on Wikipedia for that.")
     except Exception as e:
         speak("Wikipedia unavailable.")
         log.error(f"Wikipedia error: {e}")

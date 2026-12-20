@@ -134,9 +134,11 @@ CATEGORIES = [
         ("any new messages",              "New Discord DMs + WhatsApp messages since you last asked (from their notifications)", "new_messages"),
         ("what's new on whatsapp",        "Just one app — also 'who messaged me on discord'", "new_messages"),
         ("when's the next bus",           "Live departures at your stop (Transit app)", "bus"),
+        ("show me the bus times",         "Live bus board on screen, refreshed every minute — 'show me the 88 times'", "bus_screen"),
         ("when's the [route] coming",     "Just one route — e.g. 'when's the 88 coming'", "bus"),
         ("next bus to [place]",           "Next trip there + arrival time (Google Maps)", "bus"),
         ("tell me when to leave for the bus", "Alert timed to your walk to the stop", "bus_leave"),
+        ("i want to take this bus",       "Leave alert for the top bus on the board — or 'I'll take the [route] to [place]'", "bus_leave"),
     ]),
     ("Formula 1", "#ff2d4a", "⚑", [
         ("turn on f1 alerts",             "Spoken heads-up 15 min before every session — 'turn off f1 alerts'", "f1_alerts"),

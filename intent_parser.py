@@ -487,6 +487,23 @@ _BUS_VERBS = r"(?:coming|arriving|getting\s+here|here|come|arrive|get\s+here|lea
 
 def _bus_request(t: str):
     """("bus", route|None, destination|None) — "when's the next bus", "when's the 88 coming"."""
+    # "I'll take this bus" / "I want to take the 88 to downtown" → leave alert for that bus
+    take = (r"(?:i\s+(?:want|wanna|need|have|got)\s+to|i(?:'ll|\s+will)|i'm\s+(?:going\s+to|gonna)|i\s+am\s+(?:going\s+to|gonna)"
+            r"|let\s+me|let's)\s+(?:take|catch|get)")
+    leave = r"(?:\s+(?:and\s+)?(?:notify|tell|let|remind|alert)\s+me\s+(?:know\s+)?when\s+(?:to|i\s+should|i\s+need\s+to)\s+leave)?"
+    if re.fullmatch(rf"{take}\s+(?:this|that|the\s+first|the\s+next)\s+bus{leave}|(?:this|that)\s+bus\s+please", t):
+        return ("bus_leave", "this", None)
+    m = re.fullmatch(rf"{take}\s+(?:the\s+)?(?:bus\s+)?{_ROUTE}(?:\s+bus)?(?:\s+(?:to|towards|going\s+to)\s+([a-z' ]+?))?{leave}", t)
+    if m:
+        return ("bus_leave", "start", m.group(1)) + ((m.group(2).strip(),) if m.group(2) else ())
+    # "show me the bus times" → bus board on the Command Center
+    m = re.fullmatch(rf"(?:show|display|put\s+up|pull\s+up|bring\s+up|open)\s+(?:me\s+)?(?:the\s+|my\s+)?(?:next\s+)?"
+                     rf"(?:(?:{_ROUTE}\s+)?bus(?:es)?(?:\s+{_ROUTE})?(?:\s+(?:times|schedule|departures|board))?"
+                     rf"|{_ROUTE}\s+(?:times|schedule|departures))(?:\s+on\s+(?:the\s+)?screen)?", t) \
+        or re.fullmatch(rf"(?:put\s+)?(?:the\s+)?(?:{_ROUTE}\s+)?bus\s+(?:times|schedule|board)\s+on\s+(?:the\s+)?screen", t)
+    if m:
+        groups = [g for g in m.groups() if g]
+        return ("bus_screen", groups[0] if groups else None)
     if re.search(r"\b(?:cancel|stop|turn\s+off|clear)\s+(?:the\s+|my\s+)?bus\s+(?:alert|reminder|alarm)\b", t):
         return ("bus_leave", "cancel", None)
     m = re.fullmatch(r"(?:(?:tell|let)\s+me\s+(?:know\s+)?|remind\s+me\s+|alert\s+me\s+)?when\s+"

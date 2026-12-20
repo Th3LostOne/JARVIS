@@ -155,8 +155,11 @@ GOOGLE_MAPS_API_KEY = _secret("GOOGLE_MAPS_API_KEY", optional=True)
 BUS_HOME            = _secret("BUS_HOME", optional=True)         # "45.38,-75.70" or an address
 BUS_DESTINATION     = _secret("BUS_DESTINATION", optional=True)  # default "to" for Google, e.g. "Carleton University"
 BUS_ROUTES          = (_secret("BUS_ROUTES", optional=True) or "").split()  # only these routes, e.g. "88 57"
+BUS_SCREEN_MINUTES  = 15            # "show me the bus times": card refreshes with live data this long
 BUS_STOP_RADIUS     = 700                                         # metres around BUS_HOME to look for stops
-BUS_WALK_MINUTES    = 5                                           # door → stop, for "tell me when to leave"
+BUS_WALK_MINUTES    = 5                                           # door → stop when the stop's distance is unknown
+BUS_DOOR_MINUTES    = 2             # shoes on + out the door, added to the walk worked out from each stop's distance
+BUS_WALK_SPEED      = 75            # metres a minute (an easy walk); street detours are allowed for
 
 
 # WhatsApp contacts for "message mom on whatsapp saying ...": {"mom": "+16135551234"}

@@ -19,7 +19,7 @@ import requests
 
 from config import (
     TRANSIT_API_KEY, GOOGLE_MAPS_API_KEY, BUS_HOME, BUS_DESTINATION, BUS_ROUTES,
-    BUS_STOP_RADIUS, BUS_WALK_MINUTES,
+    BUS_STOP_RADIUS, BUS_WALK_MINUTES, BUS_SCREEN_MINUTES, BUS_DOOR_MINUTES, BUS_WALK_SPEED,
 )
 from tts import speak, show_or_say
 
@@ -69,6 +69,25 @@ def _home_coords() -> tuple | None:
         return coords
 
 
+def _metres(lat1, lon1, lat2, lon2) -> float | None:
+    """Straight-line distance in metres (None if a stop has no coordinates)."""
+    import math
+    if None in (lat1, lon1, lat2, lon2):
+        return None
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = (math.sin((p2 - p1) / 2) ** 2
+         + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2)
+    return 6371000 * 2 * math.asin(math.sqrt(a))
+
+
+def walk_seconds(dep: dict) -> float:
+    """Door to this bus's stop: out the door + the walk (straight line × 1.3 for streets).
+    BUS_WALK_MINUTES when the stop's position is unknown."""
+    if dep.get("dist") is None:
+        return BUS_WALK_MINUTES * 60
+    return (BUS_DOOR_MINUTES + dep["dist"] * 1.3 / BUS_WALK_SPEED) * 60
+
+
 # ── Spoken helpers ────────────────────────────────────────────────────────────
 def _in_minutes(ts: float, now: float) -> str:
     mins = int(round((ts - now) / 60))
@@ -102,12 +121,14 @@ def _transit_departures(lat: float, lon: float, wanted: list) -> list:
         for it in route.get("itineraries", []):
             head = (it.get("merged_headsign") or it.get("direction_headsign")
                     or it.get("headsign") or "")
-            stop = (it.get("closest_stop") or {}).get("stop_name", "")
+            cs = it.get("closest_stop") or {}
+            stop = cs.get("stop_name", "")
+            dist = _metres(lat, lon, cs.get("stop_lat"), cs.get("stop_lon"))
             for item in it.get("schedule_items", []):
                 ts = item.get("departure_time")
                 if not ts or item.get("is_cancelled") or ts < now - 30:
                     continue
-                out.append({"route": str(name), "headsign": head, "stop": stop,
+                out.append({"route": str(name), "headsign": head, "stop": stop, "dist": dist,
                             "time": float(ts), "live": bool(item.get("is_real_time"))})
     return sorted(out, key=lambda d: d["time"])
 
@@ -129,6 +150,7 @@ def _speak_transit(deps: list, route: str | None) -> None:
             txt += f", then {mins}"
         parts.append(txt)
     msg = ". ".join(parts) + "."
+    _remember_shown(deps)
     show_or_say(msg, bus_card(deps, msg))
     log.info(f"Bus (Transit): {len(deps)} departures, route={route}")
 
@@ -147,6 +169,129 @@ def bus_card(deps: list, text: str) -> dict:
     stop = next((d["stop"] for d in deps if d["stop"]), "")
     return {"title": "BUS", "subtitle": stop.upper()[:36], "rows": bus_rows(deps),
             "cols": _BUS_COLS, "text": text}
+
+
+# "this bus" = the first bus of the last answer or board (route + direction), for "I'll take this bus".
+_last_shown: dict = {}
+
+
+def _remember_shown(deps: list) -> None:
+    if deps:
+        _last_shown.clear()
+        _last_shown.update(route=deps[0]["route"], headsign=deps[0]["headsign"], at=time.time())
+
+
+# ── "Show me the bus times": a bus board on the Command Center ────────────────
+_BOARD_COLS = [[0, "w"], [0.64, "e"], [0.82, "e"], [1.0, "e"]]
+_board_lock = threading.Lock()
+_board_gen = 0                       # a newer board stops the older one's refresh loop
+_BOARD_TTL = 90                      # seconds each refresh keeps the card up (refresh is every 60)
+
+
+def bus_board_card(deps: list, now: float | None = None) -> dict:
+    """One section per route (soonest first), one row per direction: where it goes, the
+    next two departures as live countdowns, LIVE/SCHED for the first."""
+    now = now or time.time()
+    routes: dict = {}
+    for d in deps:
+        routes.setdefault(d["route"], {}).setdefault(d["headsign"] or d["stop"], []).append(d)
+    order = sorted(routes, key=lambda r: min(x["time"] for ds in routes[r].values() for x in ds))
+    sections, spoken = [], []
+    for r in order:
+        dirs = sorted(routes[r].items(), key=lambda kv: kv[1][0]["time"])
+        stops = {ds[0]["stop"] for _, ds in dirs if ds[0]["stop"]}
+        one_stop = len(stops) == 1
+        rows = []
+        for head, ds in dirs[:3]:
+            label = head if one_stop or not ds[0]["stop"] else f"{head} · {ds[0]['stop']}"
+            rows.append([label, {"until": ds[0]["time"]},
+                         {"until": ds[1]["time"]} if len(ds) > 1 else "",
+                         {"t": "LIVE", "color": "green"} if ds[0]["live"] else {"t": "SCHED", "color": "dim"}])
+        walk = round(walk_seconds(dirs[0][1][0]) / 60)
+        right = f"{stops.pop().upper()} · {walk} MIN WALK" if one_stop else f"{walk} MIN WALK"
+        sections.append({"heading": f"ROUTE {r}", "right": right,
+                         "rows": rows, "cols": _BOARD_COLS})
+        first = dirs[0]
+        spoken.append(f"The {r} to {first[0]} {_in_minutes(first[1][0]['time'], now)}")
+    first = deps[0]
+    return {"title": "BUS TIMES", "subtitle": f"UPDATED {_clock(datetime.datetime.fromtimestamp(now))}",
+            "caption": f"Next: {first['route']} to {first['headsign'] or first['stop']}",
+            "sections": sections, "text": ". ".join(spoken[:4]) + "."}
+
+
+def _board_departures(route: str | None) -> list:
+    coords = _home_coords()
+    if not coords:
+        return []
+    wanted = [route.lower()] if route else [r.lower() for r in BUS_ROUTES]
+    return _transit_departures(*coords, wanted)
+
+
+def _open_hud_visible() -> bool:
+    import hud_bridge
+    if hud_bridge.hud_visible():
+        return True
+    if not hud_bridge.open_hud():
+        return False
+    for _ in range(40):
+        if hud_bridge.hud_visible():
+            return True
+        time.sleep(0.15)
+    return hud_bridge.hud_running()
+
+
+def _board_refresh(gen: int, route: str | None) -> None:
+    """Every minute while the card is still up: fresh live times, redrawn in place."""
+    import hud_bridge
+    end = time.time() + BUS_SCREEN_MINUTES * 60
+    while time.time() < end:
+        time.sleep(60)
+        if gen != _board_gen or hud_bridge.card_on_screen() is None:
+            return                                   # dismissed, replaced, or HUD closed
+        try:
+            deps = _board_departures(route)
+        except Exception as e:
+            log.warning(f"Bus board refresh failed: {type(e).__name__}: {e}")
+            continue                                 # keep the old card; its countdowns still tick
+        if not deps or gen != _board_gen:
+            return
+        last = time.time() + 60 >= end
+        if not hud_bridge.update_card(bus_board_card(deps), _BOARD_TTL if not last else 45):
+            return
+    log.info("Bus board: stopped refreshing")
+
+
+def handle_bus_screen(route: str | None = None) -> None:
+    """"show me the bus times": open the Command Center with a live bus board."""
+    global _board_gen
+    import hud_bridge
+    import state
+    if not TRANSIT_API_KEY or not BUS_HOME:
+        handle_bus(route)                            # same "set it up" answers / Maps fallback
+        return
+    try:
+        deps = _board_departures(route)
+    except Exception as e:
+        log.warning(f"Bus board lookup failed: {type(e).__name__}: {e}")
+        speak("I couldn't reach the transit service.")
+        return
+    if not deps:
+        speak(f"No {route} coming to the stops near you right now." if route
+              else "No buses coming to the stops near you right now.")
+        return
+    card = bus_board_card(deps)
+    _remember_shown(deps)
+    if state.game_active or not _open_hud_visible():
+        speak(card["text"])                           # never pop the HUD over a game
+        return
+    if not hud_bridge.show_card(card, seconds=_BOARD_TTL, force=True):
+        speak(card["text"])
+        return
+    with _board_lock:
+        _board_gen += 1
+        gen = _board_gen
+    log.info(f"\U0001f5a5 Bus board: {len(deps)} departures, route={route}")
+    threading.Thread(target=_board_refresh, args=(gen, route), daemon=True, name="bus-board").start()
 
 
 # ── Google Routes ─────────────────────────────────────────────────────────────
@@ -314,7 +459,22 @@ def _cancel_leave() -> bool:
     return bool(t)
 
 
-def handle_bus_leave(action: str = "start", route: str | None = None) -> None:
+def pick_bus(deps: list, now: float, route: str | None = None, headsign: str | None = None) -> dict | None:
+    """The first bus you can still walk to in time (each stop's own walk), matching the
+    route and — if given — the direction (a word of the headsign, "downtown")."""
+    for d in deps:
+        if route and d["route"].lower() != route.lower():
+            continue
+        if headsign and headsign.lower() not in d["headsign"].lower():
+            continue
+        if d["time"] - now >= walk_seconds(d):
+            return d
+    return None
+
+
+def handle_bus_leave(action: str = "start", route: str | None = None, headsign: str | None = None) -> None:
+    """"tell me when to leave for the 88", "I'll take this bus" (action "this": the first
+    bus on the last board/answer, same direction), "I'll take the 88 to Downtown"."""
     global _leave_timer
     if action == "cancel":
         speak("Bus alert cancelled." if _cancel_leave() else "There's no bus alert set.")
@@ -322,7 +482,11 @@ def handle_bus_leave(action: str = "start", route: str | None = None) -> None:
     if not TRANSIT_API_KEY or not BUS_HOME:
         speak("I need live bus times for that. Add a Transit key and BUS_HOME to local secrets.")
         return
-    walk = BUS_WALK_MINUTES * 60
+    if action == "this":
+        if not _last_shown or time.time() - _last_shown.get("at", 0) > 1800:
+            speak("Which bus? Say show me the bus times first, or I'll take the 88.")
+            return
+        route, headsign = _last_shown["route"], _last_shown["headsign"]
     try:
         deps = _live_departures(route)
     except Exception as e:
@@ -330,14 +494,17 @@ def handle_bus_leave(action: str = "start", route: str | None = None) -> None:
         speak("I couldn't reach the transit service.")
         return
     now = time.time()
-    catchable = [d for d in deps if d["time"] - now >= walk]
-    if not catchable:
-        speak(f"I don't see a{' ' + route if route else ''} bus you can still make.")
+    bus = pick_bus(deps, now, route, headsign)
+    what = f"{route} to {headsign}" if route and headsign else route or ""
+    if not bus:
+        speak(f"I don't see a{' ' + what if what else ''} bus you can still make.")
         return
-    bus = catchable[0]
+    walk = walk_seconds(bus)
     lead = bus["time"] - now - walk - 60          # leave a minute early
+    to = f" to {bus['headsign']}" if bus["headsign"] else ""
     if lead < 60:
-        speak(f"Leave now. The {bus['route']} comes {_in_minutes(bus['time'], now)}.")
+        speak(f"Leave now. The {bus['route']}{to} comes {_in_minutes(bus['time'], now)}"
+              f" at {bus['stop'] or 'your stop'}.")
         return
 
     def _fire():
@@ -352,7 +519,8 @@ def handle_bus_leave(action: str = "start", route: str | None = None) -> None:
                 eta = fresh[0]["time"]
         except Exception as e:
             log.info(f"Bus leave alert: refresh failed ({type(e).__name__}) — using the plan")
-        speak(f"Time to leave. The {bus['route']} comes {_in_minutes(eta, time.time())}.")
+        speak(f"Time to leave. The {bus['route']}{to} comes {_in_minutes(eta, time.time())}"
+              f" at {bus['stop'] or 'your stop'}.")
 
     _cancel_leave()
     t = threading.Timer(lead, _fire)
@@ -362,6 +530,7 @@ def handle_bus_leave(action: str = "start", route: str | None = None) -> None:
         _leave_timer = t
     t.start()
     leave_at = datetime.datetime.fromtimestamp(now + lead)
-    speak(f"I'll tell you when to leave, around {_clock(leave_at)}, "
-          f"for the {bus['route']} at {_clock(datetime.datetime.fromtimestamp(bus['time']))}.")
-    log.info(f"Bus leave alert in {lead / 60:.0f} min for route {bus['route']}.")
+    speak(f"I'll tell you when to leave, around {_clock(leave_at)}, for the {bus['route']}{to} "
+          f"at {_clock(datetime.datetime.fromtimestamp(bus['time']))}. "
+          f"That's about {round(walk / 60)} minutes to {bus['stop'] or 'the stop'}.")
+    log.info(f"Bus leave alert in {lead / 60:.0f} min for route {bus['route']} ({bus['headsign']}).")

@@ -68,13 +68,13 @@ from handlers.prayer import handle_prayer_times, handle_prayer_alerts
 from handlers import lecture
 from handlers.dictation import handle_dictation
 from handlers.ai_handler import (
-    ask_ai, ask_wolfram, command_from_reply, ROUTE_BLOCKED, route_plausible, log_miss,
+    ask_ai, ask_wolfram, command_from_reply, ROUTE_BLOCKED, route_plausible, log_miss, LOOKUP_INTENTS,
 )
 from handlers.hud import handle_hud, handle_card, handle_quiet_mode, handle_resume_speech
 from handlers.diagnostics import handle_diagnostics
 from handlers.routines import handle_goodnight
 from handlers.agenda import handle_calendar
-from handlers.transit import handle_bus, handle_bus_leave
+from handlers.transit import handle_bus, handle_bus_leave, handle_bus_screen
 from handlers.whatsapp import handle_whatsapp_message, handle_send_pending
 from handlers.discord_voice import handle_discord_join
 from handlers.racing import handle_race_info, handle_race_setup
@@ -349,7 +349,8 @@ def _dispatch(text: str, intent: str, args: list, heard: str | None = None) -> N
     elif intent == "timer_ctl":       handle_timer_control(args[0], args[1])
     elif intent == "calendar":        handle_calendar(args[0])
     elif intent == "bus":             handle_bus(args[0], args[1])
-    elif intent == "bus_leave":       handle_bus_leave(args[0], args[1])
+    elif intent == "bus_screen":      handle_bus_screen(args[0])
+    elif intent == "bus_leave":       handle_bus_leave(*args)
     elif intent == "read_selection":
         if not (hud_bridge.card_on_screen() and handle_card("read")):   # "read that" with a card up
             handle_read_selection()
@@ -470,7 +471,14 @@ def _dispatch(text: str, intent: str, args: list, heard: str | None = None) -> N
                     _say_answer(args[0], reply)
             else:
                 routed, *rargs = parse_intent(cmd)
-                if routed == "ai":
+                if routed in LOOKUP_INTENTS and not streamed:
+                    wt.join(timeout=8)
+                if routed in LOOKUP_INTENTS and wolf.get("r"):
+                    # A factual question the AI would only have searched for: Wolfram answered it.
+                    log.info(f"AI picked {cmd!r} → {routed}; Wolfram has the answer, saying that instead.")
+                    log_miss(text, "answered", cmd)
+                    _say_answer(args[0], wolf["r"])
+                elif routed == "ai":
                     # A made-up command ("convert 35 dollars per hour to yearly salary"):
                     # nothing to run, so ask for a plain answer instead of "Didn't catch that".
                     log.info(f"AI named a command that doesn't exist ({cmd!r}); asking for an answer.")

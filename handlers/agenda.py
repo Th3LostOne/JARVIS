@@ -187,6 +187,21 @@ def agenda_sentence(offset: int = 0, upcoming_only: bool = True) -> str | None:
     return f"You have {n} event{'s' * (n != 1)} {day}: {_describe(evs)}."
 
 
+def next_event_when(e: dict, now: datetime.datetime) -> str:
+    """'in 20 minutes', 'tomorrow at 9 AM', 'Monday at 2 PM', 'on Monday December 28, all day'."""
+    days = (e["start"].date() - now.date()).days
+    day = ("today" if days == 0 else "tomorrow" if days == 1 else
+           f"{e['start']:%A}" if days < 7 else f"{e['start']:%A %B} {e['start'].day}")
+    if e["all_day"]:
+        return f"{day}, all day" if days <= 1 else f"on {day}, all day"
+    mins = int((e["start"] - now).total_seconds() // 60)
+    if mins <= 0:
+        return "now"
+    if mins < 60:
+        return f"in {mins} minutes"
+    return f"at {_clock(e['start'])}" if days == 0 else f"{'on ' * (days >= 7)}{day} at {_clock(e['start'])}"
+
+
 def handle_calendar(when: str = "today") -> None:
     if not configured():
         speak("Your calendar isn't connected yet. Paste your calendar's private iCal link "
@@ -195,17 +210,16 @@ def handle_calendar(when: str = "today") -> None:
     try:
         now = datetime.datetime.now().astimezone()
         if when == "next":
-            evs = [e for e in events_between(now, now + datetime.timedelta(days=30))
-                   if not e["all_day"] and e["start"] >= now - datetime.timedelta(minutes=5)]
+            # Timed events from now on, and all-day ones from tomorrow (today's already started).
+            evs = sorted((e for e in events_between(now, now + datetime.timedelta(days=30))
+                          if (e["start"].date() > now.date() if e["all_day"]
+                              else e["start"] >= now - datetime.timedelta(minutes=5))),
+                         key=lambda e: e["start"])
             if not evs:
                 speak("Nothing coming up in the next month.")
                 return
             e = evs[0]
-            mins = int((e["start"] - now).total_seconds() // 60)
-            when_txt = ("now" if mins <= 0 else f"in {mins} minutes" if mins < 60 else
-                        f"at {_clock(e['start'])}" if e["start"].date() == now.date() else
-                        f"tomorrow at {_clock(e['start'])}" if (e["start"].date() - now.date()).days == 1 else
-                        f"{e['start']:%A} at {_clock(e['start'])}")
+            when_txt = next_event_when(e, now)
             where = f", in {e['where']}" if e["where"] else ""
             msg = f"Next up: {e['title']}, {when_txt}{where}."
             rows, colors = event_rows(evs[:6], now, show_day=True)

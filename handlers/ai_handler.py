@@ -184,6 +184,22 @@ _FACTUAL_RE = re.compile(
 _CONTEXT_WORDS_RE = re.compile(r"\b(?:he|she|it|they|him|her|them|that|this|those|these|you|your|i|my|me)\b")
 
 
+# Commands that only look something up: when the AI routes a factual question to one of
+# these ("how many calories in a banana" → "search for calories in a banana") and Wolfram
+# has the answer, the answer is spoken instead of opening a search.
+LOOKUP_INTENTS = {"web_search", "wikipedia", "define"}
+
+# "… at 1:34 P.M. Eastern Standard Time, Sunday, December 20, 2026" — Wolfram stamps live
+# values (moon distance, prices) with the moment; nobody needs that read out.
+_WOLF_STAMP_RE = re.compile(r"\s+(?:at|as of)\s+\d{1,2}:\d{2}\s*[AP]\.?M\.?(?:\s+[A-Z][A-Za-z]*)*\s+Time"
+                            r"(?:,\s*[A-Z][a-z]+day)?(?:,\s*[A-Z][a-z]+\s+\d{1,2}(?:,\s*\d{4})?)?")
+
+
+def tidy_wolfram(text: str) -> str:
+    text = _WOLF_STAMP_RE.sub("", text.strip())
+    return text if text.endswith((".", "!", "?")) else text + "."
+
+
 def ask_wolfram(question: str) -> str | None:
     if not WOLFRAM_APP_ID:
         return None
@@ -199,7 +215,7 @@ def ask_wolfram(question: str) -> str | None:
         )
         if r.status_code == 200 and r.text.strip():
             log.info("Answered via Wolfram|Alpha.")
-            return r.text.strip()
+            return tidy_wolfram(r.text)
         log.info(f"Wolfram had no answer (HTTP {r.status_code}) — using Ollama.")
     except Exception as e:
         log.warning(f"Wolfram error: {e}")
