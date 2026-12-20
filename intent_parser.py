@@ -1018,6 +1018,14 @@ _PRAYER_NAMES = {
     "jummah": "jumuah", "jumuah": "jumuah", "jumah": "jumuah", "juma": "jumuah", "jumma": "jumuah",
     "jummuah": "jumuah",
 }
+# What Whisper made of a name that is also ordinary words ("how long till i issue" = Isha).
+# Only trusted after a prayer-time question ("how long till…", "when is…"), never alone.
+_PRAYER_HEARD = {
+    "i issue": "isha", "i shah": "isha", "i sha": "isha", "ishah": "isha", "eisha": "isha", "asia": "isha",
+    "a shah": "isha", "issa": "isha", "acer": "asr", "assar": "asr", "asur": "asr",
+    "mcgrib": "maghrib", "magreeb": "maghrib", "fajir": "fajr", "fudger": "fajr",
+}
+_HEARD_RX = "|".join(re.escape(k).replace(r"\ ", r"\s+") for k in sorted(_PRAYER_HEARD, key=len, reverse=True))
 _PRAYER_WORD = r"(?:prayer|salah|salat|salaah|namaz|namaaz|athan|adhan|azan|azaan|adan)"
 
 
@@ -1056,13 +1064,23 @@ def _prayer_intents(t: str):
                      rf"|when\s+(?:do\s+i|should\s+i|can\s+i)\s+pray(?:\s+today|\s+(tomorrow))?", t)
     if m:
         return ("prayer_times", None, any(m.groups()))
-    if re.fullmatch(rf"(?:when(?:'s|\s+is)|what(?:'s|\s+is)|what\s+time\s+is)\s+(?:the\s+)?next\s+{pw}(?:\s+time)?"
-                    rf"|next\s+{pw}(?:\s+time)?|how\s+long\s+(?:until|till|til|before)\s+(?:the\s+)?next\s+{pw}", t):
+    until = r"(?:until|till|til|before|to)"
+    ask = (rf"(?:when(?:'s|\s+is|\s+does|\s+do)|what\s+time(?:'s|\s+is|\s+does|\s+do\s+i\s+pray)"
+           rf"|what(?:'s|\s+is)\s+the\s+time\s+(?:for|of)|time\s+for|is\s+it(?:\s+time\s+for)?|has"
+           rf"|how\s+long(?:\s+is\s+it|\s+is\s+there)?\s+{until}"
+           rf"|how\s+(?:much|many)\s+(?:time|minutes|hours)(?:\s+is\s+there|\s+is\s+it|\s+is|\s+do\s+i\s+have)?(?:\s+left)?\s+(?:{until}|for)"
+           rf"|how\s+long\s+(?:do\s+i\s+have|have\s+i\s+got|is\s+left|left)(?:\s+left)?\s+(?:for|in|of|{until})"
+           rf"|(?:how\s+much\s+)?time\s+left\s+(?:for|in|of|{until}))")
+    if re.fullmatch(rf"(?:(?:when(?:'s|\s+is)|what(?:'s|\s+is)|{ask})\s+(?:the\s+)?)?next\s+{pw}(?:\s+time)?", t):
         return ("prayer_times", "next", False)
-    m = re.fullmatch(rf"(?:(?:when(?:'s|\s+is)|what\s+time\s+is|what\s+time's|what\s+time\s+do\s+i\s+pray"
-                     rf"|what(?:'s|\s+is)\s+the\s+time\s+(?:for|of)|how\s+long\s+(?:until|till|til|before)|time\s+for)\s+)?"
-                     rf"({names})(?:\s+{pw})?(?:\s+time)?(?:\s+today|\s+(tomorrow))?", t)
-    if m and (m.group(0) != m.group(1) or len(m.group(1)) > 3):
+    tail = (rf"(?:\s+{pw})?(?:\s+time)?(?:\s+(?:start|starts|begin|begins|end|ends|finish|finishes|come\s+in"
+            rf"|started|begun|over|in|yet))?(?:\s+today|\s+(tomorrow))?(?:\s+yet)?")
+    m = re.fullmatch(rf"{ask}\s+(?:the\s+)?({names}|{_HEARD_RX}){tail}", t)
+    if m:
+        k = re.sub(r"\s+", " ", m.group(1))
+        return ("prayer_times", _PRAYER_NAMES.get(k) or _PRAYER_HEARD[k], bool(m.group(2)))
+    m = re.fullmatch(rf"({names}){tail}", t)
+    if m and len(m.group(1)) > 3:          # a bare "asr" is too short to trust
         return ("prayer_times", _PRAYER_NAMES[m.group(1)], bool(m.group(2)))
     return None
 
@@ -1271,6 +1289,9 @@ _REWORDS = [   # (fullmatch pattern, catalog phrase or function of the match)
     (r"(?:find|get|pull\s+up|locate)\s+(?:me\s+)?(?:that|the|my)\s+(.+?)\s+(?:document|doc|file|pdf)",
      lambda m: f"find my {m.group(1)}"),
     (r"(?:open|show\s+me|pull\s+up|bring\s+up|dig\s+up|get|grab)\s+(?:me\s+)?(?:my|the)\s+(resume|résumé|cv)",
+     lambda m: ("open_named", m.group(1))),
+    (r"(?:open|pull\s+up|bring\s+up)\s+(?:me\s+)?(?:that|the|my)\s+(.+?)\s+"
+     r"(?:document|doc|file|pdf|spreadsheet|presentation|slides|essay|report)",
      lambda m: ("open_named", m.group(1))),
     (r"(?:make|set|use)\s+(?:that|it|this|that\s+one|this\s+one)\s+(?:as\s+)?my\s+main\s+(.+)"
      r"|(?:that's|thats|that\s+is|this\s+is)\s+my\s+main\s+(.+)",
@@ -1665,8 +1686,9 @@ def parse_intent(text: str) -> tuple:
                     r"|when(?:'s|\s+is)\s+my\s+next\s+(?:event|meeting|class|appointment)"
                     r"|what\s+do\s+i\s+have\s+next", t):
         return ("calendar", "next")
-    _anyday = re.fullmatch(r"(?:do\s+i\s+have\s+(?:anything|any\s+(?:plans|meetings|events|classes))|am\s+i\s+(?:free|busy))"
-                           r"(?:\s+on)?\s+(today|tomorrow|this\s+week)", t)
+    _anyday = re.fullmatch(r"(?:do\s+i\s+have\s+(?:anything|any\s+(?:plans|meetings|events|classes))|am\s+i\s+(?:free|busy)"
+                           r"|what(?:'s|\s+is)\s+(?:on|happening|going\s+on)|what\s+do\s+i\s+have(?:\s+on)?"
+                           r"|anything\s+on)(?:\s+on|\s+for)?\s+(today|tomorrow|this\s+week)", t)
     if _anyday:
         return ("calendar", {"this week": "week"}.get(_anyday.group(1), _anyday.group(1)))
 

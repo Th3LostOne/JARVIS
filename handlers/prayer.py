@@ -211,9 +211,29 @@ def due_alerts(times: dict, now: datetime.datetime, said: list, before: int) -> 
     return out
 
 
+def _announce(st: dict, msg: str, held: str | None) -> None:
+    """Say one due alert. Mid-game it is still spoken and the music paused (PRAYER_IN_GAMES),
+    or held until the game ends."""
+    import config
+    import state
+    from handlers.screentime import _idle_seconds    # lazy
+    # a wheel/controller isn't Windows input: mid-game the PC only looks idle
+    if not state.game_active and _idle_seconds() > 900:
+        log.info(f"Prayer reminder skipped (PC idle): {msg}")
+        return
+    log.info(f"Prayer reminder: {msg}")
+    if state.game_active and not config.PRAYER_IN_GAMES:
+        if held:                 # a heads-up is useless after the game
+            state.say_or_hold(held)
+        return
+    # Spotify is paused through its own window: the game keeps focus
+    if held and _pauses_music(st) and _pause_music():
+        msg += " I've paused your music. Say resume when you're done."
+    speak(msg)
+
+
 def _watch_loop() -> None:
     from config import PRAYER_REMIND_BEFORE
-    import state
     loc = None
     while True:
         try:
@@ -228,18 +248,7 @@ def _watch_loop() -> None:
                     for key, msg, held in due_alerts(times, now, st.get("said", []), PRAYER_REMIND_BEFORE):
                         st.setdefault("said", []).append(key)
                         _save(st)
-                        from handlers.screentime import _idle_seconds    # lazy
-                        if _idle_seconds() > 900:
-                            log.info(f"Prayer reminder skipped (PC idle): {msg}")
-                            continue
-                        log.info(f"Prayer reminder: {msg}")
-                        if state.game_active:
-                            if held:                 # a heads-up is useless after the game
-                                state.say_or_hold(held)
-                        else:
-                            if held and _pauses_music(st) and _pause_music():
-                                msg += " I've paused your music. Say resume when you're done."
-                            speak(msg)
+                        _announce(st, msg, held)
         except Exception as e:
             log.warning(f"Prayer reminder check failed: {e}")
         time.sleep(30)

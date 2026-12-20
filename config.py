@@ -851,6 +851,7 @@ PRAYER_LOCATION      = getattr(_local_secrets, "PRAYER_LOCATION", None)
 PRAYER_OFFSETS       = getattr(_local_secrets, "PRAYER_OFFSETS", None) or {}
 PRAYER_PAUSE_MUSIC   = True         # pause Spotify (music only, never videos) when a prayer begins;
                                     #   "don't pause music at prayer time" switches it off by voice
+PRAYER_IN_GAMES      = True         # speak "It's time for Asr" (and pause music) even mid-game; False = hold it till the game ends
 SCREEN_TIME_SAMPLE = 5              # seconds between foreground-app samples
 SCREEN_TIME_IDLE   = 300            # no keyboard/mouse this long → not counted
 SCREEN_TIME_DAYS   = 35             # days of screen time kept

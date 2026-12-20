@@ -1421,6 +1421,26 @@ class Round4Routing(unittest.TestCase):
         self.assertIn("dictation", ROUTE_BLOCKED)
 
 
+class MissedPhrases(unittest.TestCase):
+    """Phrases from the missed-phrase log that now have a rule."""
+    CASES = [
+        ("what's on this week", ("calendar", "week")),
+        ("what do i have today", ("calendar", "today")),
+        ("what's on tomorrow", ("calendar", "tomorrow")),
+        ("open the budget spreadsheet", ("find_file", "open_named", "budget")),
+    ]
+
+    def test_routes(self):
+        for phrase, want in self.CASES:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), want)
+
+    def test_named_file_route_needs_the_name(self):
+        from handlers.ai_handler import route_plausible
+        self.assertFalse(route_plausible("open the tax return file", "open my resume", "find_file"))
+        self.assertTrue(route_plausible("where is the essay i wrote on lincoln", "find my lincoln essay", "find_file"))
+
+
 class NextEvent(unittest.TestCase):
     def test_wording(self):
         import datetime as dt
@@ -1508,6 +1528,18 @@ class PrayerTimes(unittest.TestCase):
         ("what's the time for maghrib", ("prayer_times", "maghrib", False)),
         ("when is zuhr", ("prayer_times", "dhuhr", False)),
         ("when is jummah", ("prayer_times", "jumuah", False)),
+        # how it was really said / heard
+        ("how long till i issue", ("prayer_times", "isha", False)),
+        ("when is asia", ("prayer_times", "isha", False)),
+        ("how much time till maghrib", ("prayer_times", "maghrib", False)),
+        ("how much time is left until fajr", ("prayer_times", "fajr", False)),
+        ("time left for isha", ("prayer_times", "isha", False)),
+        ("how long do i have for dhuhr", ("prayer_times", "dhuhr", False)),
+        ("when does isha end", ("prayer_times", "isha", False)),
+        ("is it isha yet", ("prayer_times", "isha", False)),
+        ("has maghrib started", ("prayer_times", "maghrib", False)),
+        ("what time is the isha prayer", ("prayer_times", "isha", False)),
+        ("how much time until the next prayer", ("prayer_times", "next", False)),
         ("turn on prayer reminders", ("prayer_alerts", "on")),
         ("turn off athan reminders", ("prayer_alerts", "off")),
         ("adhan alerts on", ("prayer_alerts", "on")),
@@ -1519,7 +1551,27 @@ class PrayerTimes(unittest.TestCase):
         ("stop pausing my music for salah", ("prayer_alerts", "music_off")),
         ("keep the music playing during prayer", ("prayer_alerts", "music_off")),
     ]
-    NOT_PRAYER = ["message aisha", "asr", "play maghrib", "what time is it", "when is sunset", "pause music"]
+    NOT_PRAYER = ["message aisha", "asr", "asia", "i issue", "how much time is left", "how long till christmas", "play maghrib", "what time is it", "when is sunset", "pause music"]
+
+    def test_spoken_mid_game_with_music_paused(self):
+        from unittest import mock
+        import config, state
+        import handlers.prayer as pr
+        import handlers.screentime as stime
+        said = []
+        with mock.patch.object(state, "game_active", True), \
+             mock.patch.object(stime, "_idle_seconds", return_value=3600), \
+             mock.patch.object(pr, "_pause_music", return_value=True), \
+             mock.patch.object(pr, "speak", side_effect=said.append), \
+             mock.patch.object(state, "say_or_hold") as hold:
+            with mock.patch.object(config, "PRAYER_IN_GAMES", True):
+                pr._announce({"pause_music": True}, "It's time for Asr.", "Asr began at 2:05 PM.")
+            self.assertEqual(said, ["It's time for Asr. I've paused your music. Say resume when you're done."])
+            hold.assert_not_called()
+            with mock.patch.object(config, "PRAYER_IN_GAMES", False):
+                pr._announce({}, "It's time for Isha.", "Isha began at 5:52 PM.")
+            hold.assert_called_once_with("Isha began at 5:52 PM.")
+            self.assertEqual(len(said), 1)
 
     def test_pause_music_only_when_spotify_plays(self):
         from unittest import mock

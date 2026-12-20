@@ -148,6 +148,11 @@ _ROUTE_SUSPECT = {"hud", "card", "quiet_mode", "party_mode", "resume_speech", "a
                   "repeat_last"}
 
 
+# Commands about one named thing: the routed phrase must name what was said, not just share the verb.
+_ROUTE_NAMED = {"find_file", "pin"}
+_ROUTE_VERBS = {"open", "find", "show", "get", "pull", "up", "bring", "file", "document", "doc", "main"}
+
+
 def route_plausible(heard: str, cmd: str, intent: str | None = None) -> bool:
     """llama3 fell back to the first catalog entry ("show commands") or a random one when
     unsure — "please" became quiet mode, "path to jarvis" opened the HUD. A routed command
@@ -157,6 +162,10 @@ def route_plausible(heard: str, cmd: str, intent: str | None = None) -> bool:
     def words(s):
         return {w for w in re.findall(r"[a-z0-9']+", s.lower()) if w not in _ROUTE_STOP and len(w) > 1}
     h, c = words(heard), words(cmd)
+    if intent in _ROUTE_NAMED:
+        # "open the local secrets file" → "open my resume": sharing "open" isn't enough
+        h, c = h - _ROUTE_VERBS, c - _ROUTE_VERBS
+        return bool(h & c) or any(len(a) >= 4 and len(b) >= 4 and a[:4] == b[:4] for a in h for b in c)
     if h & c or any(len(a) >= 4 and len(b) >= 4 and (a.startswith(b[:4]) or b.startswith(a[:4]))
                     for a in h for b in c):
         return True

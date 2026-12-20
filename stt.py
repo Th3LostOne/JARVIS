@@ -35,7 +35,8 @@ def _playlist_hint() -> str:
 
 
 _PROMPT = ("Jarvis, open Spotify. Jarvis, what's the weather? Join gaming on Discord. "
-           "League of Legends, Steam, WhatsApp, Brave, VS Code." + _playlist_hint())
+           "League of Legends, Steam, WhatsApp, Brave, VS Code. "
+           "When is Fajr, Dhuhr, Asr, Maghrib, Isha?" + _playlist_hint())
 
 # Whisper invents these on breath/noise-only clips.
 _HALLUCINATIONS = {

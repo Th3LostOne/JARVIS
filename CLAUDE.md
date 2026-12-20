@@ -350,13 +350,16 @@ Never read or modify these — they are runtime-generated (in `%LOCALAPPDATA%\JA
   `get_read_available()`, never block on `read()`. "stop recording" goes to the lecture when one is recording.
 - **Prayer reminders** (`handlers/prayer.py`): times are computed offline (PrayTimes.org formulas; the test
   pins Toronto against api.aladhan.com). Spoken when a prayer begins (≤10 min late, once per day per prayer),
-  optional heads-up `PRAYER_REMIND_BEFORE`; skipped when idle 15 min, held as "Asr began at …" during games.
+  optional heads-up `PRAYER_REMIND_BEFORE`; skipped when idle 15 min (not during games: a wheel/controller doesn't count as input), spoken mid-game
+  with the music paused (`PRAYER_IN_GAMES`; False = held as "Asr began at …" until the game ends).
   Dhuhr on Friday is spoken as Jumu'ah. `PRAYER_LOCATION` / `PRAYER_OFFSETS` come from `local_secrets.py`
   (the user's city — never commit it): a fixed place, so a VPN can't move the times, and minutes per prayer
   to match the mosque. Mawaqit (where many mosques publish) obfuscates its timetable and its API is
   partner-only — don't scrape or decode it. `PRAYER_PAUSE_MUSIC` (voice toggle stored as `pause_music` in the
   state file) pauses Spotify via `media.pause_music()` — its own window, only if the title shows a track —
   never the global media key, which would also pause a browser video. Name matching is fullmatch over `intent_parser._PRAYER_NAMES` (STT
-  spellings) — a bare 3-letter "asr" and names like "aisha" never match.
+  spellings) — a bare 3-letter "asr" and names like "aisha" never match. Mishearings that are also ordinary words ("i issue", "asia" = Isha)
+  live in `_PRAYER_HEARD` and count only after a prayer-time question ("how long till…"); the STT prompt
+  (`stt._PROMPT`) lists the five names so Whisper spells them right in the first place.
 - **F1 alerts** are skipped when the PC has been idle 15 min (overnight sessions), and held during games.
 - **LAN scan** names makers from the MAC prefix; a "locally administered" MAC (phones with Wi-Fi privacy) has none.
