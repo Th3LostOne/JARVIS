@@ -16,9 +16,12 @@ from config import (
     _TIMER_APP, _TIMER_QUEUE, _TIMER_STATE, _TIMER_PID,
     PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE,
 )
+from paths import data
 from tts import speak
 
 log = logging.getLogger("JARVIS")
+
+_REMIND_FILE = data(".reminders.json")          # written by timer_app.py
 
 _MAX_TIMER_SECS = 24 * 3600
 
@@ -232,6 +235,90 @@ def handle_reminder_at(when_text: str | None, message: str) -> None:
     speak(f"I'll remind you at {_clock_label(at)}.")
     _timer_send({"cmd": "reminder", "message": message, "secs": secs})
     log.info(f"Reminder queued for {at:%Y-%m-%d %H:%M}: {message}")
+
+
+def handle_list_reminders() -> None:
+    """"do I have any reminders": the timer app's reminders plus the bus leave alert."""
+    from handlers.transit import alert_sentence
+    try:
+        with open(_REMIND_FILE, encoding="utf-8") as f:
+            due = sorted((r["due"], r["message"]) for r in json.load(f) if r["due"] > time.time())
+    except FileNotFoundError:
+        due = []
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        log.warning(f"Reminders unreadable: {type(e).__name__}: {e}")
+        speak("I couldn't read your reminders.")
+        return
+    parts = [f"{msg}, at {_clock_label(datetime.datetime.fromtimestamp(ts))}." for ts, msg in due[:5]]
+    if len(due) > 5:
+        parts.append(f"And {len(due) - 5} more.")
+    if parts:
+        parts.insert(0, "You have one reminder:" if len(due) == 1 else f"You have {len(due)} reminders:")
+    bus = alert_sentence()
+    if bus:
+        parts.append(f"{'Also, for the bus: ' if parts else 'Just the bus. '}{bus}")
+    speak(" ".join(parts) or "You don't have any reminders set.")
+
+
+def _pending_reminders() -> list:
+    """The timer app's reminders still to come, in the order they were set."""
+    try:
+        with open(_REMIND_FILE, encoding="utf-8") as f:
+            return [r for r in json.load(f) if r["due"] > time.time()]
+    except FileNotFoundError:
+        return []
+
+
+def handle_cancel_reminder(which: str | None = None) -> None:
+    """"cancel the reminder" (which None: the only one, else ask which), "cancel all my reminders"
+    ("all", the bus alert too), "cancel the last reminder", "cancel the reminder to call mom"."""
+    from handlers.transit import leave_alert_set, _cancel_leave
+    try:
+        due = _pending_reminders()
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        log.warning(f"Reminders unreadable: {type(e).__name__}: {e}")
+        speak("I couldn't read your reminders.")
+        return
+    bus = leave_alert_set()
+    if which == "last" and not due:
+        which = None                                # only the bus alert, or nothing at all
+    if which == "all":
+        if not due and not bus:
+            speak("You don't have any reminders set.")
+            return
+        if due:
+            _timer_send({"cmd": "cancel_reminders", "dues": [r["due"] for r in due]})
+        if bus:
+            _cancel_leave()
+        n = len(due) + bus
+        speak("Reminder cancelled." if n == 1 else "Both reminders cancelled." if n == 2 else f"All {n} reminders cancelled.")
+        return
+    if which == "last":
+        pick = due[-1:]
+    elif which:
+        words = set(re.findall(r"[a-z']+", which.lower())) - {"the", "a", "my", "to", "and"}
+        pick = [r for r in due if words and words <= set(re.findall(r"[a-z']+", r["message"].lower()))]
+        if not pick:
+            speak(f"I couldn't find a reminder about {which}.")
+            return
+    elif len(due) + bus == 0:
+        speak("You don't have any reminders set.")
+        return
+    elif len(due) + bus == 1:
+        if bus:
+            _cancel_leave()
+            speak("Bus alert cancelled.")
+            return
+        pick = due
+    else:
+        names = [r["message"] for r in due[:4]] + (["the bus"] if bus else [])
+        speak(f"You have {len(due) + bus} reminders: {', '.join(names)}. Which one? Say, for example, "
+              f"cancel the reminder to {due[0]['message']}, or cancel all reminders.")
+        return
+    _timer_send({"cmd": "cancel_reminders", "dues": [r["due"] for r in pick]})
+    speak(f"Cancelled the reminder to {pick[0]['message']}." if len(pick) == 1
+          else f"Cancelled {len(pick)} reminders.")
+    log.info(f"Cancelled {len(pick)} reminder(s).")
 
 
 def _active_timers() -> list:

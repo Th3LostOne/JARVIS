@@ -68,6 +68,11 @@ WAKE_THREADS = 4
 # ── Conversational mode ───────────────────────────────────────────────────────
 CONVO_TIMEOUT     = 10       # after a command, follow-ups need no wake word for this long
 STARTUP_WINDOW    = 10       # after "Online.", the first clear command needs no wake word
+# First start after you log on (PC turned on): a fuller greeting and a longer window.
+# "After logon" = JARVIS started within BOOT_START_MINUTES of Explorer — not the boot
+# time, which Fast Startup leaves unchanged.
+BOOT_WINDOW       = 20
+BOOT_START_MINUTES = 5
 CONVO_HISTORY_MAX = 10
 ECHO_GUARD        = 1.5
 # Talking over JARVIS (voice_listener). A recognised command cuts in even without
@@ -152,13 +157,17 @@ BRIGHTSPACE_ICS_URLS = (_secret("BRIGHTSPACE_ICS_URL", optional=True) or "").spl
 # neither, JARVIS opens Google Maps transit directions in the browser.
 TRANSIT_API_KEY     = _secret("TRANSIT_API_KEY", optional=True)
 GOOGLE_MAPS_API_KEY = _secret("GOOGLE_MAPS_API_KEY", optional=True)
+HOME_ADDRESS        = _secret("HOME_ADDRESS", optional=True)     # "what's my home address" (street, city)
+HOME_POSTAL_CODE    = _secret("HOME_POSTAL_CODE", optional=True) # "what's my postal code", e.g. "K1A 0B1"
 BUS_HOME            = _secret("BUS_HOME", optional=True)         # "45.38,-75.70" or an address
 BUS_DESTINATION     = _secret("BUS_DESTINATION", optional=True)  # default "to" for Google, e.g. "Carleton University"
 BUS_ROUTES          = (_secret("BUS_ROUTES", optional=True) or "").split()  # only these routes, e.g. "88 57"
-BUS_SCREEN_MINUTES  = 15            # "show me the bus times": card refreshes with live data this long
+BUS_USUAL           = _secret("BUS_USUAL", optional=True)        # direction you normally take, e.g. "Downtown": used when you don't say one
+BUS_SCREEN_SECONDS  = 60            # "show me the bus times": how long the board stays up ("keep it up" pins it)
 BUS_STOP_RADIUS     = 700                                         # metres around BUS_HOME to look for stops
 BUS_WALK_MINUTES    = 5                                           # door → stop when the stop's distance is unknown
 BUS_DOOR_MINUTES    = 2             # shoes on + out the door, added to the walk worked out from each stop's distance
+BUS_CHANGE_MINUTES  = 2             # a bus reminder speaks up when its bus moves by this much, earlier or later
 BUS_WALK_SPEED      = 75            # metres a minute (an easy walk); street detours are allowed for
 
 
@@ -852,6 +861,11 @@ PRAYER_OFFSETS       = getattr(_local_secrets, "PRAYER_OFFSETS", None) or {}
 PRAYER_PAUSE_MUSIC   = True         # pause Spotify (music only, never videos) when a prayer begins;
                                     #   "don't pause music at prayer time" switches it off by voice
 PRAYER_IN_GAMES      = True         # speak "It's time for Asr" (and pause music) even mid-game; False = hold it till the game ends
+PRAYER_RESUME_MINUTES = 10          # start Spotify again this long after a prayer pause (0 = wait for "resume")
+PRAYER_ATHAN_VOLUME  = 0.6          # athan recording volume (0–1); the file is athan.mp3 (athan_fajr.mp3 for
+                                    #   Fajr) in %LOCALAPPDATA%\JARVIS — none = spoken reminder only
+SUHOOR_REMIND_BEFORE = 30           # in Ramadan: "suhoor ends in 30 minutes" before Fajr (0 = off)
+HIJRI_ADJUST         = 0            # days to shift the Hijri date if your mosque's moon sighting differs
 SCREEN_TIME_SAMPLE = 5              # seconds between foreground-app samples
 SCREEN_TIME_IDLE   = 300            # no keyboard/mouse this long → not counted
 SCREEN_TIME_DAYS   = 35             # days of screen time kept

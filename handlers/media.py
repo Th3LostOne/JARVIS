@@ -81,6 +81,17 @@ def pause_music() -> bool:
     return True
 
 
+def resume_music() -> bool:
+    """Start the Spotify desktop app again if it is open and paused (pair of pause_music).
+    True if it was resumed; playing already or closed → False, nothing touched."""
+    if _get_spotify_now_playing() is not None:      # already playing again
+        return False
+    if not _control_spotify("playpause"):           # Spotify closed
+        return False
+    log.info("Spotify resumed (after prayer)")
+    return True
+
+
 def _get_spotify_now_playing() -> str | None:
     user32 = ctypes.windll.user32
     try:

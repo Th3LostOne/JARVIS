@@ -6,6 +6,8 @@ Covers intent routing (including the power-safety rules), the Command Center
 catalog, clock-time parsing, holiday maths and the sandboxed calculator.
 """
 import datetime
+import json
+from unittest import mock
 import logging
 import os
 import sys
@@ -16,6 +18,22 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 logging.disable(logging.CRITICAL)
 
 from intent_parser import parse_intent  # noqa: E402
+
+
+def mock_timer(delay):
+    from unittest import mock
+    return mock.Mock(delay=delay)
+
+
+def setUpModule():
+    """The user's real bus routes must neither affect the tests nor be overwritten by them."""
+    import tempfile
+    import handlers.transit as tr
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    tr._KNOWN_FILE = os.path.join(tmp.name, "known.json")
+    tr._known.clear()
+    tr.BUS_USUAL = ""
 
 
 class PowerSafety(unittest.TestCase):
@@ -166,6 +184,25 @@ class Routing(unittest.TestCase):
         ("tell me when to leave for the bus", ("bus_leave", "start", None)),
         ("remind me when to leave for the 88", ("bus_leave", "start", "88")),
         ("cancel the bus alert", ("bus_leave", "cancel", None)),
+        ("set a reminder to leave for the 2nd 86 that is in 30 min", ("bus_leave", "start", "86", None, 2, 30)),
+        ("set a reminder to leave for the second 86 that's in thirty minutes", ("bus_leave", "start", "86", None, 2, 30)),
+        ("remind me to leave for the 86 in 30 minutes", ("bus_leave", "start", "86", None, None, 30)),
+        ("remind me to leave for the second bus", ("bus_leave", "start", None, None, 2, None)),
+        ("remind me to leave for the 86", ("bus_leave", "start", "86")),
+        ("i'll take the second 86 to downtown", ("bus_leave", "start", "86", "downtown", 2, None)),
+        ("i want to take the 86 that's coming in half an hour", ("bus_leave", "start", "86", None, None, 30)),
+        ("show me the 86", ("bus_screen", "86")),
+        ("show 86", ("bus_screen", "86")),
+        ("show me 86", ("bus_screen", "86")),
+        ("show me just the 86", ("bus_screen", "86")),
+        ("only show the 86 bus", ("bus_screen", "86")),
+        ("show me bus 86", ("bus_screen", "86")),
+        # still ordinary reminders, alarms and timers
+        ("remind me to leave for the bus in 30 minutes", ("reminder", "30 minutes", "leave for the bus")),
+        ("remind me in 30 minutes to leave for the 86", ("reminder", "30 minutes", "leave for the 86")),
+        ("remind me to leave for work in 30 minutes", ("reminder", "30 minutes", "leave for work")),
+        ("set an alarm for 8", ("alarm", "8")),
+        ("set a timer for 30 minutes", ("timer", "set a timer for 30 minutes")),
         ("read this", ("read_selection",)),
         ("read that out loud", ("read_selection",)),
         ("keep this window on top", ("pin_window", True)),
@@ -1251,6 +1288,17 @@ class WeatherCardAndCutIn(unittest.TestCase):
         self.assertTrue(seen["after"])
         self.assertFalse(state.superseded())     # threads outside a command never are
 
+    def test_thread_untagged_after_command(self):
+        # A reused thread (tests, the driver) mustn't stay tagged once the command ends,
+        # or the next cut-in silences everything it says afterwards.
+        from unittest import mock
+        import state
+        import handlers
+        with mock.patch.object(handlers, "_process_command"):
+            handlers.process_command("what time is it")
+        state.cut_in()
+        self.assertFalse(state.superseded())
+
 
 
 class ScreenFirstAndBargeIn(unittest.TestCase):
@@ -1421,6 +1469,140 @@ class Round4Routing(unittest.TestCase):
         self.assertIn("dictation", ROUTE_BLOCKED)
 
 
+class PrayerExtras(unittest.TestCase):
+    """Athan, Ramadan, Hijri date."""
+    CASES = [
+        ("play the athan", ("prayer_alerts", "athan_play")),
+        ("turn on the athan", ("prayer_alerts", "athan_on")),
+        ("don't play the athan at prayer time", ("prayer_alerts", "athan_off")),
+        ("turn on ramadan mode", ("prayer_alerts", "ramadan_on")),
+        ("ramadan mode auto", ("prayer_alerts", "ramadan_auto")),
+        ("when is iftar", ("fasting", "iftar", False)),
+        ("how long till iftar", ("fasting", "iftar", False)),
+        ("when does suhoor end", ("fasting", "suhoor", False)),
+        ("what time is sehri tomorrow", ("fasting", "suhoor", True)),
+        ("what's the islamic date", ("hijri", "date")),
+        ("when does ramadan start", ("hijri", "ramadan")),
+        ("what day of ramadan is it", ("hijri", "ramadan")),
+        ("when is eid", ("hijri", "eid")),
+    ]
+
+    def test_routes(self):
+        for phrase, want in self.CASES:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), want)
+
+    def test_hijri_matches_published_dates(self):
+        import datetime
+        from handlers.prayer import hijri
+        D = datetime.date
+        self.assertEqual(hijri(D(2024, 3, 11), 0), (1445, 9, 1))     # 1 Ramadan 1445
+        self.assertEqual(hijri(D(2025, 3, 1), 0), (1446, 9, 1))
+        self.assertEqual(hijri(D(2026, 2, 18), 0), (1447, 9, 1))
+        self.assertEqual(hijri(D(2026, 3, 20), 0), (1447, 10, 1))    # Eid al-Fitr
+        self.assertEqual(hijri(D(2026, 2, 17), 1), (1447, 9, 1))     # HIJRI_ADJUST shifts a day
+
+    def test_ramadan_alerts(self):
+        import datetime
+        from handlers.prayer import due_alerts
+        tz = datetime.timezone.utc
+        base = datetime.datetime(2027, 2, 10, tzinfo=tz)
+        times = {k: base.replace(hour=h) for k, h in
+                 (("fajr", 6), ("sunrise", 7), ("dhuhr", 12), ("asr", 14), ("maghrib", 17), ("isha", 19))}
+        out = due_alerts(times, base.replace(hour=5, minute=35), [], 0, True, 30)
+        self.assertEqual([k for k, _, _ in out], ["2027-02-10-suhoor"])
+        self.assertIn("Suhoor ends at 6:00 AM, in 25 minutes", out[0][1])
+        out = due_alerts(times, base.replace(hour=17, minute=2), [], 0, True, 30)
+        self.assertIn("break your fast", out[0][1])
+        self.assertEqual(due_alerts(times, base.replace(hour=5, minute=35), [], 0, False, 0), [])
+
+    def test_fasting_sentence(self):
+        import datetime
+        from handlers.prayer import fasting_sentence
+        tz = datetime.timezone.utc
+        d = datetime.datetime(2027, 2, 10, tzinfo=tz)
+        today = {"fajr": d.replace(hour=6), "maghrib": d.replace(hour=17)}
+        tomorrow = {"fajr": d.replace(day=11, hour=6), "maghrib": d.replace(day=11, hour=17, minute=2)}
+        self.assertEqual(fasting_sentence("iftar", today, tomorrow, d.replace(hour=15, minute=30)),
+                         "Iftar is at 5 PM, in 1 hour and 30 minutes.".replace("5 PM", today["maghrib"].strftime("%I:%M %p").lstrip("0")))
+        self.assertTrue(fasting_sentence("suhoor", today, tomorrow, d.replace(hour=22)).endswith("tomorrow, in 8 hours."))
+
+    def test_athan_file_prefers_fajr_recording(self):
+        import os, tempfile
+        from unittest import mock
+        import handlers.prayer as pr
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("paths.data", lambda n: os.path.join(tmp, n)):
+                self.assertIsNone(pr.athan_file("fajr"))
+                open(os.path.join(tmp, "athan.mp3"), "w").close()
+                self.assertTrue(pr.athan_file("fajr").endswith("athan.mp3"))
+                open(os.path.join(tmp, "athan_fajr.mp3"), "w").close()
+                self.assertTrue(pr.athan_file("fajr").endswith("athan_fajr.mp3"))
+                self.assertTrue(pr.athan_file("asr").endswith("athan.mp3"))
+
+    def test_resume_only_when_still_paused(self):
+        from unittest import mock
+        import handlers.media as media
+        with mock.patch.object(media, "_get_spotify_now_playing", return_value="Artist - Song"), \
+             mock.patch.object(media, "_control_spotify") as ctl:
+            self.assertFalse(media.resume_music())         # already playing: leave it
+            ctl.assert_not_called()
+        with mock.patch.object(media, "_get_spotify_now_playing", return_value=None), \
+             mock.patch.object(media, "_control_spotify", return_value=True) as ctl:
+            self.assertTrue(media.resume_music())
+            ctl.assert_called_once_with("playpause")
+
+
+class EverydayFeatures(unittest.TestCase):
+    CASES = [
+        ("where did i leave off", ("leave_off",)),
+        ("what was i working on last time", ("leave_off",)),
+        ("reopen my last session", ("leave_off",)),
+        ("track my package", ("track_package", None)),
+        ("where's my parcel", ("track_package", None)),
+        ("forget my tracking numbers", ("forget_packages",)),
+        ("daily recap", ("daily_recap",)),
+        ("recap my day", ("daily_recap",)),
+    ]
+
+    def test_routes(self):
+        for phrase, want in self.CASES:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), want)
+
+    def test_tracking_numbers(self):
+        from handlers.packages import find_number
+        self.assertEqual(find_number("tracking: 1Z 999 AA1 0123 4567 84")[1], "UPS")
+        self.assertEqual(find_number("RR123456789CA")[1], "Canada Post")
+        self.assertEqual(find_number("1234567890123456")[1], "Canada Post")
+        self.assertEqual(find_number("TBA123456789012")[1], "Amazon")
+        self.assertIsNone(find_number("call me at 6135551234"))     # a phone number, not DHL
+        self.assertEqual(find_number("DHL 1234567890")[1], "DHL")
+        self.assertIsNone(find_number("order 12345 shipped"))
+
+    def test_session_rotation(self):
+        from handlers.session import is_new_session
+        self.assertFalse(is_new_session(None, 1000, 2000))
+        self.assertFalse(is_new_session({"boot": 1000, "t": 1900}, 1000, 2000))      # same session
+        self.assertTrue(is_new_session({"boot": 500, "t": 1900}, 1000, 2000))        # rebooted
+        self.assertTrue(is_new_session({"boot": 1000, "t": 0}, 1000, 4 * 3600))      # slept for hours
+
+    def test_leave_off_skips_what_is_open(self):
+        import os, tempfile
+        from handlers.session import leave_off_sentence, recent_files
+        with tempfile.TemporaryDirectory() as tmp:
+            lnk = os.path.join(tmp, "essay.docx.lnk")
+            open(lnk, "w").close()
+            open(os.path.join(tmp, "Downloads.lnk"), "w").close()        # a folder: not a document
+            self.assertEqual(recent_files(0, tmp), [lnk])
+            text, apps, files = leave_off_sentence({"apps": ["vs code", "discord"], "files": [lnk], "t": 0},
+                                                   running=["discord"])
+            self.assertEqual(apps, ["vs code"])
+            self.assertIn("you had vs code open and you were working on essay.docx", text)
+            text, apps, files = leave_off_sentence({"apps": ["discord"], "files": []}, running=["discord"])
+            self.assertEqual((apps, files), ([], []))
+
+
 class MissedPhrases(unittest.TestCase):
     """Phrases from the missed-phrase log that now have a rule."""
     CASES = [
@@ -1494,6 +1676,19 @@ class BusBoard(unittest.TestCase):
         self.assertTrue(card["text"].startswith("The 12 to Downtown in 6 minutes."))
 
 
+    def test_one_route_shows_three_buses(self):
+        from handlers.transit import bus_board_card
+        now = 1_800_000_000.0
+        deps = [{"route": "86", "headsign": h, "stop": "A", "time": now + m * 60, "live": True}
+                for h, m in (("Bunney's", 4), ("Fairmont", 9), ("Bunney's", 15), ("Bunney's", 41), ("Bunney's", 60))]
+        card = bus_board_card(deps, now)
+        sec = card["sections"][0]
+        self.assertEqual(sec["rows"][0][:4], ["Bunney's"] + [{"until": now + m * 60} for m in (4, 15, 41)])
+        self.assertEqual(sec["rows"][1][1:4], [{"until": now + 540}, "", ""])
+        self.assertEqual({len(r) for r in sec["rows"]}, {len(sec["cols"])})
+        self.assertEqual(card["text"], "The 86 to Bunney's in 4 minutes, then 15 and 41. The 86 to Fairmont in 9 minutes.")
+
+
 class BusLeave(unittest.TestCase):
     def test_walk_depends_on_stop_distance(self):
         from handlers.transit import walk_seconds
@@ -1513,6 +1708,68 @@ class BusLeave(unittest.TestCase):
         self.assertEqual(pick_bus(deps, now, "12")["headsign"], "Westgate")
         self.assertEqual(pick_bus(deps, now, "12", "downtown")["time"], now + 1500)
         self.assertIsNone(pick_bus(deps, now, "99"))
+
+    def test_pick_by_order_and_minutes(self):
+        from unittest import mock
+        import handlers.transit as tr
+        now = 1_800_000_000.0
+        dep = lambda head, mins: {"route": "86", "headsign": head, "stop": "A", "dist": 100,
+                                  "time": now + mins * 60, "live": True}
+        deps = [dep("Downtown", 5), dep("Westgate", 9), dep("Downtown", 29), dep("Westgate", 41)]
+        with mock.patch.dict(tr._last_shown, clear=True):
+            self.assertEqual(tr.pick_bus(deps, now, "86", None, 2, 30)["time"], now + 29 * 60)
+            self.assertEqual(tr.pick_bus(deps, now, "86", None, None, 40)["headsign"], "Westgate")
+            self.assertEqual(tr.pick_bus(deps, now, "86", nth=2)["time"], now + 29 * 60)   # 2nd one downtown
+            self.assertIsNone(tr.pick_bus(deps, now, "86", nth=3))
+            self.assertIsNone(tr.pick_bus(deps, now, "86", minutes=60))
+            tr._last_shown.update(route="86", headsign="Westgate", at=now)
+            self.assertEqual(tr.pick_bus(deps, now, "86", nth=2)["time"], now + 41 * 60)
+
+    def test_garbled_leave_request_is_not_a_timer(self):
+        import time
+        from unittest import mock
+        import handlers.transit as tr
+        from handlers.ai_handler import route_plausible
+        heard = "therefore the 86th time is past here for me to go at in 30 minutes"     # real mishearing
+        with mock.patch.dict(tr._last_shown, clear=True):
+            self.assertIsNone(tr.misheard_leave(heard, from_ai=True))      # no bus times shown lately
+            tr._last_shown.update(route="86", headsign="X", at=time.time(), routes={"86", "30"})
+            cmd = tr.misheard_leave(heard, from_ai=True)
+            self.assertEqual(parse_intent(cmd), ("bus_leave", "start", "86", None, None, 30))
+            self.assertTrue(route_plausible(heard, cmd, "bus_leave"))
+            self.assertIsNone(tr.misheard_leave("give me a shout in 30 minutes"))
+            self.assertIsNone(tr.misheard_leave("a timer for the 86 in 30 minutes"))
+
+    def _run_board(self, reopened=False, pinned=False):
+        """Run the refresh loop on a fake clock; returns (seconds it ran, HUD closed?, ttls asked for)."""
+        from unittest import mock
+        import hud_bridge
+        import handlers.transit as tr
+        clock = [1000.0]
+        updates = []
+        dep = {"route": "86", "headsign": "X", "stop": "A", "dist": 100, "time": 5000.0, "live": True}
+        up = lambda: {"id": 1000.0, "pinned": pinned} if pinned or clock[0] < 1000 + tr.BUS_SCREEN_SECONDS else None
+        with mock.patch.object(tr.time, "time", side_effect=lambda: clock[0]), \
+             mock.patch.object(tr.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+             mock.patch.object(tr, "_board_departures", return_value=[dep]), \
+             mock.patch.object(tr, "_board_gen", 7), mock.patch.object(tr, "_board_hud", 5.0), \
+             mock.patch.object(hud_bridge, "opened_at", 9.0 if reopened else 5.0), \
+             mock.patch.object(hud_bridge, "card_on_screen", side_effect=up), \
+             mock.patch.object(hud_bridge, "update_card", side_effect=lambda c, s: updates.append(s)), \
+             mock.patch.object(hud_bridge, "close_hud") as close:
+            tr._board_refresh(7, "86", 1000.0)
+        return clock[0] - 1000, close.called, updates
+
+    def test_board_goes_away_and_closes_the_hud_it_opened(self):
+        from config import BUS_SCREEN_SECONDS
+        ran, closed, updates = self._run_board()
+        self.assertLessEqual(ran, BUS_SCREEN_SECONDS + 1)
+        self.assertTrue(closed)
+        self.assertEqual(updates, [BUS_SCREEN_SECONDS - 30])               # refreshed, not extended
+        self.assertFalse(self._run_board(reopened=True)[1])                # "show commands" since: leave it
+        ran, closed, updates = self._run_board(pinned=True)
+        self.assertGreater(ran, 600)
+        self.assertFalse(closed)
 
 
 class PrayerTimes(unittest.TestCase):
@@ -1563,7 +1820,9 @@ class PrayerTimes(unittest.TestCase):
              mock.patch.object(stime, "_idle_seconds", return_value=3600), \
              mock.patch.object(pr, "_pause_music", return_value=True), \
              mock.patch.object(pr, "speak", side_effect=said.append), \
-             mock.patch.object(state, "say_or_hold") as hold:
+             mock.patch.object(state, "say_or_hold") as hold, \
+             mock.patch.object(config, "PRAYER_RESUME_MINUTES", 0), \
+             mock.patch.object(pr, "athan_file", return_value=None):
             with mock.patch.object(config, "PRAYER_IN_GAMES", True):
                 pr._announce({"pause_music": True}, "It's time for Asr.", "Asr began at 2:05 PM.")
             self.assertEqual(said, ["It's time for Asr. I've paused your music. Say resume when you're done."])
@@ -1665,6 +1924,530 @@ class PrayerTimes(unittest.TestCase):
         pre = due_alerts(times, day.replace(hour=16, minute=33), [], 10)
         self.assertEqual(pre[0][0], "2026-12-18-maghrib-pre")
         self.assertIsNone(pre[0][2])
+
+
+class PowerNeedsTheRealWords(unittest.TestCase):
+    def test_near_misses_never_power_off(self):
+        danger = {"shutdown", "restart", "sleep", "restart_jarvis", "recycle_bin", "goodnight", "lock"}
+        for p in ("start", "starts", "the start", "sheep", "asleep", "slept", "shout down", "restart it", "restarted",
+                  "shut down the", "restart my"):
+            with self.subTest(phrase=p):
+                self.assertNotIn(parse_intent(p)[0], danger)
+        for p, want in (("shut down", "shutdown"), ("shutdown the computer", "shutdown"), ("restart", "restart"),
+                        ("restart my pc", "restart"), ("reboot", "restart"), ("go to sleep", "sleep"),
+                        ("restart jarvis", "restart_jarvis"), ("good night", "goodnight")):
+            with self.subTest(phrase=p):
+                self.assertEqual(parse_intent(p)[0], want)
+
+
+class BusRound2(unittest.TestCase):
+    CASES = [
+        ("when is the third bus for bunney's meadow", ("bus", None, "bunney's meadow", 3)),
+        ("when's the second 86", ("bus", "86", None, 2)),
+        ("when's the 86 to fairmont", ("bus", "86", "fairmont")),
+        ("when does the 86 to bunney's meadow come", ("bus", "86", "bunney's meadow")),
+        ("how long till the next 86", ("bus", "86", None)),
+        ("what time is the 86", ("bus", "86", None)),
+        ("cancel my reminder for the bus", ("bus_leave", "cancel", None)),
+        ("stop reminding me about the bus", ("bus_leave", "cancel", None)),
+        ("don't remind me about the bus", ("bus_leave", "cancel", None)),
+        ("what's my bus alert", ("bus_leave", "status", None)),
+        ("close the bus times", ("card", "hide")),
+        ("show me the 86 to fairmont", ("bus_screen", "86")),
+        ("show all the buses", ("bus_screen", None)),
+        ("what time is it", ("time", None)),
+    ]
+
+    def test_routes(self):
+        for phrase, want in self.CASES:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), want)
+        self.assertNotEqual(parse_intent("how long till 5")[0], "bus")
+
+    def test_pointing_at_the_board(self):
+        import datetime as dt
+        from unittest import mock
+        import handlers
+        import handlers.transit as tr
+        meant = lambda p: parse_intent(handlers._from_context(p) or "")
+        soon = dt.datetime.now() + dt.timedelta(minutes=20)
+        with mock.patch.dict(tr._last_shown, clear=True):
+            self.assertIsNone(handlers._from_context("remind me for the third one"))
+            tr._last_shown.update(at=time.time(), routes={"86"}, heads={"fairmont"})
+            self.assertEqual(meant("remind me for the third one"), ("bus_leave", "start", None, None, 3, None))
+            self.assertEqual(meant("i'll take the 13 minute one"), ("bus_leave", "start", None, None, None, 13))
+            got = meant(f"remind me for the {soon.hour % 12 or 12}:{soon.minute:02d} bus")      # not "route 32"
+            self.assertEqual(got[:4], ("bus_leave", "start", None, None))
+            self.assertIn(got[5], (19, 20))
+            self.assertEqual(meant("remind me 5 minutes before the 86"), ("bus_leave", "start", "86"))
+            self.assertEqual(meant("when's the third one"), ("bus", None, None, 3))
+            for p in ("i want a bus", "remind me to buy a bus pass", "i want to know about the bus"):
+                with self.subTest(phrase=p):
+                    self.assertIsNone(handlers._from_context(p))
+
+    def _alert(self, bus, fresh=None):
+        """Contexts for a leave alert on a temp file; returns (stack, module, speak)."""
+        import contextlib
+        import tempfile
+        from unittest import mock
+        import handlers.transit as tr
+        stack = contextlib.ExitStack()
+        tmp = stack.enter_context(tempfile.TemporaryDirectory())
+        for name, val in (("_ALERT_FILE", os.path.join(tmp, "a.json")), ("_leave_timer", None), ("_leave_bus", None)):
+            stack.enter_context(mock.patch.object(tr, name, val))
+        self.timer = stack.enter_context(mock.patch.object(tr.threading, "Timer"))
+        self.live = stack.enter_context(mock.patch.object(tr, "_live_departures", return_value=fresh or [bus]))
+        self.chime = stack.enter_context(mock.patch.object(tr, "_chime"))
+        return stack, tr, stack.enter_context(mock.patch.object(tr, "speak"))
+
+    def _bus(self, mins):
+        return {"route": "86", "headsign": "Fairmont", "stop": "A", "dist": 100, "time": time.time() + mins * 60, "live": True}
+
+    def test_alert_survives_a_restart(self):
+        bus = self._bus(40)
+        stack, tr, speak = self._alert(bus)
+        with stack:
+            tr._arm_leave(bus)
+            tr._leave_timer = tr._leave_bus = None                   # JARVIS restarted
+            tr.restore_leave_alert()
+            self.assertEqual(tr._leave_bus, bus)
+            tr.handle_bus_leave("status")
+            self.assertIn("86 to Fairmont", speak.call_args[0][0])
+            tr._cancel_leave()
+            self.assertFalse(os.path.exists(tr._ALERT_FILE))
+            tr._save_alert(self._bus(-5))                            # that bus is gone
+            tr.restore_leave_alert()
+            self.assertIsNone(tr._leave_bus)
+            self.assertFalse(os.path.exists(tr._ALERT_FILE))
+
+    def test_early_bus_is_noticed(self):
+        bus, early = self._bus(14), self._bus(5)
+        stack, tr, speak = self._alert(bus, [early])
+        with stack:
+            tr._arm_leave(bus)
+            self.assertEqual(self.timer.call_args[0][0], 120)
+            tr._leave_due(tr._leave_timer)                           # it's 9 min ahead: go now
+            self.assertIn("Time to leave", speak.call_args[0][0])
+            self.assertIn("9 minutes earlier", speak.call_args[0][0])
+            self.assertNotIn("hurry", speak.call_args[0][0])
+            self.chime.assert_called_once()
+
+    def test_hurry_when_the_walk_no_longer_fits(self):
+        stack, tr, speak = self._alert(self._bus(10))
+        with stack:
+            tr._arm_leave(self._bus(10))
+            self.assertIn("hurry", self._look(tr, speak, 2))
+
+    def _look(self, tr, speak, mins):
+        """The bus is now `mins` away at the next look; returns what was said."""
+        speak.reset_mock()
+        self.live.return_value = [] if mins is None else [self._bus(mins)]
+        self.timer.side_effect = lambda *a: mock_timer(a[0])
+        tr._leave_due(tr._leave_timer)
+        return " ".join(c[0][0] for c in speak.call_args_list)
+
+    def test_bus_time_changes_are_announced(self):
+        stack, tr, speak = self._alert(self._bus(40))
+        with stack:
+            tr._arm_leave(self._bus(40))
+            self.assertEqual(self._look(tr, speak, 41), "")                      # a minute isn't news
+            self.assertIn("3 minutes later", self._look(tr, speak, 43))          # adds up from what you were told
+            self.assertEqual(self._look(tr, speak, 43), "")                      # said once
+            self.assertIn("5 minutes earlier", self._look(tr, speak, 38))
+            self.assertEqual(self._look(tr, speak, None), "")                    # lookup came back empty: the plan stands
+            self.assertTrue(tr.leave_alert_set())
+            self.chime.assert_not_called()
+
+    def test_rings_then_watches_until_the_bus_comes(self):
+        stack, tr, speak = self._alert(self._bus(4))
+        with stack:
+            tr._arm_leave(self._bus(4))
+            self.assertIn("Time to leave", self._look(tr, speak, 4))
+            self.chime.assert_called_once()
+            self.assertEqual(self._look(tr, speak, 4), "")                       # rings once
+            self.assertIn("time to leave", tr.alert_sentence())
+            said = self._look(tr, speak, 12)                                     # late: wait inside
+            self.assertIn("8 minutes later", said)
+            self.assertIn("again", said)
+            self.assertIn("Time to leave", self._look(tr, speak, 4))
+            self.assertEqual(self.chime.call_count, 2)
+            self.assertIn("Hurry", self._look(tr, speak, 2))
+            self.assertEqual(self._look(tr, speak, 1), "")                       # about to come: over, silently
+            self.assertFalse(tr.leave_alert_set())
+            self.assertFalse(os.path.exists(tr._ALERT_FILE))
+
+    def test_update_is_spoken_mid_game(self):
+        from unittest import mock
+        import state
+        import handlers.transit as tr
+        with mock.patch.object(state, "tray_icon", mock.Mock()), mock.patch.object(state, "game_active", "iracing"), \
+                mock.patch.object(tr, "speak") as say:
+            tr._bus_update("Bus update: x")
+        say.assert_called_once()
+
+    def test_cancel_during_a_lookup_stays_cancelled(self):
+        bus = self._bus(4)
+        stack, tr, speak = self._alert(bus)
+        with stack:
+            tr._arm_leave(bus)
+            self.live.side_effect = lambda r: (tr._cancel_leave(), [bus])[1]
+            tr._leave_due(tr._leave_timer)
+            speak.assert_not_called()
+            self.assertFalse(tr.leave_alert_set())
+            self.assertFalse(os.path.exists(tr._ALERT_FILE))
+
+    def test_looks_stay_inside_the_free_quota(self):
+        import handlers.transit as tr
+        for mins, most in ((30, 15), (180, 30)):
+            bus, now, looks = self._bus(mins), time.time(), 0
+            while tr._leave_at(bus) - now > 45:
+                now += tr._next_look(bus, now)
+                looks += 1
+            self.assertLessEqual(looks, most)
+
+    def test_chime_file(self):
+        import tempfile, wave
+        import handlers.transit as tr
+        with tempfile.TemporaryDirectory() as d:
+            tr._make_chime(os.path.join(d, "c.wav"))
+            with wave.open(os.path.join(d, "c.wav")) as w:
+                self.assertAlmostEqual(w.getnframes() / w.getframerate(), 2.3, places=2)
+            self.assertEqual(os.listdir(d), ["c.wav"])
+
+    def test_cut_off_words(self):
+        import voice_listener as vl
+        for p in ("start", "open the", "shut down the", "remind me to leave for the", "set a reminder"):
+            with self.subTest(phrase=p):
+                self.assertTrue(vl._cut_off(p))
+        for p in ("play", "shut down", "restart", "open spotify", "set a timer for 5 minutes"):
+            with self.subTest(phrase=p):
+                self.assertFalse(vl._cut_off(p))
+
+
+class NotIgnored(unittest.TestCase):
+    """LISTENING on the panel means what you say is taken."""
+
+    def setUp(self):
+        import state
+        self.saved = {k: getattr(state, k) for k in ("convo_active", "convo_expires", "jarvis_speaking",
+                                                     "jarvis_spoke_time", "ai_processing", "_last_spoken")}
+        self.recent = list(state.recent_spoken)
+        state.recent_spoken.clear()
+        state._last_spoken = None
+
+    def tearDown(self):
+        import state
+        for k, v in self.saved.items():
+            setattr(state, k, v)
+        state.recent_spoken.extend(self.recent)
+
+    def test_window_goes_by_when_you_started(self):
+        import state
+        import voice_listener as vl
+        now = time.time()
+        audio = type("A", (), {"frame_data": b"0" * 16000 * 2 * 5, "sample_rate": 16000, "sample_width": 2})()
+        started = vl._started_at(audio, now)
+        self.assertAlmostEqual(started, now - 5)
+        state.convo_active, state.convo_expires = True, now - 2          # ran out while you were talking
+        self.assertTrue(vl._in_follow_up(started))
+        self.assertFalse(vl._in_follow_up(now))
+
+    def test_quick_reply_is_not_an_echo(self):
+        import state
+        import voice_listener as vl
+        now = time.time()
+        state.jarvis_speaking = state.ai_processing = False
+        state.jarvis_spoke_time, state._last_spoken = now - 1, "Which bus do you want?"
+        self.assertFalse(vl._is_busy("the second one", now - 0.9))       # began after it stopped
+        self.assertTrue(vl._is_busy("which bus do you want", now - 0.9))
+        self.assertTrue(vl._is_busy("the second one", now - 1.5))        # overlapped its voice
+
+    def test_light_follows_the_real_state(self):
+        from unittest import mock
+        import state
+        import voice_listener as vl
+        with mock.patch.object(vl, "_shown", None), mock.patch.object(vl, "_asked", False), \
+             mock.patch.object(vl.hud_bridge, "publish") as pub:
+            state.jarvis_speaking, state.ai_processing = False, False
+            state.convo_active, state.convo_expires = True, time.time() + 10
+            vl._sync_listening()
+            pub.assert_called_with(listening=True, thinking=False)
+            vl._sync_listening()
+            self.assertEqual(pub.call_count, 1)                          # only on a change
+            state.ai_processing = True
+            vl._sync_listening()
+            pub.assert_called_with(listening=False, thinking=True)
+            state.ai_processing, state.convo_expires = False, time.time() - 1
+            vl._sync_listening()
+            pub.assert_called_with(listening=False, thinking=False)
+
+    def _finish(self, command, heard):
+        from unittest import mock
+        import voice_listener as vl
+        rec = mock.Mock()
+        rec.listen.side_effect = [vl.sr.WaitTimeoutError() if h is None else h for h in heard]
+        with mock.patch.object(vl.stt, "transcribe", side_effect=lambda r, a: a), \
+             mock.patch.object(vl, "speak") as speak, mock.patch.object(vl, "_tts_queue"), \
+             mock.patch.object(vl.time, "sleep"), mock.patch.object(vl.hud_bridge, "publish"):
+            return vl._finish_command(rec, None, command), speak.call_count
+
+    def test_waits_for_the_rest_of_a_cut_off_command(self):
+        self.assertEqual(self._finish("remind me", ["to leave for the 86"]), ("remind me to leave for the 86", 0))
+        self.assertEqual(self._finish("set a", ["timer for 5 minutes"])[0], "set a timer for 5 minutes")
+        self.assertEqual(self._finish("remind me", ["remind me to leave for the 86"])[0], "remind me to leave for the 86")
+        self.assertEqual(self._finish("remind me", ["jarvis what time is it"])[0], "what time is it")
+        self.assertEqual(self._finish("remind me", [None, "to leave for the 86"]), ("remind me to leave for the 86", 1))
+        self.assertIsNone(self._finish("remind me", [None, None])[0])
+        self.assertIsNone(self._finish("remind me", ["never mind"])[0])
+        for whole in ("what time is it", "why is the sky blue", "set a timer for 5 minutes", "next song"):
+            self.assertEqual(self._finish(whole, []), (whole, 0))        # never waits on a full one
+
+    def test_route_number_survives_the_ai(self):
+        from unittest import mock
+        import handlers.transit as tr
+        with mock.patch.dict(tr._last_shown, clear=True):
+            self.assertEqual(tr.heard_route("throw the 86 up there"), "86")
+            self.assertIsNone(tr.heard_route("what buses come in 30 minutes"))
+            tr._last_shown.update(routes={"86"})
+            self.assertEqual(tr.heard_route("shoe 86"), "86")
+
+    def test_any_wording_about_a_bus(self):
+        from unittest import mock
+        import handlers
+        import handlers.transit as tr
+        meant = lambda p: parse_intent(handlers._from_context(p) or "")
+        with mock.patch.dict(tr._last_shown, clear=True):
+            self.assertIsNone(handlers._from_context("86"))                    # no board: just a number
+            tr._last_shown.update(route="86", headsign="Hillcrest", at=time.time(), routes={"86"},
+                                  heads={"hillcrest", "bunney's meadow"})
+            for heard, want in (
+                    ("remind me in the third bus for bani's meadow", (None, "bunney's meadow", 3, None)),   # real
+                    ("remind me for the second one to bunneys meadow", (None, "bunney's meadow", 2, None)),
+                    ("alert me about the 86 in 20 minutes", ("86", None, None, 20)),
+                    ("remind me on the second 86", ("86", None, 2, None))):
+                with self.subTest(heard=heard):
+                    self.assertEqual(meant(heard), ("bus_leave", "start") + want)
+            self.assertEqual(meant("86"), ("bus_screen", "86"))
+            for other in ("remind me about dinner with sarah", "remind me in 5 minutes about the bus",
+                          "how do i take the bus", "the bus driver was rude", "87"):
+                with self.subTest(other=other):
+                    self.assertIsNone(handlers._from_context(other))
+
+    def test_alert_set_for_the_third_bus_heard_wrong(self):
+        from unittest import mock
+        import handlers.transit as tr
+        now = time.time()
+        dep = lambda r, h, m: {"route": r, "headsign": h, "stop": "A", "dist": 100, "time": now + m * 60, "live": True}
+        deps = [dep("86", "Bunney's Meadow", 4), dep("88", "Bunney's Meadow", 8), dep("86", "Hillcrest", 9),
+                dep("86", "Bunney's Meadow", 20), dep("86", "Bunney's Meadow", 41)]
+        with mock.patch.dict(tr._last_shown, {"at": now, "routes": {"86"}, "heads": set()}, clear=True), \
+             mock.patch.object(tr, "TRANSIT_API_KEY", "k"), mock.patch.object(tr, "BUS_HOME", "1,1"), \
+             mock.patch.object(tr, "_live_departures", return_value=deps), \
+             mock.patch.object(tr, "_arm_leave") as arm, mock.patch.object(tr, "_leave_timer", None), \
+             mock.patch.object(tr, "speak") as speak:
+            tr.handle_bus_leave("start", None, "bani's meadow", 3)
+            lead = tr._leave_at(arm.call_args[0][0]) - now
+        self.assertAlmostEqual(lead, 41 * 60 - tr.walk_seconds(deps[0]) - 60, delta=3)
+        self.assertIn("86 to Bunney's Meadow", speak.call_args[0][0])
+
+    def test_bus_named_by_where_it_goes(self):
+        from unittest import mock
+        import handlers
+        import handlers.transit as tr
+        heard = "remind me of the 16 minute bani's mead oh one to leave"        # real mishearing
+        with mock.patch.dict(tr._last_shown, clear=True):
+            self.assertIsNone(handlers._from_context(heard))
+            tr._last_shown.update(route="86", headsign="Hillcrest", at=time.time(), routes={"86"},
+                                  heads={"hillcrest", "bunney's meadow"})
+            self.assertEqual(parse_intent(handlers._from_context(heard)),
+                             ("bus_leave", "start", None, "bunney's meadow", None, 16))
+            self.assertIsNone(handlers._from_context("remind me of the 16 minute call with sarah"))
+            self.assertIsNone(handlers._from_context("cancel the reminder"))
+            with mock.patch.object(tr, "_leave_timer", object()):
+                self.assertEqual(parse_intent(handlers._from_context("cancel the reminder")), ("bus_leave", "cancel", None))
+
+
+class BusAfterRestart(unittest.TestCase):
+    """2026-12-21: with no board shown since the restart, "remind me when the 86 comes" → mother's day."""
+
+    def test_remind_me_when_it_comes(self):
+        for p, want in [("remind me when the 86 comes", ("86",)), ("remind me when the bus comes", (None,)),
+                        ("let me know when the 86 is here", ("86",)), ("remind me when the next bus is coming", (None,)),
+                        ("remind me when the 86 to fairmont comes", ("86", "fairmont")),
+                        ("remind me when the second 86 comes", ("86", None, 2, None))]:
+            with self.subTest(p=p):
+                self.assertEqual(parse_intent(p), ("bus_leave", "start") + want)
+        for p in ("remind me when the pizza comes", "when's the 86 coming", "remind me when the 25th comes"):
+            with self.subTest(p=p):
+                self.assertNotEqual(parse_intent(p)[0], "bus_leave")
+
+    def test_known_routes_survive(self):
+        from unittest import mock
+        import handlers
+        import handlers.transit as tr
+        meant = lambda p: parse_intent(handlers._from_context(p) or "")
+        deps = [{"route": "86", "headsign": h, "stop": "A", "time": time.time()} for h in ("Bunney's Meadow", "Hillcrest")]
+        with mock.patch.dict(tr._last_shown, clear=True), mock.patch.object(tr, "_known", []), \
+             mock.patch.object(tr, "_hint_stt"):
+            self.assertIsNone(handlers._from_context("remind me when the 86th honey's meadow comes"))
+            tr._remember_shown(deps)
+            tr._last_shown.clear()                       # restarted
+            tr._known.clear()
+            tr._load_known()
+            self.assertEqual(meant("remind me when the 86th honey's meadow comes"),
+                             ("bus_leave", "start", "86", "bunney's meadow"))
+            self.assertEqual(meant("86 bani's medor"), ("bus_screen", "86"))
+            for p in ("86", "remind me about the 86 dollars", "remind me when the 25th comes", "86 percent of people", "86 minutes past two"):
+                with self.subTest(p=p):
+                    self.assertIsNone(handlers._from_context(p))
+
+
+class BusDirection(unittest.TestCase):
+    """"remind me for the 86": the usual direction, with the other one suggested."""
+
+    def test_usual_way_then_the_other(self):
+        from unittest import mock
+        import handlers
+        import handlers.transit as tr
+        now = time.time()
+        dep = lambda h, m: {"route": "86", "headsign": h, "stop": "A", "dist": 100, "time": now + m * 60, "live": True}
+        deps = [dep("Hillcrest", 15), dep("Bunney's Meadow", 25), dep("Hillcrest", 45)]
+        self.assertEqual(parse_intent("remind me for the 86"), ("bus_leave", "start", "86"))
+        self.assertEqual(parse_intent("remind me about the 86 to hillcrest"), ("bus_leave", "start", "86", "hillcrest"))
+        self.assertNotEqual(parse_intent("remind me about the 25th")[0], "bus_leave")
+        with mock.patch.dict(tr._last_shown, clear=True), mock.patch.dict(tr._offer, clear=True), \
+             mock.patch.object(tr, "TRANSIT_API_KEY", "k"), mock.patch.object(tr, "BUS_HOME", "1,1"), \
+             mock.patch.object(tr, "BUS_USUAL", "Bunney's Meadow"), mock.patch.object(tr, "_cancel_leave"), \
+             mock.patch.object(tr, "_live_departures", return_value=deps) as live, \
+             mock.patch.object(tr, "_arm_leave") as arm, mock.patch.object(tr, "speak") as speak:
+            self.assertIsNone(handlers._from_context("the other one"))
+            tr.handle_bus_leave("start", "86")
+            self.assertEqual(arm.call_args[0][0], deps[1])
+            self.assertIn("Or say Hillcrest", speak.call_args[0][0])
+            self.assertEqual(handlers._from_context("yes"), "what's my bus alert")
+            self.assertIsNone(handlers._from_context("tell me a joke"))
+            for p in ("the other one", "hillcrest", "no the hillcrest one", "the other way"):
+                with self.subTest(p=p):
+                    self.assertEqual(parse_intent(handlers._from_context(p) or ""), ("bus_leave", "start", "86", "hillcrest"))
+            tr.handle_bus_leave("start", "86", "hillcrest")
+            self.assertEqual(arm.call_args[0][0], deps[0])
+            self.assertNotIn("Or say", speak.call_args[0][0])
+            self.assertIsNone(handlers._from_context("the other one"))
+            live.return_value = [deps[0]]                 # the usual one isn't running
+            tr.handle_bus_leave("start", "86")
+            self.assertEqual(arm.call_args[0][0], deps[0])
+
+
+class MoveBusReminder(unittest.TestCase):
+    """Real one: "remind me at 950 instead" → the AI wanted to show the commands."""
+
+    def test_wordings(self):
+        from unittest import mock
+        import handlers
+        import handlers.transit as tr
+        for alert in (None, object()):
+            with mock.patch.object(tr, "_leave_timer", alert), mock.patch.dict(tr._offer, clear=True):
+                for p, want in (("remind me at 950 instead", "950"), ("remind me at 9:50 a.m. instead", "9:50 am"),
+                                ("no make it 9:50", "9:50"), ("change the reminder to 9:50", "9:50"),
+                                ("remind me at 10 instead", "10"), ("make it five minutes earlier", "5 minutes earlier"),
+                                ("remind me 10 minutes before the bus comes", "10 minutes before the bus comes"),
+                                ("remind me in 5 minutes instead", "in 5 minutes")):
+                    with self.subTest(p=p, alert=bool(alert)):
+                        got = parse_intent(tr.move_request(p) or "")
+                        self.assertEqual(got == ("bus_leave", "move", want), bool(alert))
+                for p in ("make it 10", "950", "remind me in 5 minutes", "make it louder", "how about 30 an hour"):
+                    with self.subTest(p=p):
+                        self.assertIsNone(tr.move_request(p))
+        self.assertEqual(parse_intent("change the bus reminder to 950"), ("bus_leave", "move", "950"))
+        self.assertEqual(parse_intent("set a bus reminder"), ("bus_leave", "start", None))
+        with mock.patch.object(tr, "_leave_timer", object()), mock.patch.object(handlers, "_dispatch") as run, \
+             mock.patch.object(handlers, "_count_use"), mock.patch.object(handlers.hud_bridge, "publish"):
+            for p, want in (("remind me in 5 minutes instead", "in 5 minutes"), ("remind me at 950 instead", "950")):
+                handlers.process_command(p)
+                self.assertEqual(run.call_args[0][1:3], ("bus_leave", ["move", want]))
+
+    def test_moves_the_alert(self):
+        import tempfile
+        from unittest import mock
+        import handlers.transit as tr
+        base = datetime.datetime.now().replace(hour=9, minute=40, second=0, microsecond=0).timestamp()
+        bus = {"route": "86", "headsign": "Fairmont", "stop": "A", "dist": 100, "time": base + 1080, "live": True}      # 9:58
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tr, "_ALERT_FILE", os.path.join(d, "a.json")), \
+             mock.patch.object(tr, "_leave_timer", None), mock.patch.object(tr, "_leave_bus", None), \
+             mock.patch.object(tr.threading, "Timer"), mock.patch.object(tr.time, "time", return_value=base), \
+             mock.patch.object(tr, "_live_departures", return_value=[{**bus, "time": bus["time"] - 120}]), \
+             mock.patch.object(tr, "speak") as speak:
+            tr.handle_bus_leave("move", "950")
+            self.assertIn("no bus reminder", speak.call_args[0][0])
+            tr._arm_leave(bus)
+            planned = tr._leave_at(bus)
+            for when, want in (("950", base + 600), ("9:50 am", base + 600), ("5 minutes earlier", base + 300),
+                               ("10 minutes before the bus", base + 480), ("in 7 minutes", base + 420)):
+                with self.subTest(when=when):
+                    tr.handle_bus_leave("move", when)
+                    self.assertEqual(tr._leave_at(tr._leave_bus), want)
+            self.assertNotIn("Careful", speak.call_args[0][0])
+            self.assertEqual(tr._leave_at(tr._fresh_time(tr._leave_bus)), base + 300)      # bus 2 min early
+            for when, words in (("10", "too late"), ("9:30", "already passed"), ("9:75", "didn't catch")):
+                with self.subTest(when=when):
+                    tr.handle_bus_leave("move", when)
+                    self.assertIn(words, speak.call_args[0][0])
+                    self.assertEqual(tr._leave_at(tr._leave_bus), base + 420)
+            tr.handle_bus_leave("move", "9:57")
+            self.assertIn("Careful", speak.call_args[0][0])
+            tr._leave_timer = tr._leave_bus = None
+            tr.restore_leave_alert()                       # a restart keeps the chosen time
+            self.assertEqual(tr._leave_at(tr._leave_bus), base + 1020)
+            self.assertNotEqual(planned, base + 1020)
+
+
+class ReminderQuestions(unittest.TestCase):
+    def test_routing(self):
+        for p in ("is there a bus reminder", "is there any bus reminder", "are there any bus reminders", "any bus reminders",
+                  "do i have a reminder for the bus", "is there a reminder for the 86", "do i have a reminder set for the 86",
+                  "did you set the bus reminder", "did you set a reminder for the 86", "what bus reminder do i have",
+                  "when is my bus reminder", "are you going to remind me about the bus", "check if there is a bus reminder",
+                  "is the bus reminder on", "what's my bus alert"):
+            with self.subTest(p=p):
+                self.assertEqual(parse_intent(p), ("bus_leave", "status", None))
+        for p in ("do i have any reminders", "is there a reminder", "what are my reminders", "list my reminders",
+                  "what reminders do i have", "is there a reminder set", "show my reminders"):
+            with self.subTest(p=p):
+                self.assertEqual(parse_intent(p)[0], "list_reminders")
+        for p, want in (("set a bus reminder", "bus_leave"), ("is there a bus coming", "bus"), ("set an alarm for 7 am", "alarm"),
+                        ("remind me to stretch in 20 minutes", "reminder"), ("what's a reminder", None)):
+            with self.subTest(p=p):
+                got = parse_intent(p)
+                self.assertNotEqual(got[1:2], ("status",))
+                if want:
+                    self.assertEqual(got[0], want)
+
+    def test_answers(self):
+        import json
+        import tempfile
+        from unittest import mock
+        import handlers.timers as tm
+        import handlers.transit as tr
+        bus = {"route": "86", "headsign": "Bunney's Meadow", "stop": "A", "dist": 100, "time": time.time() + 1800, "live": True}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tm, "speak") as say, \
+             mock.patch.object(tr, "speak") as bus_say, mock.patch.object(tr, "_leave_bus", None), \
+             mock.patch.object(tm, "_REMIND_FILE", os.path.join(d, "r.json")):
+            tm.handle_list_reminders()
+            self.assertIn("don't have any", say.call_args[0][0])
+            tr.handle_bus_leave("status")
+            self.assertTrue(bus_say.call_args[0][0].startswith("No"))
+            tr._leave_bus = bus
+            tr.handle_bus_leave("status")
+            self.assertTrue(bus_say.call_args[0][0].startswith("Yes"))
+            self.assertIn("86 to Bunney's Meadow", bus_say.call_args[0][0])
+            with open(tm._REMIND_FILE, "w", encoding="utf-8") as f:
+                json.dump([{"rid": "1", "message": "call mom", "due": time.time() + 600},
+                           {"rid": "2", "message": "old", "due": time.time() - 600}], f)
+            tm.handle_list_reminders()
+            said = say.call_args[0][0]
+            self.assertIn("one reminder: call mom", said)
+            self.assertIn("86 to Bunney's Meadow", said)
+            self.assertNotIn("old", said)
 
 
 class StartupWindow(unittest.TestCase):
@@ -2416,6 +3199,234 @@ class RoutedFollowUps(unittest.TestCase):
         say.assert_called_once()
         self.assertEqual(say.call_args[0][1], "Salaries vary a lot.")
         state.convo_end()
+
+
+class HomeAddressClaudeAndBoot(unittest.TestCase):
+    def test_home_address_phrases(self):
+        cases = {
+            "what's my postal code": ("home_address", "postal", False),
+            "what is my zip code": ("home_address", "postal", False),
+            "tell me my postal code again": ("home_address", "postal", False),
+            "what's my home postal code": ("home_address", "postal", False),
+            "copy my postal code": ("home_address", "postal", True),
+            "copy my postal code to the clipboard": ("home_address", "postal", True),
+            "what's my home address": ("home_address", "address", False),
+            "what's my address": ("home_address", "address", False),
+            "copy my address": ("home_address", "address", True),
+            "where do i live": ("home_address", "address", False),
+            "what's the postal code at home": ("home_address", "postal", False),
+        }
+        for phrase, want in cases.items():
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), want)
+
+    def test_not_home_address(self):
+        for phrase in ("what's my ip address", "what's my public ip address", "what's my email address"):
+            with self.subTest(phrase=phrase):
+                self.assertNotEqual(parse_intent(phrase)[0], "home_address")
+
+    def test_postal_formatting(self):
+        from handlers.memory import tidy_postal, say_postal
+        self.assertEqual(tidy_postal("k1a0b1"), "K1A 0B1")
+        self.assertEqual(tidy_postal("K1A 0B1"), "K1A 0B1")
+        self.assertEqual(tidy_postal("90210"), "90210")
+        self.assertEqual(say_postal("K1A 0B1"), "K 1 A, 0 B 1")
+
+    def test_home_address_answer(self):
+        from unittest import mock
+        from handlers import memory
+        import config
+        import tts
+        with mock.patch.object(config, "HOME_ADDRESS", "1 Test Street, Springfield, ON"), \
+                mock.patch.object(config, "HOME_POSTAL_CODE", "a1b2c3"), \
+                mock.patch.object(memory, "_fact", return_value=None), \
+                mock.patch.object(tts, "show_or_say") as say:
+            memory.handle_home_address("postal")
+            self.assertEqual(say.call_args[0][0], "Your postal code is A 1 B, 2 C 3.")
+            self.assertEqual(say.call_args[0][1]["big"], "A1B 2C3")
+            memory.handle_home_address("address")
+            self.assertEqual(say.call_args[0][0], "Your home address is 1 Test Street, Springfield, ON, A 1 B, 2 C 3.")
+
+    def test_home_address_missing(self):
+        from unittest import mock
+        from handlers import memory
+        import config
+        with mock.patch.object(config, "HOME_POSTAL_CODE", ""), \
+                mock.patch.object(memory, "_fact", return_value=None), \
+                mock.patch.object(memory, "speak") as speak:
+            memory.handle_home_address("postal")
+        self.assertIn("don't have your postal code", speak.call_args[0][0])
+
+    def test_claude_code_phrases(self):
+        for phrase in ("open claude code", "launch claude code", "claude code", "open cloud code",
+                       "start claude code for jarvis", "open claude in the jarvis folder",
+                       "open claude for jarvis", "open jarvis in claude code",
+                       "work on jarvis with claude"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), ("claude_code",))
+        # "open claude" alone is still the website; "open cloud" isn't Claude
+        self.assertEqual(parse_intent("open claude")[0], "open_site")
+        self.assertNotEqual(parse_intent("open cloud")[0], "claude_code")
+        self.assertEqual(parse_intent("open clod"), ("open_site", "claude", "https://claude.ai"))
+        self.assertEqual(parse_intent("open clod code"), ("claude_code",))
+
+    def test_claude_code_launch_is_powershell_prompt(self):
+        """PowerShell in the JARVIS folder running `claude`, so quitting it leaves the prompt."""
+        from handlers import apps
+        from config import BASE_DIR
+        with mock.patch.object(apps, "_claude_exe", return_value=r"C:\x\claude.exe"), \
+                mock.patch("shutil.which", side_effect=lambda n: {"claude": r"C:\x\claude.exe",
+                                                                   "powershell": "powershell.exe",
+                                                                   "wt": r"C:\wt.exe"}.get(n)), \
+                mock.patch("os.path.isfile", return_value=True), \
+                mock.patch.object(apps.subprocess, "Popen") as popen, mock.patch.object(apps, "speak"):
+            apps.handle_claude_code()
+        cmd = popen.call_args[0][0]
+        self.assertEqual(cmd[:3], [r"C:\wt.exe", "-d", BASE_DIR])
+        self.assertIn("-NoExit", cmd)
+        self.assertEqual(cmd[-1], "claude")
+
+    def test_postal_code_of_my_address(self):
+        self.assertEqual(parse_intent("what's the postal code of my address"), ("home_address", "postal", False))
+
+
+class TrayPicture(unittest.TestCase):
+    def test_icon_and_notification(self):
+        from unittest import mock
+        import tray
+        self.assertEqual(tray.make_icon().size, (48, 48))
+        with mock.patch.object(tray, "ICON_FILE", "missing.ico"):
+            self.assertEqual(tray.make_icon().size, (64, 64))          # plain fallback, never a crash
+        icon = tray._TrayIcon("t", tray.make_icon(), "t")
+        with mock.patch.object(icon, "_message") as send:
+            icon._notify("x" * 400, "Bus update")
+        self.assertEqual(len(send.call_args[1]["szInfo"]), 255)        # Windows' limit: longer raised
+        self.assertTrue(send.call_args[1]["hBalloonIcon"])
+
+
+class LostUpdatesAndEmptyCases(unittest.TestCase):
+    def test_tracking_number_inside_a_long_sentence(self):
+        from handlers.packages import find_number
+        n = "1Z999AA10123456784"
+        for pad in range(60):
+            self.assertEqual((find_number("x" * pad + " tracking " + n + " thanks") or [None])[0], n, pad)
+        self.assertIsNone(find_number("call me at 613 555 0100 about the order"))
+
+    def test_cancel_last_reminder_when_none_is_set(self):
+        from unittest import mock
+        import handlers.timers as tm, handlers.transit as tr
+        for bus, said in ((False, "You don't have any reminders set."), (True, "Bus alert cancelled.")):
+            with mock.patch.object(tm, "_pending_reminders", return_value=[]), \
+                    mock.patch.object(tr, "leave_alert_set", return_value=bus), \
+                    mock.patch.object(tr, "_cancel_leave", return_value=bus), \
+                    mock.patch.object(tm, "_timer_send") as send, mock.patch.object(tm, "speak") as say:
+                tm.handle_cancel_reminder("last")
+            say.assert_called_once_with(said)
+            send.assert_not_called()
+
+    def test_closing_everything_keeps_the_apps(self):
+        import json, os, tempfile, time
+        from unittest import mock
+        import handlers.session as s
+        with tempfile.TemporaryDirectory() as d:
+            cur = os.path.join(d, "cur.json")
+            now = time.time()
+            with open(cur, "w") as f:
+                json.dump({"t": now, "boot": 1000, "start": now, "apps": ["word"], "files": []}, f)
+            with mock.patch.object(s, "_paths", return_value=(cur, os.path.join(d, "last.json"))), \
+                    mock.patch.object(s, "_boot_time", return_value=1000), \
+                    mock.patch.object(s, "open_apps", return_value=[]), \
+                    mock.patch.object(s, "recent_files", return_value=["a.docx.lnk"]):
+                s.save_snapshot()
+            with open(cur) as f:
+                saved = json.load(f)
+        self.assertEqual((saved["apps"], saved["files"]), (["word"], ["a.docx.lnk"]))
+
+    def test_ipc_write_survives_a_reader(self):
+        """The other process reading the file makes os.replace fail for a moment."""
+        import os, tempfile
+        from unittest import mock
+        import hud_app, hud_bridge
+        real = os.replace
+        for mod in (hud_app, hud_bridge):
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "status.json")
+                fails = [PermissionError(), PermissionError(), None]
+                with mock.patch.object(mod.os, "replace", side_effect=lambda a, b: real(a, b) if (e := fails.pop(0)) is None
+                                       else (_ for _ in ()).throw(e)):
+                    mod._write_atomic(path, "new")
+                with open(path) as f:
+                    self.assertEqual(f.read(), "new")
+                with mock.patch.object(mod.os, "replace", side_effect=PermissionError()):
+                    self.assertRaises(PermissionError, mod._write_atomic, path, "newer")
+                self.assertEqual(os.listdir(d), ["status.json"])       # no orphaned .tmp
+
+
+class CancelReminderAndStutter(unittest.TestCase):
+    def test_cancel_reminder_phrases(self):
+        cases = {"cancel the reminder": None, "cancel my reminder": None, "delete the reminder": None,
+                 "cancel reminder": None, "cancel the reminders": "all", "cancel all my reminders": "all",
+                 "cancel the last reminder": "last", "cancel the reminder to call mom": "call mom"}
+        for phrase, which in cases.items():
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), ("cancel_reminder", which))
+        # bus alerts and timers keep their own intents
+        self.assertEqual(parse_intent("cancel the reminder for the 86")[0], "bus_leave")
+        self.assertEqual(parse_intent("cancel the reminder for the bus")[0], "bus_leave")
+        self.assertEqual(parse_intent("cancel the timer"), ("cancel_timer", None))
+
+    def test_cancel_reminder_never_ai_routed(self):
+        from handlers import ai_handler
+        self.assertIn("cancel_reminder", ai_handler.ROUTE_BLOCKED)
+
+    def test_cancel_reminder_handler(self):
+        import tempfile, time as _t
+        from handlers import timers as T
+        d = tempfile.mkdtemp()
+        f = os.path.join(d, "r.json")
+        now = _t.time()
+        with open(f, "w") as fh:
+            json.dump([{"message": "call mom", "due": now + 600}, {"message": "take the bins out", "due": now + 900},
+                       {"message": "old one", "due": now - 60}], fh)
+        with mock.patch.object(T, "_REMIND_FILE", f), mock.patch.object(T, "speak") as speak, \
+                mock.patch.object(T, "_timer_send") as send, \
+                mock.patch("handlers.transit.leave_alert_set", return_value=False):
+            T.handle_cancel_reminder(None)              # two set: asks which, cancels nothing
+            send.assert_not_called()
+            self.assertIn("Which one", speak.call_args[0][0])
+            T.handle_cancel_reminder("bins")
+            self.assertEqual(send.call_args[0][0]["dues"], [now + 900])
+            T.handle_cancel_reminder("last")
+            self.assertEqual(send.call_args[0][0]["dues"], [now + 900])
+            T.handle_cancel_reminder("all")
+            self.assertEqual(send.call_args[0][0]["dues"], [now + 600, now + 900])
+            T.handle_cancel_reminder("dentist")
+            self.assertIn("couldn't find", speak.call_args[0][0])
+
+    def test_stuttered_start(self):
+        self.assertEqual(parse_intent("how long   how long till isha")[0], "prayer_times")
+        self.assertEqual(parse_intent("bye bye"), parse_intent("bye bye"))       # one word: untouched
+        self.assertEqual(parse_intent("play new york new york")[2], "new york new york")
+
+    def test_boot_greeting(self):
+        import voice_listener as V
+        g = V.boot_greeting(datetime.datetime(2026, 12, 21, 8, 30))
+        self.assertTrue(g.startswith("Good morning. It's Monday, December 21st."))
+        self.assertIn("online", g)
+        self.assertTrue(V.boot_greeting(datetime.datetime(2026, 12, 22, 19, 0)).startswith("Good evening"))
+        self.assertIn("December 12th", V.boot_greeting(datetime.datetime(2026, 12, 12, 14, 0)))
+
+    def test_started_at_logon(self):
+        from unittest import mock
+        import psutil
+        import voice_listener as V
+        me = mock.Mock(create_time=lambda: 1000.0 + 90, username=lambda: "u")
+        shell = mock.Mock(info={"name": "explorer.exe", "username": "u", "create_time": 1000.0})
+        with mock.patch.object(psutil, "Process", return_value=me), \
+                mock.patch.object(psutil, "process_iter", return_value=[shell]):
+            self.assertTrue(V.started_at_logon())                 # 90 s after logon
+            me.create_time = lambda: 1000.0 + 3600
+            self.assertFalse(V.started_at_logon())                # restarted an hour later
 
 
 if __name__ == "__main__":

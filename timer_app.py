@@ -819,6 +819,11 @@ class TimerApp:
                         secs = float(cmd["secs"])
                         card._adj(secs)
                         card.data.total = max(card.data.total, card.data.remaining)
+                elif c == "cancel_reminders":          # identified by due time (old entries have no rid)
+                    gone = set(cmd.get("dues", []))
+                    self._reminders = [r for r in self._reminders if r.due not in gone]
+                    self._save_reminders()
+                    self._refresh_reminders()
                 elif c == "cancel_all_timers":
                     for card in list(self._timers.values()):
                         card._cancel()

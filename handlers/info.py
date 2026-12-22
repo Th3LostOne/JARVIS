@@ -958,6 +958,7 @@ def handle_briefing() -> None:
 
     from handlers.agenda import agenda_sentence, deadlines_sentence, agenda_section, deadlines_section
     from handlers.transit import bus_sentence, bus_section
+    from handlers.prayer import briefing_sentence as prayer_briefing
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         wx      = pool.submit(_safe, _weather_now_bundle)
@@ -965,6 +966,7 @@ def handle_briefing() -> None:
         news    = pool.submit(_safe, _fetch_headlines, 1)
         agenda  = pool.submit(_safe, agenda_sentence, 0)
         due     = pool.submit(_safe, deadlines_sentence, 3)
+        prayer  = pool.submit(_safe, prayer_briefing)
         if dashboard:
             bus_sec = pool.submit(_safe, bus_section)
             ag_sec  = pool.submit(_safe, agenda_section, 0)
@@ -972,6 +974,7 @@ def handle_briefing() -> None:
         else:
             bus = pool.submit(_safe, bus_sentence)
         wx, f1, news, agenda, due = wx.result(), f1.result(), news.result(), agenda.result(), due.result()
+        prayer = prayer.result()
         weather = _weather_sentence(wx[1], wx[0]["name"], "now") if wx else None
         if dashboard:
             bus_sec, ag_sec, due_sec = bus_sec.result(), ag_sec.result(), due_sec.result()
@@ -985,7 +988,7 @@ def handle_briefing() -> None:
     notes = _note_count()
     notes_line = f"You have {notes} note{'s' if notes != 1 else ''} saved." if notes else None
     news_line = ("Top headlines: " + ". ".join(t for t, _ in news[:3]) + ".") if news else None
-    parts = [p for p in (weather, agenda, due, bus, f1, notes_line, news_line) if p]
+    parts = [p for p in (weather, prayer, agenda, due, bus, f1, notes_line, news_line) if p]
 
     if dashboard:
         card = {"title": "BRIEFING", "subtitle": f"{now:%A %d %B}".upper(),
@@ -995,6 +998,8 @@ def handle_briefing() -> None:
             card.update(big=wcard["big"], caption=f"{wcard['caption']} \u00b7 {wx[0]['name']}",
                         details=wcard["details"][:4])
         secs = card["sections"]
+        if prayer:
+            secs.append({"heading": "PRAYER", "body": prayer})
         if ag_sec:
             secs.append(ag_sec)
         elif agenda:

@@ -131,6 +131,64 @@ def recall_from_question(text: str) -> bool:
     return bool(m) and handle_recall_fact(m.group(1))
 
 
+# ── Home address ("what's my postal code") ────────────────────────────────────
+_POSTAL_KEYS = ("postal code", "post code", "postcode", "zip code", "zip")
+_ADDRESS_KEYS = ("home address", "address")
+
+
+def _fact(keys) -> str | None:
+    """A voice-saved fact ("remember my postal code is …") — newer than local_secrets."""
+    with _lock:
+        data = _load()
+    return next((data[k] for k in keys if data.get(k)), None)
+
+
+def tidy_postal(code: str) -> str:
+    """'k1a0b1' → 'K1A 0B1' (Canadian), other formats just upper-cased."""
+    c = re.sub(r"\s+", "", code).upper()
+    return f"{c[:3]} {c[3:]}" if re.fullmatch(r"[A-Z]\d[A-Z]\d[A-Z]\d", c) else code.strip().upper()
+
+
+def say_postal(code: str) -> str:
+    """'K1A 0B1' → 'K 1 A, 0 B 1', so the voice reads it character by character."""
+    return ", ".join(" ".join(part) for part in code.split())
+
+
+def handle_home_address(kind: str, copy: bool = False) -> None:
+    from config import HOME_ADDRESS, HOME_POSTAL_CODE
+    from tts import show_or_say
+    postal = _fact(_POSTAL_KEYS) or HOME_POSTAL_CODE
+    address = _fact(_ADDRESS_KEYS) or HOME_ADDRESS
+    postal = tidy_postal(postal) if postal else ""
+    if kind == "postal" and not postal:
+        speak("I don't have your postal code yet. Say: remember my postal code is, then the code.")
+        return
+    if kind == "address" and not address:
+        speak("I don't have your home address yet. Say: remember my home address is, then the address.")
+        return
+    if kind == "postal":
+        shown, spoken = postal, f"Your postal code is {say_postal(postal)}."
+    else:
+        shown = f"{address} {postal}".strip() if postal and postal not in address.upper() else address
+        spoken = f"Your home address is {address}" + (f", {say_postal(postal)}." if postal else ".")
+    if copy:
+        try:
+            import pyperclip
+            pyperclip.copy(shown)
+            spoken = "Copied. " + spoken
+        except Exception as e:
+            log.warning(f"Home address: clipboard failed: {e}")
+    log.info(f"Home address: {kind}{' (copied)' if copy else ''}")
+    card = {"title": "HOME", "subtitle": "POSTAL CODE" if kind == "postal" else "ADDRESS", "text": spoken}
+    if kind == "postal":
+        card["big"] = postal
+        if address:
+            card["caption"] = address
+    else:
+        card["body"] = shown
+    show_or_say(spoken, card)
+
+
 _MONTHS = {m.lower(): i for i, m in enumerate(
     ["January", "February", "March", "April", "May", "June", "July", "August",
      "September", "October", "November", "December"], 1)}

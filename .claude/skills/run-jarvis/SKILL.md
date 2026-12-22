@@ -48,7 +48,7 @@ py -3.10 $D launch     # start like START_JARVIS.bat (pythonw, detached); exits 
 
 ```bash
 py -3.10 -m unittest discover tests                                       # prints OK
-py -3.10 -c "import command_catalog as c; raise SystemExit(c.selftest())" # "191 checked, 0 failed"
+py -3.10 -c "import command_catalog as c; raise SystemExit(c.selftest())" # "N checked, 0 failed"
 ```
 
 ## Run (human path)

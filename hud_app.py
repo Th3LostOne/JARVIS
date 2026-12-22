@@ -5,19 +5,19 @@ hud_app.py — JARVIS Command Center.
 Iron-Man-style HUD. Centre: a rotating 3D neural-network globe (neurons on a
 sphere, synapses between them, signals travelling the links) inside a HUD
 bezel — it spins faster, fires more and lights its voice ring while JARVIS
-speaks. Left: module navigation + telemetry. Right: searchable command list.
+speaks. Left: categories, recent commands, CPU/RAM/clock. Right: searchable command list.
 Launched only on request — "Jarvis, show commands" or the tray menu — never
 by the wake word alone.
 
 Standalone tkinter process (like timer_app.py). Talks to JARVIS through files
-in this folder; names must match hud_bridge.py:
+in %LOCALAPPDATA%\\JARVIS (paths.data); names must match hud_bridge.py:
   .hud_pid          this process's PID (single instance)
   .hud_signal       one-shot command from JARVIS: "focus" | "close"
   .hud_status.json  live status: speaking, heard, reply, intent, ts
   .hud_card.json    info card (weather…) drawn over the globe for its "ttl" seconds
 
 Opens full screen on the HP monitor (TARGET_MONITOR_IDS below); F11 toggles windowed.
-Keys: Ctrl+F or / search · Esc clear search → module filter → close
+Keys: Ctrl+F or / search · Esc clear search → category filter → close
       ↑ ↓ PgUp PgDn Home End scroll · click a command to copy it.
 """
 import ctypes
@@ -57,9 +57,9 @@ TARGET_MONITOR_IDS = ("HPN", "HWP")       # HP E233
 #  THEME — holographic cyan on deep navy, amber for highlights
 # ─────────────────────────────────────────────────────────────────────────────
 BG         = "#02070e"
-PANEL      = "#03101b"
-GRID       = "#061624"
-LINE       = "#0d3a52"
+PANEL      = "#050f19"
+CARD       = "#071521"
+LINE       = "#10293a"
 LINE_HI    = "#13607f"
 CYAN       = "#00d8ff"
 CYAN_HI    = "#8ff3ff"
@@ -69,9 +69,10 @@ AMBER      = "#ffb02e"
 RED        = "#ff4757"
 GREEN      = "#3dffb0"
 TEXT       = "#cfefff"
-TEXT_DIM   = "#5c8aa3"
-TEXT_FAINT = "#2f5468"
-HOVER      = "#06263a"
+LABEL      = "#6fa3bd"    # small captions — CYAN_DIM is for lines, too dark to read
+TEXT_DIM   = "#84a5b7"
+TEXT_FAINT = "#5a7d90"
+HOVER      = "#0a2030"
 WHITE      = "#effdff"
 
 FRAME_MS = 33          # ~30 fps while speaking / listening / a card just arrived
@@ -80,8 +81,8 @@ ROTATE_IDLE, ROTATE_ACTIVE = 0.10, 0.60   # globe turn (rad/s) standing by / spe
 SPIN_IDLE, SPIN_ACTIVE = 0.45, 1.8        # rings and arcs revolving (was 1.0 / 2.6)
 FRAME_HIDDEN_MS = 250  # another window covers the HUD's monitor, or the PC is locked
 STATUS_POLL_MS = 120
-FREQ_KEY = "__frequent__"      # the ★ FREQUENT entry in MODULES
-FREQ_TOP_ALL = 6               # shown above the categories in ALL MODULES
+FREQ_KEY = "__frequent__"      # the ★ Frequent entry in the category list
+FREQ_TOP_ALL = 6               # shown above the categories in All commands
 FREQ_TOP_VIEW = 15             # shown when ★ FREQUENT is picked
 SIGNAL_POLL_MS = 200
 STALE_SPEAKING_S = 45  # ignore a "speaking" flag this old (JARVIS crashed mid-sentence)
@@ -111,6 +112,16 @@ def mixq(c1: str, c2: str, t: float) -> str:
     unchanged items can skip itemconfigure entirely."""
     t = 0.0 if t < 0 else 1.0 if t > 1 else t
     return _mixq_cached(c1, c2, round(t * 32))
+
+
+@lru_cache(maxsize=2048)
+def _mixf_cached(c1: str, c2: str, step: int) -> str:
+    return mix(c1, c2, step / 255)
+
+
+def mixf(c1: str, c2: str, t: float) -> str:
+    """Finer steps than mixq, for the halo: at a low glow 32 steps show as hard discs."""
+    return _mixf_cached(c1, c2, round(min(max(t, 0.0), 1.0) * 255))
 
 
 def lerp(a: float, b: float, t: float) -> float:
@@ -153,7 +164,18 @@ def _write_atomic(path: str, text: str) -> None:
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
-    os.replace(tmp, path)
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)   # readers never see a half-written file
+            return
+        except PermissionError:     # the other process is reading it right now
+            if attempt == 4:
+                try:
+                    os.remove(tmp)  # don't leave it behind
+                except OSError:
+                    pass
+                raise
+            time.sleep(0.01)
 
 
 def _remove_own_pid_file() -> None:
@@ -282,9 +304,9 @@ class NeuralGlobe:
     K_NEAREST = 3
     N_LONG    = 10      # long-range synapses (chords through the sphere)
     N_PULSES  = 24      # signal dots travelling along synapses
-    N_ORBITS  = 3
+    N_ORBITS  = 2
     ORBIT_PTS = 64
-    N_HALO    = 9
+    N_HALO    = 20
     N_BARS    = 64
     N_TICKS   = 72
     TILT      = math.radians(18)
@@ -378,14 +400,8 @@ class NeuralGlobe:
                                    capstyle="round", tags=tag) for _ in range(self.N_BARS)]
         self.arcs = [c.create_arc(0, 0, 0, 0, style="arc", outline=CYAN, width=px(3), tags=tag)
                      for _ in range(3)]
-        self.arcs_thin = [c.create_arc(0, 0, 0, 0, style="arc", outline=CYAN_DIM, width=1,
-                                       tags=tag) for _ in range(4)]
-        self.dash = c.create_oval(0, 0, 0, 0, outline=CYAN_DIM, width=1, dash=(3, 5), tags=tag)
         self.ticks = [c.create_line(0, 0, 0, 0, fill=CYAN_DIM, width=1, tags=tag)
                       for _ in range(self.N_TICKS)]
-        self.outer = c.create_oval(0, 0, 0, 0, outline=LINE, width=1, tags=tag)
-        self.tris = [c.create_polygon(0, 0, 0, 0, 0, 0, fill=CYAN, outline="", tags=tag)
-                     for _ in range(4)]
 
     def _coords(self, item, *xy):
         key = tuple(round(v) for v in xy)      # Tk draws whole pixels: sub-pixel moves are no-ops
@@ -418,11 +434,13 @@ class NeuralGlobe:
 
     # ── per frame ─────────────────────────────────────────────────────────────
     def animate(self, t: float, dt: float, energy: float, boot: float,
-                listen: float = 0.0) -> None:
-        """energy 0..1 = speaking; listen 0..1 = waiting for a command (pulses)."""
+                listen: float = 0.0, dim: float = 1.0) -> None:
+        """energy 0..1 = speaking; listen 0..1 = waiting for a command (pulses);
+        dim < 1 fades the globe back while an info card covers it."""
         px = self.px
         vis = ease_out(boot)
         R = self.R * (0.6 + 0.4 * vis)
+        vis *= dim
         period = lerp(2.8, 0.6, energy)
         self.phase += dt * 2 * math.pi / period
         pulse = 0.5 + 0.5 * math.sin(self.phase)
@@ -446,12 +464,12 @@ class NeuralGlobe:
                       outline=mixq(BG, GREEN, listen * (1 - prog) ** 1.3 * 0.8 * vis))
 
         # halo — faint energy glow behind the sphere
-        glow = (lerp(0.10, 0.30, energy) * lerp(0.8, 1.0, pulse) + 0.28 * lb) * vis
+        glow = (lerp(0.10, 0.22, energy) * lerp(0.8, 1.0, pulse) + 0.28 * lb) * vis
         glow_col = mixq(CYAN, GREEN, listen * 0.55)
         for i, item in enumerate(self.halo):
             f = i / (self.N_HALO - 1)
             self._coords(item, *self._bbox(Rg * lerp(1.18, 0.15, f)))
-            self._cfg(item, fill=mixq(BG, glow_col, glow * (0.25 + 0.75 * f ** 1.4)))
+            self._cfg(item, fill=mixf(BG, glow_col, glow * f ** 1.3))
 
         # neurons fire spontaneously — far more while speaking
         rate = lerp(1.2, 14.0, energy)
@@ -483,6 +501,7 @@ class NeuralGlobe:
             hot = max(self.fire[a], self.fire[b])
             long_link = ei >= self.n_short
             base = (0.12 + 0.68 * depth ** 1.5) * (0.7 if long_link else 1.0)
+            base = max(base, 0.45 * energy)        # stay lighter than the glow behind them
             col = mixq(BG, mixq(CYAN_DIM, CYAN_HI, hot * 0.8 + energy * 0.15), base * vis)
             self._coords(self.edge_items[ei], pa[0], pa[1], pb[0], pb[1])
             self._cfg(self.edge_items[ei], fill=col)
@@ -524,50 +543,37 @@ class NeuralGlobe:
         self._coords(self.rim, *self._bbox(Rg * 1.06))
         self._cfg(self.rim, outline=mixq(BG, mixq(CYAN_DIM, GREEN, lb), vis))
 
-        # voice ring — radial equaliser just outside the globe
+        # voice ring — radial equaliser just outside the globe, only while speaking
         base = R * 1.13
         for i, item in enumerate(self.bars):
+            if energy < 0.02:
+                self._cfg(item, state="hidden")
+                continue
             ang = i * 360 / self.N_BARS + self.spin * 6
             n = 0.5 + 0.5 * math.sin(t * 7.3 + i * 1.71) * math.sin(t * 3.1 + i * 0.63)
             length = R * (0.012 + 0.11 * energy * n + 0.008 * pulse)
             x0, y0 = self._pt(base, ang)
             x1, y1 = self._pt(base + length, ang)
             self.cv.coords(item, x0, y0, x1, y1)
-            self._cfg(item, fill=mixq(CYAN_DEEP, CYAN_HI, (0.3 + 0.7 * n * energy) * vis))
+            self._cfg(item, state="normal",
+                      fill=mixq(BG, CYAN_HI, (0.3 + 0.7 * n) * min(1.0, energy * 2) * vis))
 
         # HUD bezel
         for i, item in enumerate(self.arcs):
             self.cv.coords(item, *self._bbox(R * 1.30))
             self.cv.itemconfigure(item, start=i * 120 + self.spin * 20, extent=lerp(10, 70, vis),
-                                  outline=mixq(BG, mixq(CYAN, CYAN_HI, energy * pulse), vis))
-        for i, item in enumerate(self.arcs_thin):
-            self.cv.coords(item, *self._bbox(R * 1.35))
-            self.cv.itemconfigure(item, start=i * 90 - self.spin * 12 + 20, extent=48,
-                                  outline=mixq(BG, CYAN_DIM, vis))
-        self._coords(self.dash, *self._bbox(R * 1.24))
+                                  outline=mixq(BG, mixq(mix(BG, CYAN, 0.7), CYAN_HI, energy * pulse), vis))
 
         sweep = (self.spin * 60) % 360
         for i, item in enumerate(self.ticks):
             ang = i * 360 / self.N_TICKS
             major = i % 6 == 0
-            x0, y0 = self._pt(R * (1.40 if major else 1.42), ang)
-            x1, y1 = self._pt(R * 1.46, ang)
+            x0, y0 = self._pt(R * (1.38 if major else 1.40), ang)
+            x1, y1 = self._pt(R * 1.43, ang)
             self._coords(item, x0, y0, x1, y1)
             trail = max(0.0, 1 - ((sweep - ang) % 360) / 70)
             self._cfg(item, width=2 if major else 1,
-                      fill=mixq(BG, mixq(CYAN if major else CYAN_DIM, CYAN_HI, trail), vis))
-        self._coords(self.outer, *self._bbox(R * 1.50))
-
-        s = px(6)
-        for k, item in enumerate(self.tris):
-            ang = k * 90 + 90
-            tx, ty = self._pt(R * 1.57, ang)
-            ix, iy = self._pt(R * 1.50, ang)
-            nx, ny = -(iy - ty), (ix - tx)
-            norm = math.hypot(nx, ny) or 1
-            nx, ny = nx / norm * s, ny / norm * s
-            self._coords(item, ix, iy, tx + nx, ty + ny, tx - nx, ty - ny)
-            self._cfg(item, fill=mixq(BG, CYAN, vis))
+                      fill=mixq(BG, mixq(LINE_HI if major else LINE, CYAN, trail), vis))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -588,6 +594,7 @@ class CommandCenter:
         self._status_mtime = 0.0
         self.energy = 0.0
         self.listen = 0.0
+        self.dim = 1.0                   # globe brightness: lower while a card is up
         self.ping = 0.0                  # brief flare when a new command is heard
         self.t0 = time.perf_counter()
         self._last = self.t0
@@ -595,12 +602,14 @@ class CommandCenter:
         self.globe: NeuralGlobe | None = None
         self.rows: list = []             # (y0, y1, bg_item, phrase, accent)
         self.hover_row = -1
+        self.hover_nav = -1
         self._layout_job = None
         self._toast_job = None
         self.card: dict | None = None    # info card on screen (weather…), see _poll_card
         self._card_mtime = 0.0
         self._card_job = None
         self._card_start = 0.0
+        self._card_live: list = []       # its live countdowns as drawn, see _live_texts
         self._card_bar = None            # (line item, x0, x1, y) — shrinking time-left bar
         self._size = (0, 0)
         self._drag_off = None
@@ -631,19 +640,19 @@ class CommandCenter:
 
         self.search = tk.Entry(root, bg=BG, fg=TEXT, insertbackground=CYAN,
                                relief="flat", bd=0, highlightthickness=0,
-                               font=self.f_mono, selectbackground=CYAN_DIM,
+                               font=self.f_input, selectbackground=CYAN_DIM,
                                selectforeground=WHITE)
         self.search.bind("<KeyRelease>", self._on_search)
         # Embedded widgets always draw above canvas items, so the placeholder has
         # to be a widget stacked over the Entry, not canvas text.
-        self.ph_label = tk.Label(root, text="Search commands…  weather, spotify, timer",
-                                 bg=BG, fg=TEXT_FAINT, font=self.f_mono, bd=0, padx=0, pady=0,
+        self.ph_label = tk.Label(root, text="Search commands",
+                                 bg=BG, fg=TEXT_FAINT, font=self.f_input, bd=0, padx=0, pady=0,
                                  cursor="xterm")
         self.ph_label.bind("<Button-1>", lambda e: self._focus_search())
 
         self.list = tk.Canvas(root, bg=PANEL, highlightthickness=0, bd=0,
                               yscrollincrement=self.px(4))
-        self.sbar = tk.Canvas(root, bg=PANEL, highlightthickness=0, bd=0, width=self.px(6))
+        self.sbar = tk.Canvas(root, bg=PANEL, highlightthickness=0, bd=0, width=self.px(4))
 
         root.minsize(self.px(900), self.px(600))
         self.fullscreen = False
@@ -704,20 +713,19 @@ class CommandCenter:
         fams = set(tkfont.families(self.root))
         hud = "Bahnschrift" if "Bahnschrift" in fams else "Segoe UI"
         cond = "Bahnschrift SemiCondensed" if "Bahnschrift SemiCondensed" in fams else hud
-        mono = next((f for f in ("Cascadia Mono", "Consolas") if f in fams), "Courier New")
-        self.f_title  = tkfont.Font(family=hud, size=26, weight="bold")
-        self.f_sub    = tkfont.Font(family=cond, size=8)
+        self.f_title  = tkfont.Font(family=hud, size=24, weight="bold")
+        self.f_sub    = tkfont.Font(family=cond, size=10)
         self.f_head   = tkfont.Font(family=hud, size=15, weight="bold")
-        self.f_label  = tkfont.Font(family=cond, size=9, weight="bold")
-        self.f_body   = tkfont.Font(family=cond, size=11)
+        self.f_label  = tkfont.Font(family=cond, size=10)
+        self.f_body   = tkfont.Font(family=cond, size=12)
         self.f_state  = tkfont.Font(family=hud, size=12, weight="bold")
         self.f_cat    = tkfont.Font(family=hud, size=11, weight="bold")
-        self.f_nav    = tkfont.Font(family=hud, size=11, weight="bold")
-        self.f_mono   = tkfont.Font(family=mono, size=12)
-        self.f_phrase = tkfont.Font(family=mono, size=11)
-        self.f_desc   = tkfont.Font(family=cond, size=10)
+        self.f_nav    = tkfont.Font(family=hud, size=11)
+        self.f_input  = tkfont.Font(family=hud, size=12)
+        self.f_phrase = tkfont.Font(family=hud, size=12)
+        self.f_desc   = tkfont.Font(family=cond, size=11)
         self.f_gauge  = tkfont.Font(family=hud, size=12, weight="bold")
-        self.f_clock  = tkfont.Font(family=hud, size=22, weight="bold")
+        self.f_clock  = tkfont.Font(family=hud, size=20, weight="bold")
         self.f_big    = tkfont.Font(family=hud, size=48, weight="bold")
 
     # ── layout ────────────────────────────────────────────────────────────────
@@ -729,31 +737,8 @@ class CommandCenter:
             self.root.after_cancel(self._layout_job)
         self._layout_job = self.root.after(60, self.layout)
 
-    def _brackets(self, x0, y0, x1, y1, color=CYAN, L=None):
-        L = L or self.px(16)
-        w = max(1, self.px(2))
-        cv = self.cv
-        for (x, y, dx, dy) in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
-            cv.create_line(x, y, x + dx * L, y, fill=color, width=w)
-            cv.create_line(x, y, x, y + dy * L, fill=color, width=w)
-
-    def _hex_grid(self, W, H):
-        r = self.px(24)
-        h = r * math.sqrt(3)
-        cols, rows = int(W / (r * 1.5)) + 2, int(H / h) + 2
-        for ci in range(cols):
-            for ri in range(rows):
-                cx = ci * r * 1.5
-                cy = ri * h + (h / 2 if ci % 2 else 0)
-                pts = []
-                for k in range(6):
-                    a = math.radians(60 * k)
-                    pts += [cx + r * 0.92 * math.cos(a), cy + r * 0.92 * math.sin(a)]
-                self.cv.create_polygon(pts, outline=GRID, fill="", width=1)
-
     def _panel(self, x0, y0, x1, y1):
-        self.cv.create_polygon(chamfer(x0, y0, x1, y1, self.px(18)), fill=PANEL, outline=LINE)
-        self._brackets(x0 - self.px(4), y0 - self.px(4), x1 + self.px(4), y1 + self.px(4))
+        self.cv.create_polygon(chamfer(x0, y0, x1, y1, self.px(16)), fill=PANEL, outline=LINE)
 
     def layout(self):
         self._layout_job = None
@@ -762,7 +747,7 @@ class CommandCenter:
         if W < 50 or H < 50:
             return
         cv.delete("all")
-        self._hex_grid(W, H)
+        self.hover_nav = -1
 
         m, foot = px(16), px(30)
         side = int(min(max(W * 0.29, px(270)), px(600)))
@@ -774,56 +759,58 @@ class CommandCenter:
         cx = W / 2
         self.center_box = (L1 + m, top, R0 - m, bot)
         cv.create_text(cx, top + px(30), text="J.A.R.V.I.S", fill=CYAN_HI, font=self.f_title)
-        cv.create_text(cx, top + px(58), text="JUST  A  RATHER  VERY  INTELLIGENT  SYSTEM",
+        cv.create_text(cx, top + px(58), text="Just a rather very intelligent system",
                        fill=TEXT_DIM, font=self.f_sub)
         status_h = px(118)
         g_top, g_bot = top + px(78), bot - status_h
         cw = (R0 - m) - (L1 + m)
-        R = max(px(60), min(cw / 2, (g_bot - g_top) / 2) / 1.60)
+        R = max(px(60), min(cw / 2, (g_bot - g_top) / 2) / 1.47)
         gcy = (g_top + g_bot) / 2
         self.globe = NeuralGlobe(cv, cx, gcy, R, px)
 
         sy = bot - status_h + px(8)
         half = min(cw / 2 - px(10), px(380))
         cv.create_line(cx - half, sy, cx + half, sy, fill=LINE)
-        cv.create_line(cx - px(40), sy, cx + px(40), sy, fill=CYAN, width=max(1, px(2)))
         self.st_state = cv.create_text(cx, sy + px(20), text="", font=self.f_state)
-        cv.create_text(cx - half, sy + px(44), text="HEARD", fill=CYAN_DIM,
-                       font=self.f_label, anchor="nw")
-        self.st_heard = cv.create_text(cx - half + px(58), sy + px(44), text="", fill=TEXT,
-                                       font=self.f_body, anchor="nw", width=2 * half - px(58))
-        cv.create_text(cx - half, sy + px(72), text="REPLY", fill=CYAN_DIM,
-                       font=self.f_label, anchor="nw")
-        self.st_reply = cv.create_text(cx - half + px(58), sy + px(72), text="", fill=TEXT,
-                                       font=self.f_body, anchor="nw", width=2 * half - px(58))
+        lab_w = px(58)
+        self.st_w = 2 * half - lab_w
+        for text, ty in (("Heard", sy + px(42)), ("Reply", sy + px(68))):
+            cv.create_text(cx - half, ty, text=text, fill=LABEL, font=self.f_body, anchor="nw")
+        self.st_heard = cv.create_text(cx - half + lab_w, sy + px(42), text="", fill=TEXT,
+                                       font=self.f_body, anchor="nw")
+        self.st_reply = cv.create_text(cx - half + lab_w, sy + px(68), text="", fill=TEXT,
+                                       font=self.f_body, anchor="nw", width=self.st_w)
+        self._st_shown = None
         self.globe_box = (cx, gcy, R, cw)
 
         # ── Left: modules + telemetry ────────────────────────────────────────
         self._panel(L0, top, L1, bot)
         ix0, ix1 = L0 + px(22), L1 - px(22)
-        cv.create_text(ix0, top + px(26), text="MODULES", fill=CYAN_HI,
+        cv.create_text(ix0, top + px(26), text="CATEGORIES", fill=CYAN_HI,
                        font=self.f_head, anchor="w")
-        cv.create_text(ix0, top + px(48), text="FILTER THE DATABASE BY SYSTEM",
+        cv.create_text(ix0, top + px(48), text="Pick one to filter the commands",
                        fill=TEXT_DIM, font=self.f_sub, anchor="w")
         tele_h = px(150)
-        n_nav = len(self.categories) + 2            # ★ FREQUENT, ALL MODULES, categories
+        n_nav = len(self.categories) + 2            # Frequent, All commands, categories
         nav_top = top + px(68)
         nav_bot = bot - tele_h - px(10)
-        row_h = min(px(38), (nav_bot - nav_top) / n_nav)
+        self.nav_gap = px(10)                       # between the two views and the categories
+        row_h = min(px(36), (nav_bot - nav_top - self.nav_gap) / n_nav)
         self.nav_geom = (ix0, nav_top, ix1, row_h)
         self._draw_nav()
-        log_top = nav_top + row_h * n_nav + px(14)
+        log_top = nav_top + row_h * n_nav + self.nav_gap + px(14)
         self.log_box = (ix0, log_top, ix1, nav_bot)
         self._draw_log()
 
         ty = bot - tele_h
         cv.create_line(ix0, ty, ix1, ty, fill=LINE)
-        cv.create_text(ix0, ty + px(16), text="TELEMETRY", fill=CYAN_DIM,
+        cv.create_text(ix0, ty + px(16), text="System", fill=LABEL,
                        font=self.f_label, anchor="w")
         gy = ty + px(84)
         gw = (ix1 - ix0) / 3
         self.g_cpu = self._gauge(ix0 + gw * 0.5, gy, "CPU")
         self.g_ram = self._gauge(ix0 + gw * 1.5, gy, "RAM")
+        self.clock_fmt = "%H:%M:%S" if self.f_clock.measure("00:00:00") <= gw - px(6) else "%H:%M"
         self.clock = cv.create_text(ix0 + gw * 2.5, gy - px(8), text="", fill=CYAN_HI,
                                     font=self.f_clock)
         self.date = cv.create_text(ix0 + gw * 2.5, gy + px(20), text="", fill=TEXT_DIM,
@@ -832,37 +819,38 @@ class CommandCenter:
         # ── Right: command database ──────────────────────────────────────────
         self._panel(R0, top, R1, bot)
         jx0, jx1 = R0 + px(22), R1 - px(22)
-        cv.create_text(jx0, top + px(26), text="COMMAND DATABASE", fill=CYAN_HI,
+        cv.create_text(jx0, top + px(26), text="COMMANDS", fill=CYAN_HI,
                        font=self.f_head, anchor="w")
-        cv.create_text(jx0, top + px(48), text="SAY  “JARVIS”  THEN ANY COMMAND BELOW",
+        cv.create_text(jx0, top + px(48), text="Say “Jarvis”, then any of these",
                        fill=TEXT_DIM, font=self.f_sub, anchor="w")
-        self.count_txt = cv.create_text(jx1, top + px(26), text="", fill=AMBER,
+        self.count_txt = cv.create_text(jx1, top + px(26), text="", fill=TEXT_DIM,
                                         font=self.f_label, anchor="e")
         sy0, sy1 = top + px(66), top + px(104)
-        cv.create_polygon(chamfer(jx0, sy0, jx1, sy1, px(10)), fill=BG, outline=LINE_HI)
-        cv.create_text(jx0 + px(16), (sy0 + sy1) / 2, text="⌕", fill=CYAN,
-                       font=self.f_head, anchor="w")
+        cv.create_polygon(chamfer(jx0, sy0, jx1, sy1, px(8)), fill=BG, outline=LINE_HI)
+        gx, gy_, gr = jx0 + px(21), (sy0 + sy1) / 2 - px(2), px(5)      # magnifier, drawn: the ⌕ glyph
+        cv.create_oval(gx - gr, gy_ - gr, gx + gr, gy_ + gr, outline=LABEL, width=px(2))   # isn't in every font
+        cv.create_line(gx + px(4), gy_ + px(4), gx + px(9), gy_ + px(9), fill=LABEL, width=px(2))
         cv.create_window(jx0 + px(42), (sy0 + sy1) / 2, window=self.search, anchor="w",
                          width=jx1 - jx0 - px(110), height=sy1 - sy0 - px(10))
         self.ph_pos = (jx0 + px(44), (sy0 + sy1) / 2)
-        cv.create_text(jx1 - px(14), (sy0 + sy1) / 2, text="CTRL+F", fill=TEXT_FAINT,
-                       font=self.f_label, anchor="e")
+        if jx1 - jx0 >= px(260):                    # else it runs into the placeholder
+            cv.create_text(jx1 - px(14), (sy0 + sy1) / 2, text="Ctrl+F", fill=TEXT_FAINT,
+                           font=self.f_label, anchor="e")
         self._update_placeholder()
 
         ly0 = sy1 + px(14)
         lw, lh = jx1 - jx0 - px(14), max(bot - px(16) - ly0, px(80))
         self.list.configure(width=lw, height=lh)
         cv.create_window(jx0, ly0, window=self.list, anchor="nw", width=lw, height=lh)
-        cv.create_window(jx1, ly0, window=self.sbar, anchor="ne", width=px(6), height=lh)
+        cv.create_window(jx1, ly0, window=self.sbar, anchor="ne", width=px(4), height=lh)
         self.list_w = lw
 
         # ── Footer ───────────────────────────────────────────────────────────
         fy = H - foot / 2 - px(2)
         cv.create_text(m + px(4), fy, anchor="w", fill=TEXT_FAINT, font=self.f_label,
-                       text="CLICK A COMMAND TO COPY   ·   CTRL+F SEARCH   ·   F11 WINDOWED / FULL"
-                            "   ·   ESC CLOSE   ·   “JARVIS, CLOSE COMMANDS”")
-        cv.create_text(W - m - px(4), fy, anchor="e", fill=CYAN_DIM, font=self.f_label,
-                       text="LINKS  ·  MARK II")
+                       text="Click a command to copy   ·   Ctrl+F search   ·   F11 window   ·   Esc close")
+        cv.create_text(W - m - px(4), fy, anchor="e", fill=TEXT_FAINT, font=self.f_label,
+                       text="LINKS Mark II")
 
         self.render_list()
         self._apply_status()
@@ -870,7 +858,7 @@ class CommandCenter:
         self._draw_card()                 # relayout wiped it; redraw if still showing
 
     def _gauge(self, x, y, label):
-        r, w = self.px(28), self.px(5)
+        r, w = self.px(28), self.px(4)
         bb = (x - r, y - r, x + r, y + r)
         self.cv.create_arc(bb, start=-45, extent=270, style="arc", outline=CYAN_DEEP, width=w)
         val = self.cv.create_arc(bb, start=225, extent=0, style="arc", outline=CYAN, width=w)
@@ -892,28 +880,34 @@ class CommandCenter:
         counts = {}
         for c, *_ in self.commands:
             counts[c] = counts.get(c, 0) + 1
-        items = [("FREQUENT", FREQ_KEY, AMBER, "★", len(self.usage[:FREQ_TOP_VIEW])),
-                 ("ALL MODULES", None, CYAN, "◈", len(self.commands))] + \
-                [(n.upper(), n, a, g, counts.get(n, 0)) for n, a, g in self.categories]
-        for label, key, accent, glyph, count in items:
+        items = [("Frequent", FREQ_KEY, AMBER, "★", len(self.usage[:FREQ_TOP_VIEW])),
+                 ("All commands", None, CYAN, "◈", len(self.commands))] + \
+                [(n, n, a, g, counts.get(n, 0)) for n, a, g in self.categories]
+        for i, (label, key, accent, glyph, count) in enumerate(items):
+            if i == 2:
+                y += self.nav_gap
             on = self.active_cat == key
-            tag = ("nav", f"nav:{key}")
-            h = row_h - px(5)
-            cv.create_polygon(chamfer(x0, y, x1, y + h, px(7)), tags=tag,
-                              fill=mix(PANEL, accent, 0.20) if on else PANEL,
-                              outline=accent if on else mix(PANEL, accent, 0.25))
-            cv.create_line(x0 + px(2), y + px(6), x0 + px(2), y + h - px(6), tags=tag,
-                           fill=accent, width=px(3) if on else px(1))
-            cv.create_text(x0 + px(16), y + h / 2, text=glyph, fill=accent,
-                           font=self.f_nav, anchor="w", tags=tag)
-            cv.create_text(x0 + px(40), y + h / 2, text=label, anchor="w", tags=tag,
-                           fill=WHITE if on else mix(TEXT_DIM, accent, 0.35), font=self.f_nav)
-            cv.create_text(x1 - px(12), y + h / 2, text=f"{count:02d}", anchor="e", tags=tag,
-                           fill=accent if on else mix(PANEL, accent, 0.6), font=self.f_label)
-            cv.tag_bind(f"nav:{key}", "<Button-1>", lambda e, k=key: self._set_category(k))
-            cv.tag_bind(f"nav:{key}", "<Enter>", lambda e: cv.configure(cursor="hand2"))
-            cv.tag_bind(f"nav:{key}", "<Leave>", lambda e: cv.configure(cursor=""))
+            tag, mid, h = ("nav", f"nav{i}"), y + row_h / 2, row_h - px(2)
+            cv.create_rectangle(x0, y, x1, y + h, width=0, tags=tag + (f"navbg{i}",),
+                                fill=mix(PANEL, accent, 0.16) if on
+                                else HOVER if i == self.hover_nav else PANEL)
+            if on:
+                cv.create_rectangle(x0, y, x0 + px(3), y + h, fill=accent, width=0, tags=tag)
+            cv.create_text(x0 + px(24), mid, text=glyph, fill=accent, font=self.f_nav, tags=tag)
+            cv.create_text(x0 + px(46), mid, text=label, anchor="w", tags=tag,
+                           fill=WHITE if on else TEXT, font=self.f_nav)
+            cv.create_text(x1 - px(12), mid, text=str(count), anchor="e", tags=tag,
+                           fill=TEXT if on else TEXT_FAINT, font=self.f_label)
+            cv.tag_bind(f"nav{i}", "<Button-1>", lambda e, k=key: self._set_category(k))
+            cv.tag_bind(f"nav{i}", "<Enter>", lambda e, n=i, o=on: self._nav_hover(n, o, True))
+            cv.tag_bind(f"nav{i}", "<Leave>", lambda e, n=i, o=on: self._nav_hover(n, o, False))
             y += row_h
+
+    def _nav_hover(self, i, on, inside):
+        self.hover_nav = i if inside else -1
+        self.cv.configure(cursor="hand2" if inside else "")
+        if not on:                                   # the picked row keeps its own fill
+            self.cv.itemconfigure(f"navbg{i}", fill=HOVER if inside else PANEL)
 
     def _draw_log(self):
         cv, px = self.cv, self.px
@@ -922,31 +916,28 @@ class CommandCenter:
         if y1 - y0 < px(60):
             return                                  # window too short — skip the log
         cv.create_line(x0, y0, x1, y0, fill=LINE, tags="log")
-        cv.create_text(x0, y0 + px(16), text="ACTIVITY LOG", fill=CYAN_DIM,
+        cv.create_text(x0, y0 + px(16), text="Recent", fill=LABEL,
                        font=self.f_label, anchor="w", tags="log")
-        cv.create_text(x1, y0 + px(16), text="LIVE" if self.history else "IDLE",
-                       fill=AMBER if self.history else TEXT_FAINT, font=self.f_label,
-                       anchor="e", tags="log")
         y = y0 + px(36)
         line_h = px(24)
         if not self.history:
-            cv.create_text(x0, y, text="Awaiting commands…  say “Jarvis” to begin.",
+            cv.create_text(x0, y, text="Nothing yet. Say “Jarvis” to begin.",
                            fill=TEXT_FAINT, font=self.f_desc, anchor="nw", tags="log")
             return
-        max_chars = max(10, int((x1 - x0 - px(90)) / max(1, self.f_desc.measure("m"))))
+        tx = x0 + self.f_label.measure("00:00:00") + px(12)
         for i, (clock, heard, intent) in enumerate(reversed(self.history)):
             if y + line_h > y1:
                 break
-            fade = 1 - i * 0.09
-            text = heard if len(heard) <= max_chars else heard[:max_chars - 1] + "…"
-            cv.create_text(x0, y, text=clock, fill=mix(PANEL, CYAN_DIM, fade),
+            fade = max(0.45, 1 - i * 0.09)
+            name = "" if intent == "ai" else intent.replace("_", " ")
+            room = x1 - tx - (self.f_label.measure(name) + px(14) if name else 0)
+            cv.create_text(x0, y, text=clock, fill=mix(PANEL, TEXT_FAINT, fade),
                            font=self.f_label, anchor="nw", tags="log")
-            cv.create_text(x0 + px(62), y, text=f"›  {text}", anchor="nw", tags="log",
-                           fill=mix(PANEL, CYAN_HI if i == 0 else TEXT, fade), font=self.f_desc)
-            if intent:
-                cv.create_text(x1, y, text=intent.upper(), anchor="ne", tags="log",
-                               fill=mix(PANEL, AMBER if intent != "ai" else TEXT_DIM, fade * 0.8),
-                               font=self.f_label)
+            cv.create_text(tx, y, text=self._fit(heard, self.f_desc, room), anchor="nw", tags="log",
+                           fill=mix(PANEL, WHITE if i == 0 else TEXT, fade), font=self.f_desc)
+            if name:
+                cv.create_text(x1, y, text=name, anchor="ne", tags="log",
+                               fill=mix(PANEL, LABEL, fade), font=self.f_label)
             y += line_h
 
     def _set_category(self, key):
@@ -967,42 +958,37 @@ class CommandCenter:
 
     def _section_head(self, y, glyph, name, accent, count) -> float:
         L, px, W = self.list, self.px, self.list_w
-        y += px(8)
-        L.create_text(px(2), y, text=glyph, fill=accent, font=self.f_cat, anchor="nw")
-        L.create_text(px(24), y, text=name.upper(), fill=accent, font=self.f_cat, anchor="nw")
-        tx = px(24) + self.f_cat.measure(name.upper()) + px(12)
+        y += px(10)
+        L.create_text(px(12), y, text=glyph, fill=accent, font=self.f_cat, anchor="nw")
+        L.create_text(px(36), y, text=name, fill=WHITE, font=self.f_cat, anchor="nw")
+        tx = px(36) + self.f_cat.measure(name) + px(12)
         ly = y + self.f_cat.metrics("linespace") / 2
-        L.create_line(tx, ly, W - px(44), ly, fill=mix(PANEL, accent, 0.35))
-        L.create_text(W - px(4), y, text=f"{count:02d}", fill=mix(PANEL, accent, 0.7),
-                      font=self.f_label, anchor="ne")
+        L.create_line(tx, ly, W - px(44), ly, fill=LINE)
+        L.create_text(W - px(12), y, text=str(count), fill=TEXT_FAINT, font=self.f_label, anchor="ne")
         return y + self.f_cat.metrics("linespace") + px(8)
 
     def _command_row(self, y, phrase, desc, accent, meta: str = "") -> float:
-        """One clickable command row; `meta` (amber) is the ★ FREQUENT use count."""
+        """One clickable command row; `meta` is the ★ FREQUENT use count, on the right."""
         L, px, W = self.list, self.px, self.list_w
-        two_col = W >= px(600)
-        phrase_w = int(W * 0.46) if two_col else W - px(24)
-        y0 = y
-        bg = L.create_polygon(0, 0, 0, 0, fill="", outline="")
-        L.create_line(px(8), y0 + px(6), px(8), y0 + px(22), fill=accent, width=px(2))
-        end_x = self._draw_phrase(px(20), y0 + px(5), phrase)
-        if two_col and end_x <= px(20) + phrase_w - px(8):
-            dx, dy, dw = px(20) + phrase_w, y0 + px(6), W - phrase_w - px(36)
-        else:
-            dx, dy, dw = px(20), y0 + px(28), W - px(36)
-        did = L.create_text(dx, dy, text=desc, fill=TEXT_DIM, font=self.f_desc, anchor="nw",
-                            width=dw)
-        bb = L.bbox(did)
-        if meta:
-            my = (bb[3] if bb else dy) + px(2)
-            mid = L.create_text(dx, my, text=meta, fill=mix(PANEL, AMBER, 0.85),
-                                font=self.f_label, anchor="nw")
-            bb = L.bbox(mid)
-        y1 = max(bb[3] if bb else y0, y0 + px(22)) + px(7)
-        L.coords(bg, *chamfer(px(2), y0, W - px(2), y1, px(6)))
+        x, right = px(12), W - px(12)
+        y0, pad = y, px(6)
+        bg = L.create_rectangle(0, 0, 0, 0, fill="", width=0)
+        end_x, y = self._draw_phrase(x, y0 + pad, phrase, right)
+        meta_below = bool(meta) and end_x + px(16) + self.f_label.measure(meta) > right
+        if meta and not meta_below:
+            L.create_text(right, y + px(2), text=meta, fill=TEXT_FAINT, font=self.f_label, anchor="ne")
+        y += self.f_phrase.metrics("linespace")
+        for text, font, fill in ((desc, self.f_desc, TEXT_DIM),
+                                 (meta if meta_below else "", self.f_label, TEXT_FAINT)):
+            if text:
+                bb = L.bbox(L.create_text(x, y + px(1), text=text, fill=fill, font=font, anchor="nw",
+                                          width=right - x))
+                y = bb[3] if bb else y
+        y += pad
+        L.coords(bg, 0, y0, W, y)
         L.tag_lower(bg)
-        self.rows.append((y0, y1, bg, phrase, accent))
-        return y1 + px(3)
+        self.rows.append((y0, y, bg, phrase, accent))
+        return y + px(1)
 
     def _freq_rows(self, limit: int) -> list:
         """[(phrase, desc, meta)] of your most-used commands that match the search."""
@@ -1013,7 +999,7 @@ class CommandCenter:
             cat, _, _, desc = self.by_phrase[phrase]
             if not self._matches(cat, phrase, desc):
                 continue
-            meta = f"{cat.upper()}  ·  USED {count}×  ·  {command_usage.ago(last).upper()}"
+            meta = f"{count}×  ·  {command_usage.ago(last)}"
             out.append((phrase, desc, meta))
             if len(out) >= limit:
                 break
@@ -1036,7 +1022,7 @@ class CommandCenter:
                     if freq_view:
                         shown += 1
             elif freq_view:
-                L.create_text(W / 2, px(60), text="NO HISTORY YET", fill=AMBER, font=self.f_cat)
+                L.create_text(W / 2, px(60), text="No history yet", fill=WHITE, font=self.f_cat)
                 L.create_text(W / 2, px(86), text="Commands you use show up here, most-used first.",
                               fill=TEXT_DIM, font=self.f_desc)
                 y = px(120)
@@ -1052,13 +1038,13 @@ class CommandCenter:
                     y = self._command_row(y, phrase, desc, accent)
                     shown += 1
             if not shown:
-                L.create_text(W / 2, px(60), text="NO MATCHING COMMANDS", fill=AMBER, font=self.f_cat)
+                L.create_text(W / 2, px(60), text="No matching commands", fill=WHITE, font=self.f_cat)
                 L.create_text(W / 2, px(86), text="Try another word, or press Esc to clear.",
                               fill=TEXT_DIM, font=self.f_desc)
                 y = px(120)
         L.configure(scrollregion=(0, 0, W, y + px(10)))
         total = len(self.usage[:FREQ_TOP_VIEW]) if freq_view else len(self.commands)
-        self.cv.itemconfigure(self.count_txt, text=f"{shown:02d} / {total} ENTRIES")
+        self.cv.itemconfigure(self.count_txt, text=str(total) if shown == total else f"{shown} of {total}")
         self._draw_scrollbar()
 
     # ── ★ FREQUENT ────────────────────────────────────────────────────────────
@@ -1087,16 +1073,19 @@ class CommandCenter:
         self.list.yview_moveto(top)
         self._draw_scrollbar()
 
-    def _draw_phrase(self, x, y, phrase) -> int:
-        """Quoted phrase with [slots] highlighted amber. Returns end x."""
-        L = self.list
-        for part in re.split(r"(\[[^\]]+\])", f"“{phrase}”"):
-            if not part:
-                continue
-            L.create_text(x, y, text=part, fill=AMBER if part.startswith("[") else CYAN_HI,
-                          font=self.f_phrase, anchor="nw")
-            x += self.f_phrase.measure(part)
-        return x
+    def _draw_phrase(self, x, y, phrase, right) -> tuple:
+        """Phrase with [slots] highlighted amber, wrapped at `right`. Returns (end x, last line y)."""
+        L, x0, font = self.list, x, self.f_phrase
+        for part in re.findall(r"\[[^\]]+\]\S*\s*|[^\s\[]+\s*", phrase):
+            if x > x0 and x + font.measure(part.rstrip()) > right:
+                x, y = x0, y + font.metrics("linespace")
+            slot = re.match(r"\[[^\]]+\]", part)
+            for text, fill in ((slot.group(), AMBER), (part[slot.end():], CYAN_HI)) if slot \
+                    else ((part, CYAN_HI),):
+                if text:
+                    L.create_text(x, y, text=text, fill=fill, font=font, anchor="nw")
+                    x += font.measure(text)
+        return x, y
 
     def _row_at(self, y_widget) -> int:
         y = self.list.canvasy(y_widget)
@@ -1111,14 +1100,14 @@ class CommandCenter:
             return
         self._clear_hover()
         if i >= 0:
-            _, _, bg, _, accent = self.rows[i]
-            self.list.itemconfigure(bg, fill=HOVER, outline=mix(PANEL, accent, 0.6))
+            bg = self.rows[i][2]
+            self.list.itemconfigure(bg, fill=HOVER)
             self.list.configure(cursor="hand2")
         self.hover_row = i
 
     def _clear_hover(self):
         if 0 <= self.hover_row < len(self.rows):
-            self.list.itemconfigure(self.rows[self.hover_row][2], fill="", outline="")
+            self.list.itemconfigure(self.rows[self.hover_row][2], fill="")
         self.hover_row = -1
         self.list.configure(cursor="")
 
@@ -1130,9 +1119,8 @@ class CommandCenter:
         self._copy(phrase)
         self.list.itemconfigure(bg, fill=mix(PANEL, accent, 0.35))
         self.root.after(220, lambda: self.list.itemconfigure(
-            bg, fill=HOVER if self.hover_row == i else "",
-            outline=mix(PANEL, accent, 0.6) if self.hover_row == i else ""))
-        self.show_toast(f"COPIED  ▸  “{phrase}”")
+            bg, fill=HOVER if self.hover_row == i else ""))
+        self.show_toast(f"Copied “{phrase}”")
         self.ping = max(self.ping, 0.5)
 
     def _copy(self, text):
@@ -1156,9 +1144,8 @@ class CommandCenter:
             return
         h = sb.winfo_height() or int(self.list.cget("height"))
         w = int(sb.cget("width"))
-        sb.create_rectangle(w // 2 - 1, 0, w // 2, h, fill=CYAN_DEEP, outline="")
         y0, y1 = top * h, max(bot * h, top * h + self.px(24))
-        sb.create_rectangle(0, y0, w, y1, fill=CYAN_DIM, outline=CYAN)
+        sb.create_rectangle(0, y0, w, y1, fill=CYAN_DIM, width=0)
 
     def _sb_press(self, e):
         top, bot = self.list.yview()
@@ -1258,7 +1245,7 @@ class CommandCenter:
         tw = self.f_label.measure(text) + px(40)
         cx, cy = (x0 + x1) / 2, y0 + px(96)
         cv.create_polygon(chamfer(cx - tw / 2, cy - px(15), cx + tw / 2, cy + px(15), px(8)),
-                          fill=mix(BG, CYAN, 0.18), outline=CYAN, tags="toast")
+                          fill=CARD, outline=CYAN_DIM, tags="toast")
         cv.create_text(cx, cy, text=text, fill=WHITE, font=self.f_label, tags="toast")
         if self._toast_job:
             self.root.after_cancel(self._toast_job)
@@ -1272,9 +1259,9 @@ class CommandCenter:
         try:
             mt = os.path.getmtime(CARD_FILE)
             if mt != self._card_mtime:
-                self._card_mtime = mt
                 with open(CARD_FILE, encoding="utf-8") as f:
                     card = json.load(f)
+                self._card_mtime = mt                # only once read, so a failed read is retried
                 ttl = float(card.get("ttl") or 10)
                 age = time.time() - float(card.get("id") or 0)
                 same = self.card is not None and self.card.get("id") == card.get("id")
@@ -1355,12 +1342,13 @@ class CommandCenter:
             text = text[:-1]
         return text.rstrip() + "…"
 
-    def _card_has_live(self) -> bool:
+    def _live_texts(self) -> list:
+        """What the card's live countdowns say now: it's only redrawn when one changes."""
         c = self.card or {}
         tables = ([c.get("rows") or [], [[v for _, v in c.get("details") or []]]]
                   + [s.get("rows") or [] for s in c.get("sections") or []])
-        return any(isinstance(cell, dict) and "until" in cell
-                   for rows in tables for row in rows for cell in row)
+        return [self._cell_text(cell)[0] for rows in tables for row in rows for cell in row
+                if isinstance(cell, dict) and "until" in cell]
 
     def _draw_card(self):
         cv, px = self.cv, self.px
@@ -1383,7 +1371,7 @@ class CommandCenter:
 
         def heading(text, right=""):
             nonlocal y
-            cv.create_text(ix0, y, text=text, fill=CYAN_DIM, font=self.f_label, anchor="w", tags=T)
+            cv.create_text(ix0, y, text=text, fill=LABEL, font=self.f_label, anchor="w", tags=T)
             if right:
                 cv.create_text(ix1, y, text=right, fill=TEXT_DIM, font=self.f_label, anchor="e", tags=T)
             y += px(12)
@@ -1412,6 +1400,9 @@ class CommandCenter:
                 if n >= 2:
                     rights = [(1.0 - 0.15 * k, "e") for k in range(n - 2 if n >= 3 else n - 1)][::-1]
                     cols = cols + ([(0.15, "w")] if n >= 3 else []) + rights
+            # A first column followed by left-aligned text is a label (WED, 10:00, 86); followed
+            # by numbers it's the content itself (a bus destination, a team).
+            labelled = len(cols) > 1 and cols[1][1] == "w"
             for r_i, row in enumerate(rows):
                 if y + row_h > limit and r_i < len(rows):
                     cv.create_text(ix0, y + row_h / 2, text=f"+ {len(rows) - r_i} more", anchor="w",
@@ -1423,12 +1414,12 @@ class CommandCenter:
                     frac, anchor = cols[k]
                     text, cc = self._cell_text(cell)
                     x = ix0 + IW * frac
-                    font = self.f_label if k == 0 else self.f_phrase
+                    font = self.f_label if k == 0 and labelled else self.f_phrase
                     if anchor == "w":
                         nxt = cols[k + 1] if k + 1 < len(cols) else (1.0, "e")
                         room = IW * (nxt[0] - frac) - (px(80) if nxt[1] == "e" else px(12))
                         text = self._fit(text, font, room)
-                    base = TEXT if r_i == 0 else TEXT_DIM
+                    base = LABEL if k == 0 and labelled else TEXT
                     fill = self._card_color(cc or row_color, base)
                     cv.create_text(x, y + row_h / 2, text=text, fill=fill, anchor=anchor,
                                    font=font, tags=T)
@@ -1441,20 +1432,25 @@ class CommandCenter:
         if c.get("pinned"):
             cv.create_text(ix0 + self.f_head.measure(title) + px(14), y, text="●  PINNED",
                            fill=AMBER, font=self.f_label, anchor="w", tags=T)
-        cv.create_text(ix1, y, text=c.get("subtitle", ""), fill=AMBER, font=self.f_label,
+        cv.create_text(ix1, y, text=c.get("subtitle", ""), fill=TEXT_DIM, font=self.f_label,
                        anchor="e", tags=T)
         y += px(18)
         cv.create_line(ix0, y, ix1, y, fill=LINE_HI, tags=T)
-        y += px(12)
+        y += px(14)
 
         # hero: big number + caption
         if c.get("big"):
             bw = self.f_big.measure(c["big"])
             cv.create_text(ix0, y + px(38), text=c["big"], fill=WHITE, font=self.f_big,
                            anchor="w", tags=T)
-            cv.create_text(ix0 + bw + px(18), y + px(38), text=c.get("caption", ""), fill=TEXT,
-                           font=self.f_head, anchor="w", width=IW - bw - px(18), tags=T)
+            cap, room = c.get("caption", ""), IW - bw - px(18)
+            if cap and room >= min(px(160), self.f_head.measure(cap)):
+                cv.create_text(ix0 + bw + px(18), y + px(38), text=cap, fill=TEXT,
+                               font=self.f_head, anchor="w", width=room, tags=T)
+                cap = ""
             y += px(84)
+            if cap:                                    # no room beside a long price: below it
+                body(cap, self.f_head)
         elif c.get("caption"):
             body(c["caption"], self.f_head if len(c["caption"]) < 60 else self.f_body)
 
@@ -1466,12 +1462,12 @@ class CommandCenter:
             cw_ = IW / len(details)
             for k, (label, value) in enumerate(details):
                 dx = ix0 + cw_ * k
-                cv.create_text(dx, y, text=label, fill=CYAN_DIM, font=self.f_label,
+                cv.create_text(dx, y, text=label, fill=LABEL, font=self.f_label,
                                anchor="nw", tags=T)
                 vt, vc = self._cell_text(value)
                 cv.create_text(dx, y + px(16), text=self._fit(vt, self.f_gauge, cw_ - px(6)),
                                fill=self._card_color(vc, TEXT), font=self.f_gauge, anchor="nw", tags=T)
-            y += px(52)
+            y += px(56)
 
         if c.get("rows"):
             if c.get("rows_title"):
@@ -1484,7 +1480,7 @@ class CommandCenter:
         for sec in c.get("sections") or []:
             if y + px(40) > limit:
                 break
-            y += px(6)
+            y += px(14 if len(c["sections"]) <= 4 else 7)      # a full briefing needs the height
             heading(sec.get("heading", ""), sec.get("right", ""))
             if sec.get("body"):
                 body(sec["body"])
@@ -1502,12 +1498,12 @@ class CommandCenter:
                              width=max(1, px(2)), tags=T)
         if not c.get("pinned"):
             self._card_bar = (bar, ix0, ix1, top + bar_y)
-        bg = cv.create_polygon(chamfer(x0, top, x1, top + h, px(16)), fill=PANEL, outline=CYAN,
-                               width=max(1, px(2)), tags=T)
+        bg = cv.create_polygon(chamfer(x0, top, x1, top + h, px(16)), fill=CARD, outline=CYAN_DIM, tags=T)
         first = cv.find_withtag(T)[0]
         cv.tag_lower(bg, first)
-        self._brackets_tag(x0 - px(5), top - px(5), x1 + px(5), top + h + px(5), T)
         cv.tag_bind(T, "<Button-1>", self.hide_card)
+        self._card_live = self._live_texts()
+        self._update_card_bar()           # drawn full width: without this it flashed full on every redraw
 
     def _update_card_bar(self):
         if not self._card_bar or not self.card:
@@ -1520,20 +1516,14 @@ class CommandCenter:
         except tk.TclError:
             pass
 
-    def _brackets_tag(self, x0, y0, x1, y1, tag):
-        L, w = self.px(18), max(1, self.px(2))
-        for (x, y, dx, dy) in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
-            self.cv.create_line(x, y, x + dx * L, y, fill=CYAN_HI, width=w, tags=tag)
-            self.cv.create_line(x, y, x, y + dy * L, fill=CYAN_HI, width=w, tags=tag)
-
     # ── JARVIS link ───────────────────────────────────────────────────────────
     def _poll_status(self):
         try:
             mt = os.path.getmtime(STATUS_FILE)
             if mt != self._status_mtime:
-                self._status_mtime = mt
                 with open(STATUS_FILE, encoding="utf-8") as f:
                     new = json.load(f)
+                self._status_mtime = mt              # only once read, so a failed read is retried
                 heard = (new.get("heard") or "").strip()
                 if heard and heard != self.status.get("heard"):
                     self.ping = 1.0
@@ -1563,17 +1553,28 @@ class CommandCenter:
         s, cv = self.status, self.cv
         speaking = self._speaking()
         if speaking:
-            cv.itemconfigure(self.st_state, text="●  SPEAKING", fill=AMBER)
+            cv.itemconfigure(self.st_state, text="●  Speaking", fill=AMBER)
         elif self._listening():
-            cv.itemconfigure(self.st_state, text="●  LISTENING", fill=GREEN)
+            cv.itemconfigure(self.st_state, text="●  Listening", fill=GREEN)
+        elif s.get("thinking") and time.time() - float(s.get("ts") or 0) < STALE_SPEAKING_S:
+            cv.itemconfigure(self.st_state, text="●  Thinking", fill=AMBER)
         else:
-            cv.itemconfigure(self.st_state, text="●  STANDING BY", fill=CYAN)
+            cv.itemconfigure(self.st_state, text="●  Standing by", fill=CYAN)
         heard = (s.get("heard") or "").strip()
-        cv.itemconfigure(self.st_heard, text=f"“{heard}”" if heard else "—")
-        reply = (s.get("reply") or "").strip()
-        if len(reply) > 140:
-            reply = reply[:137].rstrip() + "…"
+        reply = " ".join((s.get("reply") or "").split())
+        if (heard, reply) == self._st_shown:
+            return                                     # runs every second: skip the measuring
+        self._st_shown = (heard, reply)
+        cv.itemconfigure(self.st_heard, text=self._fit(heard, self.f_body, self.st_w) or "—")
+        reply = reply[:300]
         cv.itemconfigure(self.st_reply, text=reply or "—")
+        two_lines = 2 * self.f_body.metrics("linespace") + 4
+        while len(reply) > 20:                         # at most two lines
+            bb = cv.bbox(self.st_reply)
+            if not bb or bb[3] - bb[1] <= two_lines:
+                break
+            reply = reply[:int(len(reply) * 0.92)].rsplit(" ", 1)[0].rstrip(" ,.;…") + "…"
+            cv.itemconfigure(self.st_reply, text=reply)
 
     def _poll_signal(self):
         try:
@@ -1607,13 +1608,13 @@ class CommandCenter:
     def _tick_stats(self, reschedule=True):
         if hasattr(self, "clock"):
             now = time.localtime()
-            self.cv.itemconfigure(self.clock, text=time.strftime("%H:%M:%S", now))
+            self.cv.itemconfigure(self.clock, text=time.strftime(self.clock_fmt, now))
             self.cv.itemconfigure(self.date, text=time.strftime("%a %d %b", now).upper())
             if self.psutil:
                 self._set_gauge(self.g_cpu, self.psutil.cpu_percent(interval=None))
                 self._set_gauge(self.g_ram, self.psutil.virtual_memory().percent)
             self._apply_status()       # lets a stale "speaking" flag fall back to standby
-            if self.card and self._card_has_live():
+            if self.card and self._live_texts() != self._card_live:
                 self._draw_card()      # live countdowns (bus, deadlines)
         if reschedule:
             self.root.after(1000, self._tick_stats)
@@ -1662,12 +1663,13 @@ class CommandCenter:
         energy = min(1.0, self.energy + self.ping * 0.6)
         ltarget = 1.0 if self._listening() else 0.0
         self.listen += (ltarget - self.listen) * min(1.0, dt * (5.0 if ltarget else 2.5))
+        self.dim += ((0.35 if self.card else 1.0) - self.dim) * min(1.0, dt * 5.0)
         self._update_card_bar()
         if self.globe:
             try:
                 t0 = time.perf_counter()
                 self.globe.animate(now - self.t0, dt, energy, (now - self.boot_start) / 1.2,
-                                   self.listen)
+                                   self.listen, self.dim)
                 self.frame_ms = (time.perf_counter() - t0) * 1000
             except tk.TclError:
                 pass   # mid-relayout

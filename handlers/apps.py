@@ -89,6 +89,47 @@ def _item_label(item) -> str:
     return site or urllib.parse.urlparse(url).netloc.removeprefix("www.") or url
 
 
+def _claude_exe() -> str | None:
+    import shutil
+    found = shutil.which("claude")
+    if found:
+        return found
+    for p in (os.path.expanduser(r"~\.local\bin\claude.exe"),
+              os.path.join(os.environ.get("APPDATA", ""), "npm", "claude.cmd")):
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def handle_claude_code() -> None:
+    """"open claude code": PowerShell in the JARVIS folder with `claude` typed and run —
+    the same as `PS ...\\Jarvis> claude`, so quitting Claude leaves you at that prompt.
+    Windows Terminal if it's installed, else a plain PowerShell window."""
+    import shutil
+    from config import BASE_DIR
+    claude = _claude_exe()
+    if not claude:
+        speak("I can't find Claude Code on this PC. Install it, then ask again.")
+        return
+    # On PATH → plain `claude` (what you'd type); else the full path via the call operator
+    run = "claude" if shutil.which("claude") else f"& '{claude}'"
+    shell = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
+    ps = [shell, "-NoLogo", "-NoExit", "-Command", run]
+    wt = shutil.which("wt") or os.path.join(os.environ.get("LOCALAPPDATA", ""),
+                                            "Microsoft", "WindowsApps", "wt.exe")
+    try:
+        if os.path.isfile(wt):
+            subprocess.Popen([wt, "-d", BASE_DIR] + ps, cwd=BASE_DIR)
+        else:
+            subprocess.Popen(ps, cwd=BASE_DIR, creationflags=subprocess.CREATE_NEW_CONSOLE)
+    except OSError as e:
+        log.error(f"Claude Code launch failed: {e}")
+        speak("I couldn't open Claude Code.")
+        return
+    log.info(f"Claude Code opened in {BASE_DIR}")
+    speak("Opening Claude Code in the JARVIS folder.")
+
+
 # ── Handlers ──────────────────────────────────────────────────────────────────
 def handle_open_app(name: str, path: str | None) -> None:
     if not path and wait_for_apps():

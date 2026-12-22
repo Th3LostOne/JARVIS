@@ -400,7 +400,7 @@ _STOCK_FILLER_RE = re.compile(
 # Power actions must be the whole utterance — "shut down discord" closes Discord,
 # "restart the timer" / "i can't sleep" must never power-cycle the PC.
 _POWER_PRE  = r"(?:(?:please|can you|could you)\s+)?"
-_POWER_PC   = r"(?:\s+(?:the|my))?(?:\s+(?:computer|pc|system|machine))?"
+_POWER_PC   = r"(?:(?:\s+(?:the|my))?\s+(?:computer|pc|system|machine))?"      # "shut down the…" is half a sentence
 _POWER_POST = r"(?:\s+(?:please|now))?"
 _SHUTDOWN_RE = re.compile(
     rf"{_POWER_PRE}(?:shut\s?down{_POWER_PC}"
@@ -411,6 +411,10 @@ _SLEEP_RE   = re.compile(
     rf"{_POWER_PRE}(?:(?:go\s+to\s+)?sleep(?:\s+mode)?{_POWER_PC}|hibernate{_POWER_PC}"
     rf"|put\s+(?:the|my)\s+(?:computer|pc|system)\s+to\s+sleep){_POWER_POST}"
 )
+# Never reached by a near match: "start" is 0.83 from "restart" and restarted the PC,
+# "sheep" put it to sleep. These need the real words.
+_FUZZY_BLOCKED = {"shutdown", "restart", "sleep", "restart_jarvis", "recycle_bin", "clear_notes",
+                  "goodnight", "monitors_off", "lock"}
 _ABORT_RE   = re.compile(
     r"(?:abort|cancel|stop|don't|do not)(?:\s+(?:it|that|the))?"
     r"(?:\s+(?:shutdown|shut\s+down|restart|reboot|sleep))?(?:\s+please)?"
@@ -485,8 +489,146 @@ _BUS_ASK = re.compile(r"\b(?:when|what\s+time|how\s+long|next|times?|schedule|co
 _BUS_VERBS = r"(?:coming|arriving|getting\s+here|here|come|arrive|get\s+here|leaving|leave|due)"
 
 
+_BUS_NTH = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4}
+_BUS_LEAVE_RE = re.compile(
+    r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:"
+    r"(?P<ask>(?:(?:set|create|make|add|put|start|give|i\s+(?:want|need))\s+(?:me\s+)?)?(?:an?\s+|the\s+)?"
+    r"(?:reminder|alert|alarm|timer)(?:\s+for\s+me)?\s+(?:(?:to|for\s+when\s+(?:to|i\s+(?:should|need\s+to|have\s+to)))\s+"
+    r"(?:leave|go|head\s+out)\s+(?:for|to\s+(?:catch|get|take))|to\s+(?:catch|take)|for)"
+    r"|(?:remind|tell|alert|notify|let)\s+me\s+(?:know\s+)?(?:(?:when\s+)?(?:to|i\s+(?:should|need\s+to|have\s+to)))\s+"
+    r"(?:(?:leave|go|head\s+out)\s+(?:for|to\s+(?:catch|get|take))|catch|take))"
+    r"|(?P<take>(?:i\s+(?:want|wanna|need|have|got)\s+to|i\s+wanna|i(?:'ll|\s+will)|i'm\s+(?:going\s+to|gonna)"
+    r"|i\s+am\s+(?:going\s+to|gonna)|let\s+me|let's)\s+(?:take|catch|get)))"
+    r"\s+(?P<the>the\s+|my\s+)?(?:(?P<nth>next|" + "|".join(_BUS_NTH) + r")\s+)?"
+    r"(?:(?:bus\s+)?" + _ROUTE.replace("(", "(?P<route>", 1) + r"(?P<bus>\s+bus)?|bus)"
+    r"(?:\s+(?:to|towards|for|going\s+to)\s+(?P<dest>[a-z' ]+?))?"
+    r"(?:\s+(?P<that>(?:that(?:'s|s|\s+is|\s+will\s+be)?|which\s+is|the\s+one)\s+)?"
+    r"(?:(?P<verb>coming|comes|arriving|arrives|leaving|leaves|due|here)\s+)?in\s+(?:about\s+|around\s+|like\s+)?"
+    r"(?P<mins>\d{1,3}|half\s+an\s+hour|an\s+hour)(?:\s*(?:minutes?|mins?))?(?:\s+from\s+now)?)?")
+
+
+# "remind me when the 86 comes": an alert, not a question about the time
+_BUS_COMES_RE = re.compile(
+    r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:(?:remind|alert|notify)\s+me|let\s+me\s+know)\s+when\s+"
+    r"(?:the\s+|my\s+)(?:(?P<nth>next|" + "|".join(_BUS_NTH) + r")\s+)?"
+    r"(?:(?:bus\s+)?" + _ROUTE.replace("(", "(?P<route>", 1) + r"(?:\s+bus)?|bus)"
+    r"(?:\s+(?:to|towards|for|going\s+to)\s+(?P<dest>[a-z' ]+?))?\s+"
+    r"(?:(?:is|'s)\s+)?(?:about\s+to\s+)?(?:comes?|coming|arrives?|arriving|here|gets\s+here|due|close|near(?:by)?)(?:\s+please)?")
+
+
+# "remind me for the 86": no direction, handlers/transit.py suggests one
+_BUS_FOR_RE = re.compile(
+    r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:remind|alert|notify)\s+me\s+(?:for|about|of)\s+(?:the|my)\s+(?:next\s+)?"
+    r"(?:bus\s+)?" + _ROUTE.replace("(", "(?P<route>", 1) + r"(?:\s+bus)?(?:\s+(?:to|towards|going\s+to)\s+(?P<dest>[a-z' ]+?))?(?:\s+please)?")
+
+
+def _bus_leave_request(t: str):
+    """"set a reminder to leave for the second 86 that is in 30 minutes" → a leave alert for
+    that bus. Parsed before reminders: the minutes say when the *bus* comes, not when to ring."""
+    if not re.search(r"\d|\bbus\b", t):
+        return None
+    m = _BUS_FOR_RE.fullmatch(t)
+    if m:
+        return ("bus_leave", "start", m.group("route")) + ((m.group("dest").strip(),) if m.group("dest") else ())
+    m = _BUS_COMES_RE.fullmatch(t)
+    if m:
+        nth, dest = _BUS_NTH.get(m.group("nth") or "", 1), (m.group("dest") or "").strip() or None
+        if nth > 1:
+            return ("bus_leave", "start", m.group("route"), dest, nth, None)
+        return ("bus_leave", "start", m.group("route")) + ((dest,) if dest else ())
+    t = re.sub(r"\bin\s+(about\s+|around\s+|like\s+)?([a-z][a-z -]*?)\s+(minutes?|mins?)\b",
+               lambda m: f"in {m.group(1) or ''}{_digits(m.group(2))} {m.group(3)}", t)
+    m = _BUS_LEAVE_RE.fullmatch(t)
+    if not m:
+        return None
+    route, nth, mins = m.group("route"), _BUS_NTH.get(m.group("nth") or ""), m.group("mins")
+    if route and not (m.group("the") or m.group("nth") or "bus" in t.split()):
+        return None                                  # "set an alarm for 8"
+    if mins and not route and not (nth or m.group("that") or m.group("verb")):
+        return None                                  # "remind me to leave for the bus in 30 minutes": a plain reminder
+    if nth == 1:
+        nth = None                                   # "the first" = the first one you can make
+    if m.group("take") and not (nth or mins):
+        return None                                  # "i'll take the 88" is handled in _bus_request
+    minutes = None
+    if mins:
+        minutes = 30 if mins.startswith("half") else 60 if mins.startswith("an") else int(mins)
+    dest = (m.group("dest") or "").strip() or None
+    if nth or minutes is not None:
+        return ("bus_leave", "start", route, dest, nth, minutes)
+    return ("bus_leave", "start", route) + ((dest,) if dest else ())
+
+
+_BUS_WHEN_RE = re.compile(
+    r"(?:when(?:'s|s|\s+(?:is|does|will|do))|what\s+time(?:'s|\s+(?:is|does|will))|how\s+long\s+(?:until|till|til|before|for)"
+    r"|how\s+(?:far|long)\s+(?:away\s+)?is|where(?:'s|\s+is))\s+(?P<the>the\s+|my\s+)?(?:next\s+)?"
+    r"(?:(?P<nth>" + "|".join(_BUS_NTH) + r")\s+)?(?:(?:(?P<b1>bus)\s+|route\s+)?" + _ROUTE.replace("(", "(?P<route>", 1)
+    + r"(?P<b2>\s+bus)?|bus)(?:\s+(?:to|towards|for|going\s+to)\s+(?P<dest>[a-z' ]+?))?(?:\s+" + _BUS_VERBS + r")?")
+
+
+def _bus_when_request(t: str):
+    """"when's the second 86", "how long till the 86 to fairmont", "when is the third bus for X"."""
+    m = _BUS_WHEN_RE.fullmatch(t)
+    if not m or not (m.group("nth") or m.group("route")):
+        return None
+    if not (m.group("the") or m.group("nth") or m.group("b1") or m.group("b2")):
+        return None                                  # "how long till 5"
+    nth, dest = _BUS_NTH.get(m.group("nth") or ""), (m.group("dest") or "").strip() or None
+    return ("bus", m.group("route"), dest) + ((nth,) if nth and nth > 1 else ())
+
+
+_ASK_SET = (r"(?:(?:check|tell\s+me|see)\s+(?:if\s+)?)?(?:(?:do\s+i|did\s+i|have\s+i|do\s+you|did\s+you|have\s+you)\s+(?:still\s+)?(?:have|got|set|make|add)"
+            r"|(?:is|are)\s+there|there\s+is|there's|i\s+have|is|any|what(?:'s|\s+is|\s+are)?|when(?:'s|\s+is)|show(?:\s+me)?|list|check|read(?:\s+me)?)"
+            r"(?:\s+(?:still|currently))?(?:\s+(?:an?|any|my|the|all))*")
+_SET_TAIL = r"(?:\s+(?:do\s+i\s+have|did\s+i\s+set|are\s+(?:there|set)))?(?:\s+(?:set|on|still\s+on|active|right\s+now|now|today|coming\s+up|please))*"
+_REM = r"(?:reminder|alert|alarm)s?"
+
+
+# When to ring: "9:50", "950", "9:50 am", "5 minutes earlier", "10 minutes before the bus", "in 5 minutes"
+BUS_MOVE_WHEN = (r"(?:\d{1,2}(?::?\d{2})?(?:\s*[ap]\.?m\b\.?)?|\d{1,3}\s+(?:minutes?|mins?)\s+(?:earlier|sooner|later)"
+                 r"|\d{1,3}\s+(?:minutes?|mins?)\s+before(?:\s+(?:the\s+bus|it|that))?(?:\s+(?:comes|arrives|gets\s+here|leaves))?"
+                 r"|in\s+\d{1,3}\s+(?:minutes?|mins?))")
+
+
+def _bus_move(t: str):
+    """"move the bus reminder to 9:50" — the short forms ("remind me at 950 instead") only mean
+    this while an alert is set, so handlers/transit.py move_request turns them into it."""
+    m = re.fullmatch(r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:move|change|set|switch|push|make)\s+(?:the\s+|my\s+)?bus\s+"
+                     rf"(?:reminder|alert|alarm)\s+(?:(?:to|for|at)\s+)?({BUS_MOVE_WHEN})(?:\s+instead)?(?:\s+please)?", _digits(t))
+    return ("bus_leave", "move", m.group(1)) if m else None
+
+
+def _bus_status(t: str) -> bool:
+    """"is there a bus reminder", "do i have a reminder for the 86", "are you going to remind me about the bus"."""
+    the_bus = rf"(?:the\s+|my\s+|an?\s+)?(?:next\s+)?(?:bus\s+)?(?:{_ROUTE}(?:\s+bus)?|bus)(?:\s+to\s+[a-z' ]+?)?"
+    return bool(re.fullmatch(rf"{_ASK_SET}\s+bus\s+{_REM}{_SET_TAIL}", t)
+                or re.fullmatch(rf"{_ASK_SET}\s+{_REM}(?:\s+set)?\s+(?:for|about|to\s+(?:leave\s+for|catch|take))\s+{the_bus}{_SET_TAIL}", t)
+                or re.fullmatch(rf"(?:are\s+you\s+(?:going\s+to|gonna)|will\s+you)\s+(?:remind|tell|alert|notify)\s+me\s+(?:about|for|when\s+to\s+leave\s+for)\s+{the_bus}", t))
+
+
 def _bus_request(t: str):
     """("bus", route|None, destination|None) — "when's the next bus", "when's the 88 coming"."""
+    if re.fullmatch(r"(?:hide|close|dismiss|clear|remove|get\s+rid\s+of|take\s+(?:down|off))\s+(?:the\s+|my\s+)?"
+                    r"bus(?:es)?(?:\s+(?:times?|board|schedule|hud|screen|card))?(?:\s+(?:down|off(?:\s+the\s+screen)?))?", t):
+        return ("card", "hide")
+    if (re.fullmatch(r"(?:cancel|stop|delete|remove|clear|forget|turn\s+off)\s+(?:the\s+|my\s+)?(?:reminder|alert|alarm)\s+"
+                     rf"(?:for|about|to\s+leave\s+for)\s+(?:the\s+|my\s+)?(?:.*\bbus\b.*|{_ROUTE}(?:\s+to\s+.+)?)", t)
+            or re.fullmatch(r"(?:stop|don't|do\s+not)\s+(?:remind(?:ing)?|alert(?:ing)?|tell(?:ing)?)\s+me\s+(?:about|for|when\s+to\s+leave\s+for)"
+                            rf"\s+(?:the\s+|my\s+)?(?:.*\bbus\b.*|{_ROUTE})", t)):
+        return ("bus_leave", "cancel", None)
+    if re.fullmatch(r"(?:do\s+i\s+have\s+(?:a|any)|what(?:'s|\s+is)\s+my|is\s+(?:my|the|there\s+a)|check\s+my|show\s+(?:me\s+)?my)\s+"
+                    r"bus\s+(?:alert|reminder|alarm)s?(?:\s+(?:set|on|still\s+on))?", t):
+        return ("bus_leave", "status", None)
+    move = _bus_move(t)
+    if move:
+        return move
+    if _bus_status(t):
+        return ("bus_leave", "status", None)
+    when = _bus_when_request(t)
+    if when:
+        return when
+    if re.fullmatch(r"(?:show|display)\s+(?:me\s+)?(?:all\s+(?:of\s+)?(?:the\s+|my\s+)?|more\s+)bus(?:es)?(?:\s+times)?", t):
+        return ("bus_screen", None)
     # "I'll take this bus" / "I want to take the 88 to downtown" → leave alert for that bus
     take = (r"(?:i\s+(?:want|wanna|need|have|got)\s+to|i(?:'ll|\s+will)|i'm\s+(?:going\s+to|gonna)|i\s+am\s+(?:going\s+to|gonna)"
             r"|let\s+me|let's)\s+(?:take|catch|get)")
@@ -504,6 +646,11 @@ def _bus_request(t: str):
     if m:
         groups = [g for g in m.groups() if g]
         return ("bus_screen", groups[0] if groups else None)
+    # "show 86", "show me just the 86", "only show the 86 bus" → that route alone
+    m = re.fullmatch(rf"(?:(?:just|only)\s+)?(?:show|display|put\s+up|pull\s+up|bring\s+up)\s+(?:me\s+)?(?:(?:just|only)\s+)?"
+                     rf"(?:the\s+|my\s+)?(?:next\s+)?(?:(?:bus|route|number)\s+)*{_ROUTE}(?:\s+(?:bus(?:es)?|one|times?|only|again|please))*(?:\s+(?:to|towards)\s+[a-z' ]+)?", t)
+    if m:
+        return ("bus_screen", m.group(1))
     if re.search(r"\b(?:cancel|stop|turn\s+off|clear)\s+(?:the\s+|my\s+)?bus\s+(?:alert|reminder|alarm)\b", t):
         return ("bus_leave", "cancel", None)
     m = re.fullmatch(r"(?:(?:tell|let)\s+me\s+(?:know\s+)?|remind\s+me\s+|alert\s+me\s+)?when\s+"
@@ -1018,6 +1165,10 @@ _PRAYER_NAMES = {
     "jummah": "jumuah", "jumuah": "jumuah", "jumah": "jumuah", "juma": "jumuah", "jumma": "jumuah",
     "jummuah": "jumuah",
 }
+# Ramadan meal times: iftar = Maghrib, suhoor ends at Fajr.
+_FAST_NAMES = {"iftar": "iftar", "iftaar": "iftar", "iftari": "iftar", "iftar time": "iftar",
+               "suhoor": "suhoor", "suhur": "suhoor", "sahur": "suhoor", "sehri": "suhoor", "sehar": "suhoor",
+               "seheri": "suhoor", "sahoor": "suhoor", "imsak": "suhoor"}
 # What Whisper made of a name that is also ordinary words ("how long till i issue" = Isha).
 # Only trusted after a prayer-time question ("how long till…", "when is…"), never alone.
 _PRAYER_HEARD = {
@@ -1058,6 +1209,38 @@ def _prayer_intents(t: str):
     if re.fullmatch(rf"(?:always\s+)?paus(?:e|ing)\s+{music}\s+{when}"
                     rf"|(?:turn|switch)\s+on\s+(?:the\s+)?{pw}\s+music\s+paus(?:e|ing)", t):
         return ("prayer_alerts", "music_on")
+    # ── Athan recording ──
+    athan = r"(?:the\s+)?(?:athan|adhan|azan|azaan|adan|call\s+to\s+prayer)(?:\s+(?:sound|audio|recording))?"
+    if re.fullmatch(rf"(?:play|put\s+on)\s+{athan}(?:\s+(?:now|for\s+me))?", t):
+        return ("prayer_alerts", "athan_play")
+    if re.fullmatch(rf"(?:turn|switch)\s+on\s+{athan}|{athan}\s+on|(?:always\s+)?play\s+{athan}\s+(?:at|for|when\s+it's)\s+(?:the\s+)?{pw}(?:\s+times?)?", t):
+        return ("prayer_alerts", "athan_on")
+    if re.fullmatch(rf"(?:turn|switch)\s+off\s+{athan}|{athan}\s+off|(?:don't|do\s+not|stop|never)\s+play(?:ing)?\s+{athan}(?:\s+(?:at|for)\s+(?:the\s+)?{pw}(?:\s+times?)?)?|no\s+{athan}", t):
+        return ("prayer_alerts", "athan_off")
+    # ── Ramadan ──
+    ram = r"ramadan\s+(?:mode|reminders?|alerts?)"
+    m = re.fullmatch(rf"(?:turn|switch)\s+(on|off)\s+{ram}|{ram}\s+(on|off|auto(?:matic)?)|(?:turn|switch)\s+{ram}\s+(on|off)", t)
+    if m:
+        v = next(g for g in m.groups() if g)
+        return ("prayer_alerts", {"on": "ramadan_on", "off": "ramadan_off"}.get(v, "ramadan_auto"))
+    fast = "|".join(sorted(_FAST_NAMES, key=len, reverse=True))
+    m = re.fullmatch(rf"(?:(?:when(?:'s|\s+is|\s+does)|what\s+time(?:'s|\s+is|\s+does)|how\s+long(?:\s+is\s+it)?\s+(?:until|till|til|before|to)"
+                     rf"|how\s+(?:much|many)\s+(?:time|minutes|hours)(?:\s+is)?(?:\s+left)?\s+(?:until|till|til|before|to|for)"
+                     rf"|(?:how\s+much\s+)?time\s+left\s+(?:for|until|till|before))\s+)?(?:the\s+)?({fast})"
+                     rf"(?:\s+time)?(?:\s+(?:end|ends|finish|finishes|start|starts|over))?(?:\s+today|\s+(tomorrow))?", t)
+    if m and m.group(0) != m.group(1):
+        return ("fasting", _FAST_NAMES[m.group(1)], bool(m.group(2)))
+    # ── Hijri date / Ramadan / Eid ──
+    if re.fullmatch(r"(?:what(?:'s|\s+is)\s+)?(?:the\s+|today's\s+)?(?:islamic|hijri|muslim|arabic)\s+date(?:\s+today)?"
+                    r"|what(?:'s|\s+is)\s+(?:the\s+|today's\s+)?date\s+in\s+(?:the\s+)?(?:islamic|hijri)(?:\s+calendar)?"
+                    r"|what\s+(?:islamic|hijri)\s+month\s+is\s+it|what(?:'s|\s+is)\s+the\s+(?:islamic|hijri)\s+month", t):
+        return ("hijri", "date")
+    if re.fullmatch(r"(?:when(?:'s|\s+is|\s+does)|how\s+long\s+(?:until|till|til|before)|how\s+many\s+days\s+(?:until|till|til|before|left\s+(?:until|till))"
+                    r"|is\s+it)\s+ramadan(?:\s+(?:start|starts|begin|begins|yet|this\s+year))?"
+                    r"|what\s+day\s+of\s+ramadan\s+is\s+it(?:\s+today)?", t):
+        return ("hijri", "ramadan")
+    if re.fullmatch(r"(?:when(?:'s|\s+is)|how\s+long\s+(?:until|till|til|before)|how\s+many\s+days\s+(?:until|till|til|before))\s+(?:the\s+next\s+)?eid(?:\s+(?:al\s+)?(?:fitr|adha))?", t):
+        return ("hijri", "eid")
     # ── Times ──
     m = re.fullmatch(rf"(?:(?:what\s+are|what's|show\s+me|tell\s+me|give\s+me|read\s+me)\s+)?(?:the\s+|today's\s+|(tomorrow's)\s+|my\s+)?"
                      rf"{pw}\s+times?(?:\s+(?:for\s+)?(?:today|(tomorrow)))?(?:\s+please)?"
@@ -1085,8 +1268,42 @@ def _prayer_intents(t: str):
     return None
 
 
+def _round5_intents(t: str):
+    """Where did I leave off, package tracking, daily recap, "do I have any reminders"."""
+    if re.fullmatch(rf"{_ASK_SET}\s+reminders?{_SET_TAIL}|(?:my\s+)?reminders", t):
+        return ("list_reminders",)
+    # "cancel the reminder", "delete all my reminders", "cancel the reminder to call mom".
+    # Bus alerts ("cancel the reminder for the 86") are _bus_request's.
+    m = re.fullmatch(r"(?:please\s+)?(?:cancel|delete|remove|clear|forget|turn\s+off|get\s+rid\s+of)\s+"
+                     r"(?:(all)\s+(?:of\s+)?)?(?:the\s+|my\s+|that\s+|this\s+|those\s+)?(?:(last|latest|new|newest)\s+)?"
+                     r"reminders?(?:\s+(?:to|about|for|saying)\s+(.+?))?(?:\s+please)?", t)
+    if m and not (m.group(3) and re.search(r"\bbus(?:es)?\b|^(?:the\s+)?\d{1,3}[a-z]?\b", m.group(3))):
+        if m.group(3):
+            return ("cancel_reminder", m.group(3))
+        if m.group(2):
+            return ("cancel_reminder", "last")
+        plural = re.search(r"\breminders\b", t)
+        return ("cancel_reminder", "all" if m.group(1) or plural else None)
+    if re.fullmatch(r"where\s+(?:did\s+i|was\s+i|were\s+we|did\s+we)\s+leave\s+off|pick\s+up\s+where\s+i\s+left\s+off"
+                    r"|what\s+(?:was\s+i\s+(?:doing|working\s+on)|did\s+i\s+have\s+open)(?:\s+(?:last\s+time|before|yesterday))?"
+                    r"|(?:restore|reopen|bring\s+back)\s+(?:my\s+)?(?:last|previous)\s+session", t):
+        return ("leave_off",)
+    pkg = r"(?:package|parcel|delivery|shipment|order)"
+    if re.fullmatch(rf"(?:forget|clear|delete)\s+(?:my\s+)?(?:tracking\s+numbers|{pkg}s|tracked\s+{pkg}s)", t):
+        return ("forget_packages",)
+    m = re.fullmatch(rf"(?:track|trace)\s+(?:my\s+|this\s+|the\s+|a\s+)?(?:[a-z]+\s+)?{pkg}(?:\s+(?:number\s+)?([0-9a-z][0-9a-z ]{{7,40}}))?"
+                     rf"|where(?:'s|\s+is)\s+my\s+(?:[a-z]+\s+)?{pkg}|(?:has|did)\s+my\s+{pkg}\s+(?:arrived?|shipped?|come)"
+                     rf"|track\s+(?:it|this|that)", t)
+    if m:
+        return ("track_package", m.group(1))
+    if re.fullmatch(r"(?:give\s+me\s+(?:a|my|the)\s+|my\s+|a\s+)?(?:daily|day's|end\s+of\s+(?:the\s+)?day)\s+(?:recap|summary|rundown)"
+                    r"|(?:recap|sum\s+up|summari[sz]e|wrap\s+up)\s+(?:my|the|to)\s*day|how\s+was\s+my\s+day", t):
+        return ("daily_recap",)
+    return None
+
+
 def _new_feature_intents(t: str):
-    r = _round4_intents(t) or _round2_intents(t)
+    r = _round5_intents(t) or _round4_intents(t) or _round2_intents(t)
     if r:
         return r
     if re.fullmatch(r"(?:yes|yeah|yep|yup|sure|ok(?:ay)?|do\s+it|go\s+ahead|go\s+for\s+it|yes\s+please|please\s+do"
@@ -1413,10 +1630,49 @@ def _wage_request(t: str):
     return ("wage", amount, unit, period, hours)
 
 
+# "open claude code" → a terminal in the JARVIS folder running `claude`. A bare "open claude"
+# stays the claude.ai site; "cloud" is how speech-to-text often hears "Claude".
+_CLAUDE = r"(?:claude|claud|cloud|clawed|clod)"
+_CLAUDE_VERB = r"(?:(?:open|launch|start|run|fire\s+up|boot\s+up|bring\s+up|pull\s+up|load\s+up)\s+)"
+_JARVIS_PROJ = r"(?:the\s+)?jarvis(?:\s+(?:folder|project|code|repo|directory))?"
+_CLAUDE_CODE_RE = re.compile(
+    rf"{_CLAUDE_VERB}?(?:up\s+)?{_CLAUDE}\s+code(?:\s+(?:for|in|on|with)\s+{_JARVIS_PROJ})?(?:\s+please)?"
+    rf"|{_CLAUDE_VERB}{_CLAUDE}\s+(?:for|in|on|with)\s+{_JARVIS_PROJ}(?:\s+please)?"
+    rf"|{_CLAUDE_VERB}{_JARVIS_PROJ}\s+(?:in|with)\s+{_CLAUDE}(?:\s+code)?(?:\s+please)?"
+    rf"|(?:let's\s+|i\s+want\s+to\s+)?work\s+on\s+jarvis\s+with\s+{_CLAUDE}(?:\s+code)?")
+
+_HOME_POSTAL = r"(?:postal|post|zip)\s*codes?|zip"
+_HOME_ADDR = r"(?:full\s+|mailing\s+|street\s+)?address"
+_HOME_RE = re.compile(
+    r"(?:(?P<copy>copy|paste)\s+)?"
+    r"(?:(?:what(?:'s|s|\s+is)|tell\s+me|give\s+me|say|read\s+(?:me|out)|remind\s+me\s+(?:of\s+)?)\s+)?"
+    r"(?:my|our)\s+(?:(?:home|house)(?:'s)?\s+)?"
+    rf"(?:(?P<postal>{_HOME_POSTAL})|(?P<addr>{_HOME_ADDR}))"
+    r"(?:\s+(?:again|please|to\s+(?:the\s+|my\s+)?clipboard))*")
+
+
+def _home_address_request(t: str) -> tuple | None:
+    """("home_address", "postal" | "address", copy?) — a fixed answer from local_secrets,
+    never the AI. Only *your* address: "what's my ip address" / "my email address" don't match."""
+    m = _HOME_RE.fullmatch(t)
+    if m:
+        return ("home_address", "postal" if m.group("postal") else "address", bool(m.group("copy")))
+    if re.fullmatch(r"where\s+do\s+i\s+live|what(?:'s|\s+is)\s+the\s+(?:postal|zip)\s+code\s+"
+                    r"(?:here|at\s+home|(?:at|of|for)\s+(?:my\s+)?(?:home|house|place|(?:home\s+)?address))", t):
+        return ("home_address", "address" if "live" in t else "postal", False)
+    return None
+
+
+_STUTTER_RE = re.compile(r"^((?:\S+\s+){1,5}?\S+)\s+\1(?=\s|$)")
+
+
 def parse_intent(text: str) -> tuple:
     t = text.lower().strip().rstrip(".!?")
     if not t:
         return ("ai", "")
+    # A stuttered start ("how long   how long till isha") counts once — two words or more,
+    # so a doubled single word ("bye bye") is left alone.
+    t = _STUTTER_RE.sub(r"\1", t)
 
     _is_question = bool(_QUESTION_RE.match(t))
 
@@ -1428,12 +1684,19 @@ def parse_intent(text: str) -> tuple:
     _sch = _schedule_request(t)
     if _sch:
         return _sch
+    _leave = _bus_leave_request(t)
+    if _leave:
+        return _leave
     _rem = _reminder_request(t)
     if _rem:
         return _rem
     _mor = _morse_request(t)
     if _mor:
         return _mor
+    if _CLAUDE_CODE_RE.fullmatch(t):
+        return ("claude_code",)
+    if re.fullmatch(rf"{_CLAUDE_VERB}(?:clod|claud|clawed)(?:\s+please)?", t):   # STT for "open claude"
+        return ("open_site", "claude", "https://claude.ai")
 
     # ── Translate — first, since the phrase itself can contain command words ─
     _tr = (re.fullmatch(r"(?:how\s+(?:do|would|can)\s+(?:you|i)\s+say|how\s+to\s+say"
@@ -1968,6 +2231,11 @@ def parse_intent(text: str) -> tuple:
                                                        "bring up"]):
             return ("open_folder", folder_name)
 
+    # ── Home address ("what's my postal code", "copy my home address") ────────
+    _home = _home_address_request(t)
+    if _home:
+        return _home
+
     # ── Personal facts ("remember my locker code is 4512") ──────────────────
     _rf = re.fullmatch(r"(?:remember|don't forget|keep in mind)\s+(?:that\s+)?my\s+(.+?)\s+(is|are)\s+(.+)", t)
     if _rf:
@@ -2410,6 +2678,8 @@ def parse_intent(text: str) -> tuple:
         # Greetings are skipped above: "what's up" is 0.76 from "what's my ip".
         _close = difflib.get_close_matches(t, _FUZZY_CANONICAL_COMMANDS, n=1, cutoff=0.75)
         if _close:
-            return parse_intent(_close[0])
+            _near = parse_intent(_close[0])
+            if _near[0] not in _FUZZY_BLOCKED:
+                return _near
 
     return ("ai", t)

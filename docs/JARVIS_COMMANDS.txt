@@ -37,7 +37,7 @@
   "show commands"               Full-screen HUD on the HP monitor:
   "what can i say"              3D neural globe (reacts while JARVIS
   "what can you do" / "help"    speaks), searchable list of every
-  "open command center"         command, activity log, CPU/RAM/clock.
+  "open command center"         command, recent commands, CPU/RAM/clock.
   "close commands"              Close it (or press Esc)
   Tray icon → left-click        ↑ same as "show commands"
 
@@ -65,7 +65,7 @@
   "carry on" / "go on"          Finish what it was saying
   JARVIS's voice dips the moment you start talking over it.
   Never opens from the wake word alone — only when you ask.
-  In the HUD: type to search · click a module to filter ·
+  In the HUD: type to search · click a category to filter ·
   click a command to copy it · F11 windowed/full screen · Esc close
 
 ════════════════════════════════════════════════════════════════════
@@ -272,11 +272,23 @@
 ════════════════════════════════════════════════════════════════════
 
   "goodnight" / "i'm going to bed"
-                                Pauses Spotify, tells you your alarm (or
-                                first reminder) and tomorrow's weather,
+                                Pauses Spotify, recaps your day, tells you your
+                                alarm (or first reminder) and tomorrow's weather,
                                 then locks the PC.  (Not "go to sleep" —
                                 that still puts the PC to sleep.)
   "turn off my monitors"        Screens off; move the mouse to wake them
+  "daily recap" / "how was my day"
+                                Screen time, tomorrow's first event, what's
+                                due, Fajr time (also part of "goodnight")
+
+  Last session
+  "where did i leave off"       Apps and documents open in your last session
+                                — say yes to reopen them
+  Packages
+  "track my package"            Copy the tracking number first: names the carrier
+                                (UPS, Canada Post, FedEx, Purolator, DHL, Amazon)
+                                and opens its tracking page. Says the last one again
+                                if nothing's copied. "forget my tracking numbers"
 
 ════════════════════════════════════════════════════════════════════
   GAME CLIPS  —  "clip that" while you're playing
@@ -409,9 +421,18 @@
   "when is asr" / "what time is maghrib" / "what time is fajr tomorrow"
   "when is jummah"              Friday's Dhuhr time
   "turn on prayer reminders"    Spoken athan reminder at each prayer time
-  "turn off prayer reminders"   (held during games, skipped if the PC is idle)
-  "pause music at prayer time"  Spotify pauses when a prayer begins — videos keep playing
-  "don't pause music at prayer time"   (say "resume" afterwards to carry on)
+  "turn off prayer reminders"   (spoken during games too; skipped if the PC is idle)
+  "how long till isha" / "time left for asr" / "has maghrib started"
+  "pause music at prayer time"  Spotify pauses when a prayer begins — videos keep playing,
+  "don't pause music at prayer time"   music starts again 10 min later (PRAYER_RESUME_MINUTES)
+  "play the athan"              Plays athan.mp3 from %LOCALAPPDATA%\JARVIS (athan_fajr.mp3 for Fajr)
+  "turn on the athan" / "turn off the athan"   Play it when each prayer begins (not in games)
+  "when is iftar" / "how long till iftar" / "when does suhoor end"
+  "turn on ramadan mode" / "ramadan mode off" / "ramadan mode auto"
+                                Heads-up 30 min before suhoor ends + "time to break your fast"
+                                (automatic during Ramadan)
+  "what's the islamic date"     Hijri date (HIJRI_ADJUST shifts it a day for moon sighting)
+  "when is ramadan" / "what day of ramadan is it" / "when is eid"
 
   Translate  (result also copied to your clipboard)
   "translate where is the station to french"
@@ -563,13 +584,30 @@
   "when's the 88 coming"        Just one route
   "next bus to carleton"        Next trip there + arrival time (Google Maps key)
   "show me the bus times"       Bus board on the Command Center (opens it): every route, both
-                                directions, next two buses; live times refresh every minute
-                                for 15 min. "show me the 88 times" = one route. Spoken in a game.
-  "tell me when to leave for the bus"   Alert timed to your walk to that bus's stop
+                                directions, next two buses, live times. Goes away after a
+                                minute (BUS_SCREEN_SECONDS); "keep it up" pins it.
+                                "show 88" = one route, next three buses each way. Spoken in a game.
+  "tell me when to leave for the bus"   Alert timed to your walk to that bus's stop:
+                                chime + notification + voice when it's time to go. Checks the live
+                                time until the bus comes and says so if it moves 2+ minutes
+                                (BUS_CHANGE_MINUTES), earlier or later
+  "remind me for the 88"                Same, in your usual direction (BUS_USUAL); it names the
+                                        other one too: answer "the other one" or its destination
+  "is there a bus reminder"             Which bus, and when to leave
+  "remind me at 9:50 instead"           Move the bus reminder; also "make it 5 minutes earlier",
+                                        "remind me 10 minutes before the bus"
+  "do I have any reminders"             Every reminder that's set, the bus included
+  "cancel the reminder"                 The only one; asks which if several
+  "cancel the reminder to call mom"     That one  ("cancel all reminders" = all, bus too)
+  "remind me to leave for the second 88 that's in 30 minutes"
+                                Alert for a later bus: by order, by how far away it is, or both
   "i want to take this bus"     Leave alert for the first bus on the board / last answer
   "i'll take the 88 to [place]" That route and direction — skips buses you can't walk to in time
                                 (walk = BUS_DOOR_MINUTES + stop distance at BUS_WALK_SPEED, config.py)
+  "when's the third 88"         One later bus: minutes and clock time
+  "what's my bus alert"         When to leave, and for which bus (kept if JARVIS restarts)
   "cancel the bus alert"
+  "close the bus times"
   No key? It opens Google Maps transit directions instead.
 
   WhatsApp (contacts in WHATSAPP_CONTACTS, or "remember mom's number is …"):
@@ -707,6 +745,9 @@
   "open terminal in downloads"  Windows Terminal, cd'd into Downloads
   (works for any folder in the list above — no need to say the full path)
 
+  "open claude code"            Windows Terminal in the Jarvis folder, already running Claude Code
+  "open claude for jarvis"      ↑ same ("open claude" on its own opens claude.ai in the browser)
+
 ════════════════════════════════════════════════════════════════════
   NOTES
 ════════════════════════════════════════════════════════════════════
@@ -728,6 +769,12 @@
                                 ("remember my birthday is june 4th" first)
   "forget my locker code"       Removes one; "forget everything about me" clears all
   Saved in .jarvis_memory.json on this PC only (plain text — never uploaded).
+
+  Home address (HOME_ADDRESS / HOME_POSTAL_CODE in local_secrets.py):
+  "what's my postal code"       Read out letter by letter (card when the HUD is open)
+  "what's my home address"      Street, city and postal code ("where do i live" too)
+  "copy my postal code"         Also puts it on the clipboard ("copy my address" too)
+  A voice-saved "remember my postal code is …" takes priority over local_secrets.py.
 
 ════════════════════════════════════════════════════════════════════
   QUICK MATH

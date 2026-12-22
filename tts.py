@@ -287,6 +287,10 @@ def _tts_worker() -> None:
         text = _tts_queue.get()
         if text is None:
             break
+        if isinstance(text, tuple):              # ("audio", path, volume): a sound file, e.g. the athan
+            _play_queued_file(*text[1:])
+            _tts_queue.task_done()
+            continue
         try:
             state.jarvis_speaking = True
             hud_bridge.publish(speaking=True, reply=text)
@@ -310,6 +314,41 @@ def _tts_worker() -> None:
                 if state.convo_active:
                     state.convo_expires = time.time() + CONVO_TIMEOUT
         _tts_queue.task_done()
+
+
+def _play_queued_file(path: str, volume: float) -> None:
+    """Play a sound file in the speech queue: after what's being said, ducking other apps,
+    and stopped by "stop" like speech is."""
+    if not _init_pygame_mixer():
+        return
+    try:
+        state.jarvis_speaking = True
+        ducking.duck()
+        pygame.mixer.music.load(path)
+        _interrupt_event.clear()
+        pygame.mixer.music.set_volume(max(0.0, min(1.0, volume)))
+        pygame.mixer.music.play()
+        while pygame.mixer.music.get_busy():
+            if _interrupt_event.is_set():
+                pygame.mixer.music.stop()
+                break
+            time.sleep(0.05)
+        pygame.mixer.music.unload()
+    except Exception as e:
+        log.warning(f"Couldn't play {os.path.basename(path)}: {e}")
+    finally:
+        state.jarvis_speaking = False
+        state.jarvis_spoke_time = time.time()
+        if _tts_queue.qsize() == 0:
+            ducking.unduck_soon(still_speaking=lambda: state.jarvis_speaking or _tts_queue.qsize() > 0)
+
+
+def play_audio(path: str, volume: float = 0.6) -> None:
+    """Queue a sound file to play after any speech (see _play_queued_file)."""
+    if state.superseded():
+        return
+    log.info(f"\U0001f3b5 playing {os.path.basename(path)}")
+    _tts_queue.put(("audio", path, volume))
 
 
 threading.Thread(target=_tts_worker, daemon=True, name="tts-worker").start()
@@ -409,7 +448,7 @@ def _stop_tts() -> None:
         try:
             item = _tts_queue.get_nowait()
             _tts_queue.task_done()
-            if item:
+            if isinstance(item, str) and item:      # a queued sound file isn't resumed
                 queued.append(item)
         except queue.Empty:
             break

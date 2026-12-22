@@ -1,7 +1,7 @@
 """Bridge between the JARVIS process and the Command Center (hud_app.py).
 
 The HUD is a separate tkinter process, so they talk through small files in
-BASE_DIR (same pattern as the timer app):
+%LOCALAPPDATA%\\JARVIS (paths.data; same pattern as the timer app):
   .hud_pid          HUD writes its PID on start, removes it on exit.
   .hud_signal       JARVIS → HUD one-shot command ("focus" / "close").
   .hud_status.json  JARVIS → HUD live status: speaking flag, last heard, last reply.
@@ -35,6 +35,7 @@ _lock = threading.Lock()
 _status: dict = {"speaking": False, "listening": False, "heard": "", "reply": "", "intent": ""}
 _alive_cache = (0.0, False)   # (checked_at, alive) — avoid an OpenProcess per publish
 _ALIVE_TTL = 2.0
+opened_at = 0.0               # last open_hud() call: lets the bus board close only a HUD nobody asked for since
 
 
 def _pid_alive(pid: int) -> bool:
@@ -69,7 +70,18 @@ def _write_atomic(path: str, text: str) -> None:
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
-    os.replace(tmp, path)   # readers never see a half-written file
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)   # readers never see a half-written file
+            return
+        except PermissionError:     # the other process is reading it right now
+            if attempt == 4:
+                try:
+                    os.remove(tmp)  # don't leave it behind
+                except OSError:
+                    pass
+                raise
+            time.sleep(0.01)
 
 
 def _hud_pid() -> int | None:
@@ -236,7 +248,8 @@ def _pythonw() -> str:
 
 def open_hud() -> bool:
     """Launch the HUD, or bring the running one to the front. True on success."""
-    global _alive_cache
+    global _alive_cache, opened_at
+    opened_at = time.monotonic()
     if hud_running():
         _signal("focus")
         return True

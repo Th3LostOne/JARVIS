@@ -35,8 +35,11 @@ def _playlist_hint() -> str:
 
 
 _PROMPT = ("Jarvis, open Spotify. Jarvis, what's the weather? Join gaming on Discord. "
-           "League of Legends, Steam, WhatsApp, Brave, VS Code. "
-           "When is Fajr, Dhuhr, Asr, Maghrib, Isha?" + _playlist_hint())
+           "League of Legends, Steam, WhatsApp, Brave, VS Code, Claude Code. "
+           "When is Fajr, Dhuhr, Asr, Maghrib, Isha? "
+           "Set a reminder to leave for the second bus that is in 30 minutes." + _playlist_hint())
+
+context_hint = ""       # names on screen right now (bus destinations), set by handlers/transit.py
 
 # Whisper invents these on breath/noise-only clips.
 _HALLUCINATIONS = {
@@ -150,7 +153,7 @@ def transcribe(recognizer: sr.Recognizer, audio: sr.AudioData, raw: bool = False
     samples = pcm.astype(np.float32) / 32768.0
     segments, _ = _model.transcribe(
         samples, language="en", beam_size=1, vad_filter=True,
-        initial_prompt=None if raw else _PROMPT, condition_on_previous_text=False, without_timestamps=True,
+        initial_prompt=None if raw else _PROMPT + context_hint, condition_on_previous_text=False, without_timestamps=True,
     )
     parts = [s.text for s in segments
              if not (s.no_speech_prob > 0.6 and s.avg_logprob < -1.0)]

@@ -10,7 +10,8 @@ import speech_recognition as sr
 
 from config import (WAKE_WORD, WAKE_ALIASES, ECHO_GUARD, CONVO_TIMEOUT, _INTERRUPT_PHRASES,
                     _ABORT_SHUTDOWN_PHRASES, _DISMISS_PHRASES, BARGE_IN_NO_WAKE, BARGE_DIP,
-                    BARGE_DIP_RATIO, PHRASE_PAUSE)
+                    BARGE_DIP_RATIO, PHRASE_PAUSE, STARTUP_WINDOW, BOOT_WINDOW,
+                    BOOT_START_MINUTES)
 import tts
 from tts import speak, _stop_tts, _tts_queue, _init_pygame_mixer, _precache_quips
 from handlers import process_command
@@ -22,17 +23,159 @@ import stt
 
 log = logging.getLogger("JARVIS")
 
-_listening = None
+_shown = None            # (listening, thinking) last published
+_asked = False           # waiting for the answer to "Yes?" / the rest of a sentence
+_greeted = False         # the boot greeting has been said this run
+
+
+def started_at_logon() -> bool:
+    """JARVIS started within BOOT_START_MINUTES of your Explorer shell: the PC was just
+    turned on (or you just signed in), not JARVIS restarted mid-day. Explorer, not the
+    boot time — Fast Startup keeps the boot time from the last full restart."""
+    try:
+        import os
+        import psutil
+        me = psutil.Process(os.getpid())
+        user = me.username()
+        shells = [p.info["create_time"] for p in psutil.process_iter(["name", "username", "create_time"])
+                  if (p.info["name"] or "").lower() == "explorer.exe" and p.info["username"] == user]
+        return bool(shells) and 0 <= me.create_time() - min(shells) < BOOT_START_MINUTES * 60
+    except Exception as e:
+        log.debug(f"Logon check failed: {e}")
+        return False
+
+
+def boot_greeting(now=None) -> str:
+    """The fuller hello for the first start after the PC turns on."""
+    import datetime
+    now = now or datetime.datetime.now()
+    h = now.hour
+    part = "Good morning" if 5 <= h < 12 else "Good afternoon" if 12 <= h < 17 else "Good evening"
+    d = now.day
+    suffix = "th" if 10 <= d % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(d % 10, "th")
+    return (f"{part}. It's {now:%A}, {now:%B} {d}{suffix}. "
+            "All systems are online, and I'm listening.")
 
 
 def _set_listening(on: bool) -> None:
-    """Tell the Command Center whether JARVIS is waiting for a command (it pulses).
-    Not the passive wake-word wait — only after "Jarvis", in the follow-up
-    window, or while waiting for a correction."""
-    global _listening
-    if on != _listening:
-        _listening = on
-        hud_bridge.publish(listening=on)
+    """JARVIS is waiting for one particular phrase (after "Yes?", a correction)."""
+    global _asked
+    _asked = on
+    _sync_listening()
+
+
+def _sync_listening() -> None:
+    """Tell the Command Center what would happen if you spoke now: LISTENING only when a
+    phrase without "Jarvis" would be taken, THINKING while the AI works. Called for every
+    mic chunk, because this changes in the middle of a blocking listen()."""
+    global _shown
+    thinking = bool(state.ai_processing)
+    follow_up = (state.convo_active and time.time() < state.convo_expires
+                 and not state.jarvis_speaking and not thinking)
+    now = (bool(_asked or follow_up), thinking)
+    if now != _shown:
+        _shown = now
+        hud_bridge.publish(listening=now[0], thinking=now[1])
+
+
+def _started_at(audio, ended: float) -> float:
+    """When a phrase began (its recording just ended). The follow-up window and the echo
+    guard go by this: judged after recording + transcribing, a sentence begun with seconds
+    to spare was silently dropped."""
+    try:
+        return ended - len(audio.frame_data) / (audio.sample_rate * audio.sample_width)
+    except Exception:
+        return ended
+
+
+def _in_follow_up(started: float) -> bool:
+    with state.convo_lock:
+        return state.convo_active and started < state.convo_expires
+
+
+def _is_busy(text: str, started: float) -> bool:
+    """JARVIS is talking or thinking, or this may be the tail of its own voice."""
+    if state.jarvis_speaking or state.ai_processing:
+        return True
+    return (time.time() - state.jarvis_spoke_time < ECHO_GUARD
+            and (started < state.jarvis_spoke_time or _is_echo(text)))
+
+
+# ── Sentences cut off by a pause: "remind me … to leave for the 86" ──────────
+_CUT_OFF_RX = re.compile(
+    r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:"
+    r"remind\s+me(?:\s+(?:to|of|about|when|when\s+to|in|at|that|the))?"
+    r"|(?:set|make|create|add|start)(?:\s+me)?(?:\s+(?:an?|the|my))?(?:\s+(?:reminder|timer|alarm|alert))?(?:\s+(?:to|for|at|in))?"
+    r"|(?:tell|show|give)\s+me(?:\s+(?:the|when|when\s+to|an?|my|about))?"
+    r"|(?:open|play|close|start|search|search\s+for|message)(?:\s+(?:the|my|an?))?"
+    r"|(?:shut\s?down|restart|turn\s+(?:on|off))\s+(?:the|my))")
+_DANGLING_RX = re.compile(r"\b(?:the|an?|my|for|to|in|at|of)$")
+
+
+def _cut_off(command: str) -> bool:
+    try:
+        intent, *args = parse_intent(command)
+    except Exception:
+        return False
+    c = command.strip()
+    if _CUT_OFF_RX.fullmatch(c) and (intent == "ai" or _DANGLING_RX.search(c)):
+        return True                  # "open the" is close enough to "open timer" to parse
+    # "remind me to leave for the": parsed, but with no time and no end
+    return (intent == "reminder_at" and args[0] is None
+            and bool(_DANGLING_RX.search(c)))
+
+
+def _finish_command(recognizer, source, command: str) -> str | None:
+    """Wait for the rest of a cut-off command instead of running "remind me" on its own and
+    ignoring what follows. Asks once if nothing comes. None = nothing to run."""
+    asked = False
+    for _ in range(4):
+        if not _cut_off(command):
+            return command
+        log.info(f"\u2026 Cut off: '{command}' \u2014 waiting for the rest.")
+        try:
+            _set_listening(True)
+            audio = recognizer.listen(source, timeout=8 if asked else 3, phrase_time_limit=12)
+            rest = stt.transcribe(recognizer, audio).lower()
+        except sr.UnknownValueError:
+            continue
+        except sr.WaitTimeoutError:
+            if asked:
+                break
+            asked = True
+            _set_listening(False)
+            speak(f"I only caught, {command}. What's the rest?")
+            _tts_queue.join()
+            time.sleep(0.2)
+            continue
+        finally:
+            _set_listening(False)
+        log.info(f"\U0001f3a4 (rest) {rest}")
+        woke = _wake_command(rest)
+        if rest in _DISMISS_PHRASES or rest in _INTERRUPT_PHRASES:
+            speak("Okay.")
+            return None
+        rest = woke or rest
+        joined = f"{command} {rest}"
+        # said again from the start, or something else instead
+        alone = parse_intent(rest)[0] != "ai" or rest.startswith(command)
+        command = rest if alone and (rest.startswith(command) or woke or parse_intent(joined)[0] == "ai") else joined
+    if _cut_off(command):
+        speak("No worries.")
+        return None
+    return command
+
+
+def _launch(recognizer, source, command: str, label: str) -> None:
+    """Run a command on its own thread, once all of it has been said."""
+    command = _finish_command(recognizer, source, command)
+    if not command:
+        return
+    log.info(f"\u26a1 {label}: {command}")
+    with state.convo_lock:
+        if state.convo_active:
+            state.convo_expires = time.time() + CONVO_TIMEOUT
+    threading.Thread(target=process_command, args=(command,), daemon=True).start()
 
 
 def _said_any(text: str, phrases) -> bool:
@@ -220,6 +363,7 @@ class _MicTap:
     def read(self, size):
         data = self._s.read(size)
         try:
+            _sync_listening()
             _barge.feed(audioop.rms(data, self._w))
         except Exception:
             pass
@@ -289,9 +433,17 @@ def listen_loop() -> None:
         source.stream = _MicTap(source.stream, source.SAMPLE_WIDTH)
         stt.wait_ready(60)            # "Online." only once it can actually understand you
         log.info(f"✅  Listening for '{WAKE_WORD.upper()}' (speech: {stt.engine()})")
-        speak("Online.")
-        _join_tts(4)              # don't let a slow voice service at logon hold up listening
-        state.start_startup_window()
+        global _greeted
+        at_logon = not _greeted and started_at_logon()     # a listener restart says just "Online."
+        _greeted = True
+        if at_logon:
+            log.info(f"🌅 First start since logon — {BOOT_WINDOW}-second no-wake-word window")
+            speak(boot_greeting())
+            _join_tts(8)          # the longer line; still don't let a slow voice service hold up listening
+        else:
+            speak("Online.")
+            _join_tts(4)          # don't let a slow voice service at logon hold up listening
+        state.start_startup_window(BOOT_WINDOW if at_logon else STARTUP_WINDOW)
         import config
         _prio = threading.Timer(60, config.lower_priority)
         _prio.daemon = True                     # never keeps JARVIS alive on exit
@@ -315,12 +467,13 @@ def listen_loop() -> None:
                 if not in_convo and state.convo_active:
                     state.convo_end()
 
-                _set_listening(bool(in_convo and not still_speaking))
+                _set_listening(False)          # nothing asked for; the follow-up window shows itself
                 listen_timeout = remaining if in_convo else None
                 audio = recognizer.listen(source, timeout=listen_timeout, phrase_time_limit=12)
+                started = _started_at(audio, time.time())
                 if state.dictation and _dictate(recognizer, audio):
                     continue
-                if _idle_waiting_for_wake() and not stt.maybe_wake(audio, _sounds_like_wake):
+                if _idle_waiting_for_wake() and not _in_follow_up(started) and not stt.maybe_wake(audio, _sounds_like_wake):
                     continue                    # music, singing, talk in the room: no "Jarvis" in it
                 text  = stt.transcribe(recognizer, audio).lower()
                 log.info(f"\U0001f3a4 {text}")
@@ -334,8 +487,7 @@ def listen_loop() -> None:
                 # ── Interrupt check ───────────────────────────────────────────
                 # Window stays open while JARVIS is speaking, while Ollama is
                 # thinking, and for ECHO_GUARD seconds after the last word.
-                if (state.jarvis_speaking or state.ai_processing
-                        or time.time() - state.jarvis_spoke_time < ECHO_GUARD):
+                if _is_busy(text, started):
                     # "Jarvis, <command>" while it talks/thinks → takes over at once.
                     # Needs the wake word: without it the mic can't tell you from
                     # JARVIS's own voice.
@@ -392,10 +544,7 @@ def listen_loop() -> None:
                     continue
 
                 # ── Re-check convo state after recognition delay ───────────────
-                with state.convo_lock:
-                    in_convo = state.convo_active and time.time() < state.convo_expires
-
-                if in_convo:
+                if _in_follow_up(started):
                     if _said_any(text, _DISMISS_PHRASES):
                         state.convo_end()
                         speak("Okay.")
@@ -413,12 +562,7 @@ def listen_loop() -> None:
                             except (sr.WaitTimeoutError, sr.UnknownValueError):
                                 speak("No worries.")
                                 continue
-                        log.info(f"⚡ Command (in convo): {command}")
-                        with state.convo_lock:
-                            state.convo_expires = time.time() + CONVO_TIMEOUT
-                        threading.Thread(
-                            target=process_command, args=(command,), daemon=True
-                        ).start()
+                        _launch(recognizer, source, command, "Command (in convo)")
                         continue
 
                     if _said_any(text, _INTERRUPT_PHRASES):
@@ -428,12 +572,7 @@ def listen_loop() -> None:
                         speak("Understood.")
                         continue
 
-                    log.info(f"⚡ Follow-up: {text}")
-                    with state.convo_lock:
-                        state.convo_expires = time.time() + CONVO_TIMEOUT
-                    threading.Thread(
-                        target=process_command, args=(text,), daemon=True
-                    ).start()
+                    _launch(recognizer, source, text, "Follow-up")
 
                 elif (state.startup_mode and not state.party_mode
                       and _wake_command(text) is None and _startup_command(text)):
@@ -455,15 +594,15 @@ def listen_loop() -> None:
                         except (sr.WaitTimeoutError, sr.UnknownValueError):
                             speak("Didn't catch that.")
                             continue
-                    log.info(f"⚡ Command: {command}")
-                    threading.Thread(
-                        target=process_command, args=(command,), daemon=True
-                    ).start()
+                    _launch(recognizer, source, command, "Command")
 
             except sr.WaitTimeoutError:
                 _set_listening(False)
                 if state.convo_active:
-                    if not state.jarvis_speaking:
+                    # The window restarts when JARVIS stops talking: a wait that began while it
+                    # talked can run out with seconds of the window left.
+                    if (not state.jarvis_speaking and not state.ai_processing
+                            and time.time() >= state.convo_expires):
                         state.convo_end()
                         log.info("Conversation ended: silence timeout.")
             except sr.UnknownValueError:

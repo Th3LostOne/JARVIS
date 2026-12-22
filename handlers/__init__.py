@@ -10,7 +10,7 @@ from tts import speak, show_or_say, _ai_cancelled, _tts_queue
 import state
 
 from handlers.apps import (
-    handle_restart_app,
+    handle_restart_app, handle_claude_code,
     handle_open_app, handle_close_app, handle_sequence, handle_multi_sequence,
     handle_close_sequence, handle_mode_edit,
     handle_open_site, handle_web_search, handle_open_folder, handle_open_terminal,
@@ -40,7 +40,8 @@ from handlers.system import (
 from handlers.timers import (
     handle_timer, handle_cancel_timer, handle_reminder, handle_alarm, handle_reminder_at,
     handle_timer_control, handle_focus,
-    handle_open_timer_app, handle_list_timers, handle_stopwatch,
+    handle_open_timer_app, handle_list_timers, handle_list_reminders, handle_stopwatch,
+    handle_cancel_reminder,
 )
 from handlers.notes import handle_note, handle_read_notes, handle_clear_notes
 from handlers.misc import (
@@ -64,7 +65,9 @@ from handlers.screentime import handle_screen_time
 from handlers.files import (handle_find_file, handle_open_found, handle_summarize_file,
                             handle_open_named, handle_pin_file)
 from handlers.scheduler import handle_schedule
-from handlers.prayer import handle_prayer_times, handle_prayer_alerts
+from handlers.prayer import handle_prayer_times, handle_prayer_alerts, handle_hijri, handle_fasting
+from handlers.session import handle_leave_off
+from handlers.packages import handle_track_package, handle_forget_packages
 from handlers import lecture
 from handlers.dictation import handle_dictation
 from handlers.ai_handler import (
@@ -72,9 +75,9 @@ from handlers.ai_handler import (
 )
 from handlers.hud import handle_hud, handle_card, handle_quiet_mode, handle_resume_speech
 from handlers.diagnostics import handle_diagnostics
-from handlers.routines import handle_goodnight
+from handlers.routines import handle_goodnight, handle_daily_recap
 from handlers.agenda import handle_calendar
-from handlers.transit import handle_bus, handle_bus_leave, handle_bus_screen
+from handlers.transit import handle_bus, handle_bus_leave, handle_bus_screen, misheard_leave, leave_alert_set, heard_route, shown_route, pointed_when, offer_reply, move_request
 from handlers.whatsapp import handle_whatsapp_message, handle_send_pending
 from handlers.discord_voice import handle_discord_join
 from handlers.racing import handle_race_info, handle_race_setup
@@ -91,7 +94,7 @@ from handlers.layouts import handle_layout, apply_for_mode
 from handlers.discord_msg import handle_discord_message, handle_discord_send_pending
 from handlers.memory import (
     handle_remember_fact, handle_recall_fact, handle_forget_fact, handle_list_facts,
-    recall_from_question,
+    recall_from_question, handle_home_address,
 )
 import hud_bridge
 import command_usage
@@ -121,7 +124,14 @@ def _say_answer(question: str, reply: str) -> None:
 
 
 def process_command(text: str) -> None:
-    state.bind_command()
+    prev = state.bind_command()
+    try:
+        _process_command(text)
+    finally:
+        state.release_command(prev)
+
+
+def _process_command(text: str) -> None:
     _ai_cancelled.clear()
     log.info(f"\U0001f4e5 {text}")
     if is_quiz_reply(text):
@@ -148,6 +158,13 @@ def process_command(text: str) -> None:
         state.last_command = text             # "try again" reruns the whole thing
         return
     intent, *args = parse_intent(text)
+    if intent == "ai" or (intent == "confirm" and not state.pending_action) \
+            or (leave_alert_set() and re.search(r"\binstead\b", text.lower())) or (intent == "reminder_at" and args[0] is None and re.search(r"\bto\s+(?:leave|catch|take)\b", text.lower())):
+        meant = _from_context(text)
+        if meant:
+            log.info(f"\U0001f68c {text!r} is about the bus: {meant!r}")
+            text = meant
+            intent, *args = parse_intent(text)
     if intent == "redo":
         last = state.last_command
         if not last:
@@ -168,6 +185,23 @@ def process_command(text: str) -> None:
         # is silent: no log line, no voice feedback.
         log.error(f"Handler for {intent!r} crashed: {e}", exc_info=True)
         speak("Something went wrong with that one.")
+
+
+def _from_context(text: str) -> str | None:
+    """Phrases only the last bus board or alert explains, before the AI has to guess (it
+    picked an 88 that doesn't exist for "the 16 minute Bunney's Meadow one")."""
+    import re
+    t = text.lower().strip()
+    if leave_alert_set() and re.fullmatch(r"(?:cancel|stop|delete|remove|clear|turn\s+off)\s+(?:the\s+|my\s+|that\s+)?"
+                                          r"(?:reminder|alert)", t):
+        return "cancel the bus alert"
+    if leave_alert_set() and re.fullmatch(r"when\s+(?:do|should)\s+i\s+(?:(?:need|have)\s+to\s+)?(?:leave|go)", t):
+        return "what's my bus alert"
+    picked = move_request(t) or offer_reply(t)
+    if picked:
+        return picked
+    route = shown_route(t)
+    return f"show me the {route} times" if route else pointed_when(t) or misheard_leave(t)
 
 
 # Never rerun by "try again": power, deletes, sends, closes (ROUTE_BLOCKED), questions
@@ -338,6 +372,12 @@ def _dispatch(text: str, intent: str, args: list, heard: str | None = None) -> N
     elif intent == "f1_alerts":       handle_f1_alerts(args[0])
     elif intent == "prayer_times":    handle_prayer_times(args[0], args[1])
     elif intent == "prayer_alerts":   handle_prayer_alerts(args[0])
+    elif intent == "hijri":           handle_hijri(args[0])
+    elif intent == "fasting":         handle_fasting(args[0], args[1])
+    elif intent == "leave_off":       handle_leave_off()
+    elif intent == "track_package":   handle_track_package(args[0])
+    elif intent == "forget_packages": handle_forget_packages()
+    elif intent == "daily_recap":     handle_daily_recap()
     elif intent == "monitors_off":    handle_monitors_off()
     elif intent == "goodnight":       handle_goodnight()
     elif intent == "steam_game":      handle_steam_game(args[0], args[1])
@@ -348,7 +388,7 @@ def _dispatch(text: str, intent: str, args: list, heard: str | None = None) -> N
     elif intent == "sports":          handle_sports(args[0], args[1], args[2])
     elif intent == "timer_ctl":       handle_timer_control(args[0], args[1])
     elif intent == "calendar":        handle_calendar(args[0])
-    elif intent == "bus":             handle_bus(args[0], args[1])
+    elif intent == "bus":             handle_bus(*args)
     elif intent == "bus_screen":      handle_bus_screen(args[0])
     elif intent == "bus_leave":       handle_bus_leave(*args)
     elif intent == "read_selection":
@@ -377,6 +417,8 @@ def _dispatch(text: str, intent: str, args: list, heard: str | None = None) -> N
     elif intent == "remember_fact":   handle_remember_fact(args[0], args[1])
     elif intent == "forget_fact":     handle_forget_fact(args[0])
     elif intent == "list_facts":      handle_list_facts()
+    elif intent == "home_address":    handle_home_address(args[0], args[1])
+    elif intent == "claude_code":     handle_claude_code()
     elif intent == "recall_fact":
         if not handle_recall_fact(args[0]):
             speak(f"You haven't told me your {args[0]} yet.")
@@ -384,6 +426,8 @@ def _dispatch(text: str, intent: str, args: list, heard: str | None = None) -> N
     elif intent == "clipboard_ai":    handle_clipboard_ai(args[0])
     elif intent == "open_timer_app":  handle_open_timer_app()
     elif intent == "list_timers":     handle_list_timers()
+    elif intent == "list_reminders":  handle_list_reminders()
+    elif intent == "cancel_reminder": handle_cancel_reminder(args[0] if args else None)
     elif intent == "stopwatch":       handle_stopwatch(args[0])
 
     elif intent == "note":            handle_note(args[0])
@@ -461,7 +505,11 @@ def _dispatch(text: str, intent: str, args: list, heard: str | None = None) -> N
                 reply = wolf.get("r") or reply
             if _ai_cancelled.is_set() or not reply or state.superseded():
                 return
-            if cmd is None:
+            if cmd is None and not streamed and re.match(r"\s*CMD:", reply):
+                # "CMD: remind me to [task] in 20 minutes": it knew the command, not the details.
+                log_miss(text, "refused")
+                speak("I didn't get all of that. Say the whole thing again?")
+            elif cmd is None:
                 log_miss(text, "answered")
                 if streamed:
                     log.info(f"\U0001f50a (streamed {len(streamed)} parts) AI answer done.")
@@ -471,6 +519,17 @@ def _dispatch(text: str, intent: str, args: list, heard: str | None = None) -> N
                     _say_answer(args[0], reply)
             else:
                 routed, *rargs = parse_intent(cmd)
+                if routed == "bus_screen" and not rargs[0]:
+                    route = heard_route(text)          # the AI dropped the number: "show bus times"
+                    if route:
+                        cmd = f"show me the {route} times"
+                        routed, *rargs = parse_intent(cmd)
+                if routed in ("timer", "reminder", "reminder_at", "alarm"):
+                    bus_cmd = misheard_leave(text, from_ai=True)     # "the 86th … in 30 minutes": the bus, not a timer
+                    if bus_cmd:
+                        log.info(f"AI picked {cmd!r}, but that's about a bus on the board: {bus_cmd!r}")
+                        cmd = bus_cmd
+                        routed, *rargs = parse_intent(cmd)
                 if routed in LOOKUP_INTENTS and not streamed:
                     wt.join(timeout=8)
                 if routed in LOOKUP_INTENTS and wolf.get("r"):

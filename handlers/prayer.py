@@ -191,11 +191,19 @@ def _clock(dt: datetime.datetime) -> str:
     return dt.strftime("%I:%M %p").lstrip("0")
 
 
-def due_alerts(times: dict, now: datetime.datetime, said: list, before: int) -> list:
+def due_alerts(times: dict, now: datetime.datetime, said: list, before: int,
+               ramadan: bool = False, suhoor_before: int = 0) -> list:
     """[(key, sentence, held)] due now: the prayer has just begun (≤10 min ago), or starts in
     `before` minutes. Each key is announced once. `held` is the after-the-game wording
-    (None for a heads-up, which is useless by then)."""
+    (None for a heads-up, which is useless by then). In Ramadan, Maghrib is also iftar, and
+    `suhoor_before` minutes before Fajr says suhoor is ending."""
     out = []
+    if ramadan and suhoor_before:
+        t = times["fajr"]
+        left = (t - now).total_seconds() / 60
+        key = f"{t:%Y-%m-%d}-suhoor"
+        if 0 < left <= suhoor_before and key not in said:
+            out.append((key, f"Suhoor ends at {_clock(t)}, in {_until(t, now)}.", None))
     for k in PRAYERS:
         t = times[k]
         name = _name(k, t)
@@ -204,6 +212,8 @@ def due_alerts(times: dict, now: datetime.datetime, said: list, before: int) -> 
         if 0 <= late < 10 and key not in said:
             msg = f"It's time for {name}." if k != "fajr" else \
                 f"It's time for {name}. Sunrise is at {_clock(times['sunrise'])}."
+            if ramadan and k == "maghrib":
+                msg = "It's time for Maghrib, and time to break your fast."
             out.append((key, msg, f"{name} began at {_clock(t)}."))
         elif before and 0 < -late <= before and key + "-pre" not in said and key not in said:
             mins = max(1, round(-late))
@@ -211,7 +221,7 @@ def due_alerts(times: dict, now: datetime.datetime, said: list, before: int) -> 
     return out
 
 
-def _announce(st: dict, msg: str, held: str | None) -> None:
+def _announce(st: dict, msg: str, held: str | None, prayer: str = "") -> None:
     """Say one due alert. Mid-game it is still spoken and the music paused (PRAYER_IN_GAMES),
     or held until the game ends."""
     import config
@@ -227,13 +237,48 @@ def _announce(st: dict, msg: str, held: str | None) -> None:
             state.say_or_hold(held)
         return
     # Spotify is paused through its own window: the game keeps focus
-    if held and _pauses_music(st) and _pause_music():
-        msg += " I've paused your music. Say resume when you're done."
+    paused = bool(held) and _pauses_music(st) and _pause_music()
+    resume_in = config.PRAYER_RESUME_MINUTES if paused else 0
+    if paused:
+        msg += (f" I've paused your music, and I'll start it again in {resume_in} minutes." if resume_in
+                else " I've paused your music. Say resume when you're done.")
     speak(msg)
+    athan = athan_file(prayer) if held and st.get("athan", True) and not state.game_active else None
+    if athan:
+        import tts
+        tts.play_audio(athan, config.PRAYER_ATHAN_VOLUME)
+    if resume_in:
+        timer = threading.Timer(resume_in * 60, _resume_music)
+        timer.daemon = True                      # never keeps JARVIS from exiting
+        timer.start()
+
+
+def athan_file(prayer: str = "") -> str | None:
+    """The athan recording the user dropped in the JARVIS data folder: athan_fajr.* for Fajr
+    (often a different recording), else athan.* — mp3, ogg or wav. None if there's none."""
+    import os
+    from paths import data
+    names = ([f"athan_{prayer}"] if prayer else []) + ["athan"]
+    for n in names:
+        for ext in (".mp3", ".ogg", ".wav"):
+            path = data(n + ext)
+            if os.path.isfile(path):
+                return path
+    return None
+
+
+def _resume_music() -> None:
+    """PRAYER_RESUME_MINUTES after a prayer pause: start Spotify again if it's still paused."""
+    try:
+        from handlers.media import resume_music          # lazy
+        if resume_music():
+            log.info("Prayer: music resumed.")
+    except Exception as e:
+        log.warning(f"Couldn't resume music after prayer: {e}")
 
 
 def _watch_loop() -> None:
-    from config import PRAYER_REMIND_BEFORE
+    from config import PRAYER_REMIND_BEFORE, SUHOOR_REMIND_BEFORE
     loc = None
     while True:
         try:
@@ -245,10 +290,12 @@ def _watch_loop() -> None:
                     method, asr = _settings()
                     now = datetime.datetime.now().astimezone()
                     times = times_for(now.date(), loc, method, asr)
-                    for key, msg, held in due_alerts(times, now, st.get("said", []), PRAYER_REMIND_BEFORE):
+                    fasting = _ramadan_alerts_on(st, now.date())
+                    for key, msg, held in due_alerts(times, now, st.get("said", []), PRAYER_REMIND_BEFORE,
+                                                     fasting, SUHOOR_REMIND_BEFORE if fasting else 0):
                         st.setdefault("said", []).append(key)
                         _save(st)
-                        _announce(st, msg, held)
+                        _announce(st, msg, held, prayer=key.rsplit("-", 1)[-1])
         except Exception as e:
             log.warning(f"Prayer reminder check failed: {e}")
         time.sleep(30)
@@ -374,9 +421,57 @@ def handle_prayer_times(which: str | None = None, next_day: bool = False) -> Non
     show_or_say(sentence, _card(loc, today, now, nxt, sentence))
 
 
+def _next_prayer_key() -> str:
+    loc = _location()
+    return _today_and_next(loc)[3][0] if loc else ""
+
+
+def _no_athan_file() -> None:
+    """Open the data folder so the user can drop the recording in."""
+    import os
+    from paths import DATA_DIR
+    speak("I don't have an athan recording yet. Put an MP3 named athan in the folder I'm opening. "
+          "One named athan underscore fajr is used for Fajr.")
+    try:
+        os.startfile(DATA_DIR)
+    except OSError:
+        pass
+
+
 def handle_prayer_alerts(action: str) -> None:
     from config import PRAYER_REMIND_BEFORE
     st = _state()
+    if action == "athan_play":
+        path = athan_file(_next_prayer_key())
+        if not path:
+            _no_athan_file()
+            return
+        import tts
+        from config import PRAYER_ATHAN_VOLUME
+        tts.play_audio(path, PRAYER_ATHAN_VOLUME)
+        return
+    if action in ("athan_on", "athan_off"):
+        st["athan"] = action == "athan_on"
+        _save(st)
+        if action == "athan_off":
+            speak("Done. Just the spoken reminder at prayer time, no athan.")
+        elif athan_file():
+            speak("Done. I'll play the athan when each prayer begins. Not during games, though.")
+        else:
+            _no_athan_file()
+        return
+    if action.startswith("ramadan_"):
+        mode = action.split("_", 1)[1]
+        st["ramadan"] = mode
+        _save(st)
+        from config import SUHOOR_REMIND_BEFORE
+        on = {"on": "Ramadan mode on.", "off": "Ramadan mode off.",
+              "auto": "Ramadan mode is automatic: on during Ramadan, off the rest of the year."}[mode]
+        if mode != "off":
+            on += (f" I'll tell you {SUHOOR_REMIND_BEFORE} minutes before suhoor ends, and when it's time for iftar."
+                   if SUHOOR_REMIND_BEFORE else " I'll tell you when it's time for iftar.")
+        speak(on)
+        return
     if action in ("music_on", "music_off"):
         st["pause_music"] = action == "music_on"
         _save(st)
@@ -402,3 +497,122 @@ def handle_prayer_alerts(action: str) -> None:
     now, _, _, (k, t) = _today_and_next(loc)
     music = " I'll pause your music when it starts." if _pauses_music(st) else ""
     speak(f"Prayer reminders are on. Next is {_name(k, t)} at {_clock(t)}.{music}")
+
+
+# ── Hijri date + Ramadan ──────────────────────────────────────────────────────
+HIJRI_MONTHS = ("Muharram", "Safar", "Rabi' al-Awwal", "Rabi' al-Thani", "Jumada al-Ula",
+                "Jumada al-Akhirah", "Rajab", "Sha'ban", "Ramadan", "Shawwal", "Dhu al-Qi'dah",
+                "Dhu al-Hijjah")
+
+
+def hijri(day: datetime.date, adjust: int | None = None) -> tuple:
+    """(year, month 1-12, day) in the tabular Islamic calendar. It matches the published
+    Ramadan/Eid dates most years; a moon-sighting community can be a day apart, so
+    HIJRI_ADJUST (days) shifts it."""
+    if adjust is None:
+        from config import HIJRI_ADJUST
+        adjust = HIJRI_ADJUST
+    jd = (day + datetime.timedelta(days=adjust)).toordinal() + 1721425
+    l = jd - 1948440 + 10632
+    n = (l - 1) // 10631
+    l = l - 10631 * n + 354
+    j = ((10985 - l) // 5316) * ((50 * l) // 17719) + (l // 5670) * ((43 * l) // 15238)
+    l = l - ((30 - j) // 15) * ((17719 * j) // 50) - (j // 16) * ((15238 * j) // 43) + 29
+    m = (24 * l) // 709
+    return 30 * n + j - 30, m, l - (709 * m) // 24
+
+
+def _ordinal(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def hijri_text(day: datetime.date) -> str:
+    """'the 10th of Rajab, 1448'."""
+    y, m, d = hijri(day)
+    return f"the {_ordinal(d)} of {HIJRI_MONTHS[m - 1]}, {y}"
+
+
+def is_ramadan(day: datetime.date) -> bool:
+    return hijri(day)[1] == 9
+
+
+def _next_hijri(today: datetime.date, month: int, mday: int) -> datetime.date:
+    for i in range(400):
+        d = today + datetime.timedelta(days=i)
+        if hijri(d)[1:] == (month, mday):
+            return d
+    return today
+
+
+def _ramadan_alerts_on(st: dict, day: datetime.date) -> bool:
+    mode = st.get("ramadan", "auto")
+    return mode == "on" or (mode == "auto" and is_ramadan(day))
+
+
+def _day_name(d: datetime.date) -> str:
+    return f"{d:%A %B} {d.day}"
+
+
+def hijri_sentence(what: str, today: datetime.date) -> str:
+    """what: "date", "ramadan" or "eid"."""
+    y, m, d = hijri(today)
+    if what == "ramadan":
+        if m == 9:
+            return f"Today is day {d} of Ramadan."
+        start = _next_hijri(today, 9, 1)
+        days = (start - today).days
+        return (f"Ramadan starts in about {days} day{'s' * (days != 1)}, around {_day_name(start)}, "
+                "depending on the moon sighting.")
+    if what == "eid":
+        fitr, adha = _next_hijri(today, 10, 1), _next_hijri(today, 12, 10)
+        name, when = ("Eid al-Fitr", fitr) if fitr <= adha else ("Eid al-Adha", adha)
+        days = (when - today).days
+        if days == 0:
+            return f"It's {name} today. Eid Mubarak!"
+        return (f"{name} is in about {days} day{'s' * (days != 1)}, around {_day_name(when)}, "
+                "depending on the moon sighting.")
+    return f"Today is {hijri_text(today)}."
+
+
+def handle_hijri(what: str = "date") -> None:
+    speak(hijri_sentence(what, datetime.date.today()))
+
+
+def fasting_sentence(which: str, today: dict, tomorrow: dict, now: datetime.datetime,
+                     next_day: bool = False) -> str:
+    """which: "iftar" (= Maghrib) or "suhoor" (ends at Fajr)."""
+    if which == "iftar":
+        if next_day:
+            return f"Tomorrow iftar is at {_clock(tomorrow['maghrib'])}."
+        t = today["maghrib"]
+        if t > now:
+            return f"Iftar is at {_clock(t)}, in {_until(t, now)}."
+        return f"Iftar was at {_clock(t)} today. Tomorrow it's at {_clock(tomorrow['maghrib'])}."
+    if next_day or today["fajr"] <= now:
+        t = tomorrow["fajr"]
+        return f"Suhoor ends at {_clock(t)} tomorrow{'' if next_day else ', in ' + _until(t, now)}."
+    t = today["fajr"]
+    return f"Suhoor ends at {_clock(t)}, in {_until(t, now)}."
+
+
+def handle_fasting(which: str, next_day: bool = False) -> None:
+    loc = _location()
+    if not loc:
+        speak("I couldn't work out where you are, so I can't calculate the times.")
+        return
+    now, today, tomorrow, _ = _today_and_next(loc)
+    speak(fasting_sentence(which, today, tomorrow, now, next_day))
+
+
+def briefing_sentence() -> str | None:
+    """Morning briefing line: the Hijri date and the next prayer (iftar in Ramadan)."""
+    loc = _location()
+    if not loc:
+        return None
+    now, today, _, (k, t) = _today_and_next(loc)
+    y, m, d = hijri(now.date())
+    day = f"Day {d} of Ramadan" if m == 9 else f"It's {hijri_text(now.date()).removesuffix(f', {y}')}"
+    nxt = f"next prayer is {_name(k, t)}{'' if t.date() == now.date() else ' tomorrow'} at {_clock(t)}"
+    if m == 9 and today["maghrib"] > now:
+        nxt += f", iftar at {_clock(today['maghrib'])}"
+    return f"{day}; {nxt}."

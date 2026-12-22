@@ -20,7 +20,33 @@ import state
 log = logging.getLogger("JARVIS")
 
 
+ICON_FILE = os.path.join(BASE_DIR, "assets", "jarvis.ico")      # drawn by tools/make_icon.py
+
+
+class _TrayIcon(pystray.Icon):
+    """pystray's icon, with the JARVIS picture shown large in notifications (pystray sends
+    none, so Windows used the tiny tray one)."""
+    _balloon = None
+
+    def _notify(self, message, title=None):
+        try:
+            from pystray._util import win32
+            if not self._balloon:
+                self._balloon = win32.LoadImage(None, ICON_FILE, win32.IMAGE_ICON, 256, 256, win32.LR_LOADFROMFILE)
+            self._message(win32.NIM_MODIFY, win32.NIF_INFO, szInfo=message[:255],
+                          szInfoTitle=(title or self.title or "")[:63],
+                          dwInfoFlags=0x04 | 0x20, hBalloonIcon=self._balloon)   # NIIF_USER | NIIF_LARGE_ICON
+        except Exception as e:
+            log.debug(f"Notification picture failed: {e}")
+            super()._notify(message, title)
+
+
 def make_icon() -> Image.Image:
+    try:
+        with Image.open(ICON_FILE) as ico:
+            return ico.ico.getimage((48, 48)).convert("RGBA")     # the bold version made for small sizes
+    except Exception as e:
+        log.warning(f"Tray icon file unreadable ({type(e).__name__}) — drawing a plain one.")
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     d   = ImageDraw.Draw(img)
     d.ellipse([0, 0, 63, 63], fill=(0, 20, 40))
@@ -157,7 +183,7 @@ def build_tray(on_ready=None) -> pystray.Icon:
         pystray.MenuItem("Restart JARVIS",        on_restart_jarvis),
         pystray.MenuItem("Quit JARVIS",           on_quit),
     )
-    tray = pystray.Icon("JARVIS", make_icon(), "JARVIS \u2014 Listening", menu)
+    tray = _TrayIcon("JARVIS", make_icon(), "JARVIS \u2014 Listening", menu)
     tray._jarvis_setup = _setup
     state.tray_icon = tray                      # state.notify() shows Windows notifications
     return tray

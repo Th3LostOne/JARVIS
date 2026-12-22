@@ -54,8 +54,17 @@ def cut_in() -> None:
         _cut_in_gen += 1
 
 
-def bind_command() -> None:
+def bind_command():
+    """Tag this thread as running a command; returns the old tag for release_command()."""
+    prev = getattr(_cmd_ctx, "gen", None)
     _cmd_ctx.gen = _cut_in_gen
+    return prev
+
+
+def release_command(prev=None) -> None:
+    """The command is over: a thread that's reused (tests, the driver, "try again")
+    mustn't stay tagged, or the next cut-in would silence it for good."""
+    _cmd_ctx.gen = prev
 
 
 def superseded() -> bool:
@@ -106,7 +115,8 @@ tray_icon = None
 
 
 def notify(title: str, text: str) -> bool:
-    """A Windows notification from JARVIS's tray icon. False if the tray isn't up."""
+    """A Windows notification from JARVIS's tray icon. False if the tray isn't up. True doesn't
+    mean it was seen (they can be off in Settings, or held back): speak anything important too."""
     icon = tray_icon
     if icon is None:
         return False
@@ -127,17 +137,17 @@ def say_or_hold(text: str) -> bool:
     return False
 
 
-def _expire_startup_mode():
+def _expire_startup_mode(seconds: float = STARTUP_WINDOW):
     global startup_mode
     if startup_mode:
         startup_mode = False
-        log.info(f"Startup mode expired: {STARTUP_WINDOW}-second window elapsed with no speech.")
+        log.info(f"Startup mode expired: {seconds:g}-second window elapsed with no speech.")
 
 
 def start_startup_window(seconds: float = STARTUP_WINDOW) -> None:
     """Begin the no-wake-word window once JARVIS is actually listening ("Online."),
     not at import — on a slow boot the import-time timer ran out before the mic was up."""
-    t = threading.Timer(seconds, _expire_startup_mode)
+    t = threading.Timer(seconds, _expire_startup_mode, args=(seconds,))
     t.daemon = True
     t.start()
 

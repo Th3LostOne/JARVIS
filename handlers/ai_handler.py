@@ -91,7 +91,7 @@ ROUTE_BLOCKED = {"shutdown", "restart", "sleep", "restart_jarvis", "restart_app"
                  "clear_notes", "send_pending", "ai", "confirm", "mode_edit", "redo",
                  "layout", "clip_history", "schedule", "dictation",
                  # closes or deletes things — only when you say it yourself
-                 "close_app", "close_sequence", "forget_fact", "tab_close_current",
+                 "close_app", "close_sequence", "forget_fact", "cancel_reminder", "tab_close_current",
                  "tab_close_others", "tab_close_named",
                  # end your evening or lock you out — "i'm feeling tired" became goodnight
                  "goodnight", "lock", "monitors_off"}

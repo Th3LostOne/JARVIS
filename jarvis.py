@@ -85,11 +85,18 @@ if __name__ == "__main__":
                              ("handlers.inbox", "start_message_watch", "New-message watch"),
                              ("handlers.info", "start_f1_watch", "F1 alerts"),
                              ("handlers.prayer", "start_prayer_watch", "Prayer reminders"),
+                             ("handlers.session", "start_session_watch", "Last-session tracking"),
                              ("handlers.screentime", "start_screen_time", "Screen time")):
         try:
             getattr(__import__(_mod, fromlist=[_fn]), _fn)()
         except Exception as e:
             log.warning(f"{_what} not started: {e}")
+
+    try:
+        from handlers.transit import restore_leave_alert
+        restore_leave_alert()
+    except Exception as e:
+        log.warning(f"Bus alert not restored: {e}")
 
     def _start_listener():
         def _watchdog():

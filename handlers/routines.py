@@ -30,8 +30,84 @@ def _next_wakeup() -> str | None:
     return None
 
 
+def _safe(fn, *a):
+    try:
+        return fn(*a)
+    except Exception as e:
+        log.warning(f"Recap part failed ({getattr(fn, '__name__', fn)}): {e}")
+        return None
+
+
+def _screen_part(late: bool) -> str | None:
+    from handlers.screentime import totals, spoken_time
+    t = totals("today")
+    if late:                                  # after midnight: "today" so far is mostly last night
+        for k, v in totals("yesterday").items():
+            t[k] = t.get(k, 0) + v
+    total = sum(t.values())
+    if total < 600:
+        return None
+    top = max(t, key=t.get)
+    return f"You were on the PC for {spoken_time(total)}{' today' if not late else ''}, mostly in {top}."
+
+
+def _calendar_part(late: bool) -> str | None:
+    from handlers.agenda import configured, _day_events, _clock
+    if not configured():
+        return None
+    offset = 0 if late else 1
+    evs = [e for e in _day_events(offset, late) if not e["all_day"]] or _day_events(offset, late)
+    day = "later today" if late else "tomorrow"
+    if not evs:
+        return f"Nothing on your calendar {day}."
+    e = evs[0]
+    when = "all day" if e["all_day"] else f"at {_clock(e['start'])}"
+    more = len(evs) - 1
+    return f"First thing {day}: {e['title']} {when}{f', plus {more} more' if more else ''}."
+
+
+def _due_part(late: bool) -> str | None:
+    import datetime
+    from handlers.agenda import deadlines_configured, deadlines_between
+    if not deadlines_configured():
+        return None
+    now = datetime.datetime.now().astimezone()
+    end = (now + datetime.timedelta(days=0 if late else 1)).replace(hour=23, minute=59, second=59)
+    evs = deadlines_between(now, end)
+    if not evs:
+        return None
+    names = ", ".join(e["title"] for e in evs[:3]) + (f" and {len(evs) - 3} more" if len(evs) > 3 else "")
+    return f"Due by {'tonight' if late else 'tomorrow night'}: {names}."
+
+
+def _fajr_part() -> str | None:
+    from handlers import prayer
+    st = prayer._state()
+    if not st.get("enabled", True):
+        return None
+    loc = prayer._location(st)
+    if not loc:
+        return None
+    now, today, tomorrow, _ = prayer._today_and_next(loc)
+    t = today["fajr"] if today["fajr"] > now else tomorrow["fajr"]
+    return f"Fajr is at {prayer._clock(t)}."
+
+
+def recap_parts() -> list:
+    """End-of-day recap: screen time, tomorrow's first event, what's due, Fajr."""
+    import datetime
+    late = datetime.datetime.now().hour < 5
+    return [p for p in (_safe(_screen_part, late), _safe(_calendar_part, late),
+                        _safe(_due_part, late), _safe(_fajr_part)) if p]
+
+
+def handle_daily_recap() -> None:
+    parts = recap_parts()
+    speak(" ".join(parts) if parts else "Not much to report today.")
+
+
 def handle_goodnight() -> None:
-    """Pause music, mention tomorrow's alarm and weather, then lock the PC."""
+    """Pause music, recap the day (screen time, tomorrow, Fajr), mention the alarm and weather, lock the PC."""
     # Lazy imports keep handlers decoupled at import time (CLAUDE.md).
     from handlers.media import _control_spotify, _get_spotify_now_playing
     try:
@@ -40,7 +116,7 @@ def handle_goodnight() -> None:
     except Exception as e:
         log.warning(f"Goodnight: couldn't pause Spotify: {e}")
 
-    parts = ["Goodnight."]
+    parts = ["Goodnight."] + recap_parts()
     wake = _next_wakeup()
     parts.append(wake or "No alarm set, so sleep in.")
     try:

@@ -147,6 +147,13 @@ def handle_confirm(yes: bool) -> bool:
         else:
             speak(f"Couldn't close {act['data']}. You'll have to quit it yourself.")
         return True
+    if act["kind"] == "reopen":
+        if not yes:
+            speak("Okay, fresh start.")
+            return True
+        from handlers.session import reopen   # lazy
+        reopen(act["data"])
+        return True
     if not yes:
         speak("Okay, leaving them.")
         return True
