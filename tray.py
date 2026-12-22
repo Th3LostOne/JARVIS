@@ -21,6 +21,21 @@ log = logging.getLogger("JARVIS")
 
 
 ICON_FILE = os.path.join(BASE_DIR, "assets", "jarvis.ico")      # drawn by tools/make_icon.py
+APP_ID = "Jarvis.Assistant"
+
+
+def name_app() -> None:
+    """Notifications are headed "JARVIS" instead of "Python": Windows looks up the name under
+    this process's app ID. Must run before the tray icon is made."""
+    try:
+        import ctypes
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\AppUserModelId\{APP_ID}") as k:
+            winreg.SetValueEx(k, "DisplayName", 0, winreg.REG_SZ, "JARVIS")
+            winreg.SetValueEx(k, "IconUri", 0, winreg.REG_SZ, ICON_FILE)
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    except Exception as e:
+        log.warning(f"Notifications will say Python: {type(e).__name__}: {e}")
 
 
 class _TrayIcon(pystray.Icon):
@@ -183,6 +198,7 @@ def build_tray(on_ready=None) -> pystray.Icon:
         pystray.MenuItem("Restart JARVIS",        on_restart_jarvis),
         pystray.MenuItem("Quit JARVIS",           on_quit),
     )
+    name_app()
     tray = _TrayIcon("JARVIS", make_icon(), "JARVIS \u2014 Listening", menu)
     tray._jarvis_setup = _setup
     state.tray_icon = tray                      # state.notify() shows Windows notifications

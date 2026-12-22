@@ -84,6 +84,7 @@ if __name__ == "__main__":
     for _mod, _fn, _what in (("handlers.scheduler", "start_schedule_watch", "Scheduled commands"),
                              ("handlers.inbox", "start_message_watch", "New-message watch"),
                              ("handlers.info", "start_f1_watch", "F1 alerts"),
+                             ("handlers.deals", "start_deal_watch", "Game sale watch"),
                              ("handlers.prayer", "start_prayer_watch", "Prayer reminders"),
                              ("handlers.session", "start_session_watch", "Last-session tracking"),
                              ("handlers.screentime", "start_screen_time", "Screen time")):

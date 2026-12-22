@@ -181,6 +181,7 @@ WHATSAPP_CONTACTS = {k.lower(): v for k, v in
 # Translate: MyMemory · Location: ipinfo.io
 HOME_CITY     = ""      # "" = detect from IP each session. Set e.g. "London" if a VPN skews it.
 HOME_REGION   = ""      # holidays: "" = from IP. ISO code like "CA-ON" or "US-NY" if a VPN skews it.
+HOME_COUNTRY  = "CA"    # store prices, Epic's free games and cinema listings are for this country
 HOME_CURRENCY = "CAD"   # what bare "dollars" means, and the currency prices are quoted in
 TEMP_UNIT     = "celsius"  # or "fahrenheit"
 INFO_UA       = {"User-Agent": "Mozilla/5.0 (JARVIS voice assistant)"}
@@ -477,6 +478,11 @@ GAME_WATCH_IGNORE_APPIDS = {"431960"}
 FOCUS_BLOCKED_APPS  = {"steam", "league of legends", "riot client", "iracing", "assetto corsa",
                        "rocket league", "garage 61", "crew chief", "moza"}
 FOCUS_BLOCKED_MODES = {"gaming mode", "racing mode", "movie mode", "anime mode"}
+# One spoken nudge per study round (never in a break) if a game or one of these has been in
+# front for FOCUS_NUDGE_AFTER seconds. Matched on the browser window's title; nothing is stored.
+FOCUS_NUDGE         = True
+FOCUS_NUDGE_AFTER   = 45
+FOCUS_NUDGE_SITES   = ("YouTube", "Netflix", "Twitch", "TikTok", "Instagram", "Reddit", "Crunchyroll")
 
 # ── Racing setup — "racing mode", or automatically when the iRacing sim starts ─
 RACE_AUTO_SETUP     = True          # apply the setup when the sim starts
@@ -873,8 +879,36 @@ _DOCS = next((d for d in (os.path.join(os.path.expanduser("~"), "OneDrive", "Doc
                           os.path.join(os.path.expanduser("~"), "Documents")) if os.path.isdir(d)),
              os.path.expanduser("~"))
 LECTURE_DIR        = os.path.join(_DOCS, "JARVIS Lectures")   # transcripts + summaries (yours, backed up)
+LECTURE_QUIZ_SIZE  = 8              # questions in "quiz me on my lecture"
 LECTURE_MAX_HOURS  = 4              # a forgotten recording stops itself
 # Where "find my …" looks (missing folders are skipped)
 FILE_SEARCH_DIRS = [os.path.join(os.path.expanduser("~"), d) for d in
                     ("Desktop", "Documents", "Downloads", "OneDrive\\Desktop", "OneDrive\\Documents",
                      "OneDrive\\Pictures", "Pictures", "Videos", "Music")]
+
+
+# ── Round 6: deals, phone, lookups, Quran, offline voice ─────────────────────
+DEAL_CHECK_HOURS = 4                # how often watched games are checked for a sale
+# Phone reminders through ntfy ("send reminders to my phone"). By default a random topic on the
+# public server, kept in the data folder; set these in local_secrets.py for your own server.
+NTFY_SERVER = _secret("NTFY_SERVER", optional=True) or "https://ntfy.sh"
+NTFY_TOPIC  = _secret("NTFY_TOPIC", optional=True)
+NTFY_TOKEN  = _secret("NTFY_TOKEN", optional=True)
+PHONE_PUSH  = {"bus", "prayer", "deadline"}      # what goes to the phone
+TMDB_API_KEY = _secret("TMDB_API_KEY", optional=True)    # movies: free at themoviedb.org/settings/api
+QURAN_TRANSLATION = "en.sahih"      # an edition id from api.alquran.cloud/v1/edition
+# "is discord down": name you say → (label, status page). All Statuspage-style summaries.
+STATUS_PAGES = {
+    "discord": ("Discord", "discordstatus.com"),
+    "github": ("GitHub", "www.githubstatus.com"),
+    "cloudflare": ("Cloudflare", "www.cloudflarestatus.com"),
+    "epic games": ("Epic Games", "status.epicgames.com"),
+    "epic": ("Epic Games", "status.epicgames.com"),
+    "fortnite": ("Epic Games", "status.epicgames.com"),
+    "reddit": ("Reddit", "www.redditstatus.com"),
+    "chatgpt": ("ChatGPT", "status.openai.com"),
+    "openai": ("OpenAI", "status.openai.com"),
+    "claude": ("Claude", "status.claude.com"),
+    "zoom": ("Zoom", "status.zoom.us"),
+    "dropbox": ("Dropbox", "status.dropbox.com"),
+}

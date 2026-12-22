@@ -8,6 +8,7 @@ import threading
 from intent_parser import parse_intent, split_compound
 from tts import speak, show_or_say, _ai_cancelled, _tts_queue
 import state
+from config import TMDB_API_KEY
 
 from handlers.apps import (
     handle_restart_app, handle_claude_code,
@@ -63,7 +64,7 @@ from handlers.network import (
 from handlers.downloads import handle_download_watch, handle_download_status
 from handlers.screentime import handle_screen_time
 from handlers.files import (handle_find_file, handle_open_found, handle_summarize_file,
-                            handle_open_named, handle_pin_file)
+                            handle_open_named, handle_pin_file, handle_open_secrets)
 from handlers.scheduler import handle_schedule
 from handlers.prayer import handle_prayer_times, handle_prayer_alerts, handle_hijri, handle_fasting
 from handlers.session import handle_leave_off
@@ -75,7 +76,13 @@ from handlers.ai_handler import (
 )
 from handlers.hud import handle_hud, handle_card, handle_quiet_mode, handle_resume_speech
 from handlers.diagnostics import handle_diagnostics
-from handlers.routines import handle_goodnight, handle_daily_recap
+from handlers.routines import handle_goodnight, handle_daily_recap, handle_weekly_recap
+from handlers.deals import handle_free_games, handle_game_sale
+from handlers.lookups import handle_service_status, handle_next_episode, handle_movie, handle_security
+from handlers.quran import handle_quran
+from handlers.lyrics import handle_lyrics
+from handlers.phone import handle_phone
+from handlers.voice import handle_voice
 from handlers.agenda import handle_calendar
 from handlers.transit import (
     handle_bus, handle_bus_leave, handle_bus_screen, misheard_leave, leave_alert_set,
@@ -83,7 +90,7 @@ from handlers.transit import (
 )
 from handlers.whatsapp import handle_whatsapp_message, handle_send_pending
 from handlers.discord_voice import handle_discord_join
-from handlers.racing import handle_race_info, handle_race_setup
+from handlers.racing import handle_race_info, handle_race_setup, handle_race_stats
 from handlers.study import (
     handle_subnet, handle_base_convert, handle_quiz, handle_quiz_reply, is_quiz_reply,
 )
@@ -244,6 +251,8 @@ def _is_play(intent: str, args: list) -> bool:
 def _dispatch(text: str, intent: str, args: list, heard: str | None = None) -> None:
     """heard: what was actually said, when the AI turned it into `text` (a catalog phrase)."""
     spoken_before = state.spoken_n
+    if intent == "movie" and args[0] != "playing" and heard is None and not TMDB_API_KEY:
+        intent, args = "ai", [text]           # no key: the AI knows most films (not what's in theatres)
     if state.focus_session and _is_play(intent, args):
         log.info(f"Focus mode: refused {intent} {args}")
         speak("Focus mode's on, so that's a no. Study first, or say stop focus.")
@@ -271,6 +280,18 @@ def _dispatch(text: str, intent: str, args: list, heard: str | None = None) -> N
             handle_race_setup(False)
     elif intent == "mode_edit":       handle_mode_edit(args[0], args[1], args[2])
     elif intent == "race_info":       handle_race_info(args[0])
+    elif intent == "race_stats":      handle_race_stats(args[0])
+    elif intent == "free_games":      handle_free_games()
+    elif intent == "game_sale":       handle_game_sale(args[0], args[1])
+    elif intent == "service_status":  handle_service_status(args[0])
+    elif intent == "next_episode":    handle_next_episode(args[0])
+    elif intent == "movie":           handle_movie(args[0], args[1])
+    elif intent == "security":        handle_security(args[0], args[1])
+    elif intent == "quran":           handle_quran(*args)
+    elif intent == "lyrics":          handle_lyrics(args[0])
+    elif intent == "phone":           handle_phone(args[0])
+    elif intent == "weekly_recap":    handle_weekly_recap()
+    elif intent == "voice":           handle_voice(args[0])
     elif intent == "subnet":          handle_subnet(args[0], args[1])
     elif intent == "base_convert":    handle_base_convert(args[0], args[1])
     elif intent == "quiz":            handle_quiz(args[0], args[1])
@@ -429,6 +450,7 @@ def _dispatch(text: str, intent: str, args: list, heard: str | None = None) -> N
     elif intent == "list_facts":      handle_list_facts()
     elif intent == "home_address":    handle_home_address(args[0], args[1])
     elif intent == "claude_code":     handle_claude_code()
+    elif intent == "open_secrets":    handle_open_secrets()
     elif intent == "recall_fact":
         if not handle_recall_fact(args[0]):
             speak(f"You haven't told me your {args[0]} yet.")

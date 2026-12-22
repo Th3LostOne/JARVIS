@@ -76,6 +76,12 @@ _WEB_APIS = [
     ("Yahoo Finance (stocks)", "https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC?range=1d&interval=1d", INFO_UA),
     ("Jolpica (F1)", "https://api.jolpi.ca/ergast/f1/current.json?limit=1", {"User-Agent": "JARVIS/2.0"}),
     ("Cloudflare (speed test)", "https://speed.cloudflare.com/__down?bytes=1000", None),
+    ("Epic (free games)", "https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=en-US&country=CA&allowCountries=CA", {"User-Agent": "JARVIS/2.0"}),
+    ("CheapShark (game sales)", "https://www.cheapshark.com/api/1.0/deals?pageSize=1", {"User-Agent": "JARVIS/2.0"}),
+    ("LRCLIB (lyrics)", "https://lrclib.net/api/get?artist_name=Queen&track_name=Bohemian%20Rhapsody", {"User-Agent": "JARVIS/2.0"}),
+    ("TVmaze (episodes)", "https://api.tvmaze.com/shows/1", {"User-Agent": "JARVIS/2.0"}),
+    ("AlQuran Cloud", "https://api.alquran.cloud/v1/ayah/1:1/en.sahih", None),
+    ("NVD (security holes)", "https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=CVE-2021-44228", {"User-Agent": "JARVIS/2.0"}),
     ("ESPN (sports scores)", "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard", {"User-Agent": "JARVIS/2.0"}),
     ("Nager.Date (holidays)", "https://date.nager.at/api/v3/AvailableCountries", None),
     ("MyMemory (translate)", "https://api.mymemory.translated.net/get?q=hi&langpair=en|fr", None),
@@ -288,10 +294,14 @@ def _check_voice(rep: Report) -> None:
         import stt
         from config import STT_MODEL
         eng = stt.engine()
-        rep.add(OK if eng == "local" else WARN, "Speech recognition",
-                f"on this PC ({STT_MODEL})" if eng == "local" else
-                f"{eng} — local model not loaded, using Google",
-                "" if eng == "local" else "pip install faster-whisper, then restart JARVIS")
+        if eng == "loading":           # run on its own, nothing has loaded the model; that's not a fault
+            rep.add(INFO, "Speech recognition", f"on this PC ({STT_MODEL}), " +
+                    ("still loading" if rep.live else "loaded when JARVIS runs"))
+        else:
+            rep.add(OK if eng == "local" else WARN, "Speech recognition",
+                    f"on this PC ({STT_MODEL})" if eng == "local" else
+                    f"{eng} — local model not loaded, using Google",
+                    "" if eng == "local" else "pip install faster-whisper, then restart JARVIS")
     except Exception as e:
         rep.add(WARN, "Speech recognition", f"check failed ({type(e).__name__})")
     try:
@@ -468,6 +478,21 @@ def _check_services(rep: Report) -> None:
                 f"{len(custom)} custom mode(s)" + (f": {', '.join(custom)}" if custom else ""))
     except Exception as e:
         rep.add(WARN, "Custom modes", f"check failed ({type(e).__name__})")
+    try:
+        import offline_voice
+        have = [n.title() for n in offline_voice.VOICES if offline_voice.ready(n)]
+        rep.add(OK if have else INFO, "Offline voice", f"{', '.join(have)} ready, speaking with: {offline_voice.choice()}"
+                if have else "none — Windows' own voice is the fallback",
+                "" if have else "Say “use the George voice”")
+    except Exception as e:
+        rep.add(WARN, "Offline voice", f"check failed ({type(e).__name__})")
+    try:
+        from handlers import phone
+        rep.add(INFO, "Phone reminders", "on (ntfy)" if phone.enabled() else "off — say “send reminders to my phone”")
+    except Exception as e:
+        rep.add(WARN, "Phone reminders", f"check failed ({type(e).__name__})")
+    from config import TMDB_API_KEY
+    rep.add(INFO, "Movies (TMDB)", "key set" if TMDB_API_KEY else "no TMDB_API_KEY in local_secrets.py (optional)")
     rep.add(OK if DISCORD_CLIENT_ID else WARN, "Discord",
             ("credentials set" + (", authorised" if os.path.exists(DISCORD_TOKEN_CACHE) else
                                   ", not yet authorised")) if DISCORD_CLIENT_ID
@@ -507,7 +532,7 @@ def _check_runtime(rep: Report) -> None:
     for tname, what in (("listen-watchdog", "Voice listener"), ("tts-worker", "Voice output worker"),
                         ("discord-presence", "Discord call detector"), ("game-watch", "Game detector"),
                         ("clipboard-watch", "Clipboard history"), ("schedule-watch", "Scheduled commands"),
-                        ("f1-watch", "F1 session alerts"), ("prayer-watch", "Prayer reminders"), ("session-watch", "Last-session tracking"),
+                        ("f1-watch", "F1 session alerts"), ("deal-watch", "Game sale watch"), ("prayer-watch", "Prayer reminders"), ("session-watch", "Last-session tracking"),
                         ("screen-time", "Screen time"),
                         ("message-watch", "New-message watch")):
         alive = tname in names and names[tname].is_alive()

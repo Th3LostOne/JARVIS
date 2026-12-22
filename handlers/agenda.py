@@ -394,6 +394,8 @@ def _deadline_loop() -> None:
     while True:
         try:
             for line in check_deadline_alerts():
+                from handlers.phone import push      # lazy
+                push("deadline", "Due soon", line.removeprefix("Heads up: "))
                 if not state.say_or_hold(line):
                     speak(line)
         except Exception as e:

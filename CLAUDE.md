@@ -16,8 +16,10 @@ Run with: `py -3.10 jarvis.py`
 - **Spotify:** `spotipy` (OAuth2 PKCE)
 - **Discord:** `pypresence` (Rich Presence / voice channel join)
 - **System control:** `pycaw` (volume), `screen-brightness-control` (DDC/CI brightness), `pyperclip`; `nircmd` is only a fallback
-- **Free web APIs (no key):** Open-Meteo, Frankfurter, CoinGecko, Yahoo Finance (unofficial), Jolpica F1, MyMemory, ipinfo.io
+- **Offline voices:** `sherpa-onnx==1.13.8` (pinned: 2.x can't phonemize) running Kokoro ("George") / Piper ("Alan")
+- **Free web APIs (no key):** Epic free games (unofficial), CheapShark + Steam prices, TVmaze, LRCLIB, AlQuran Cloud, CISA KEV, NVD, ntfy, Open-Meteo, Frankfurter, CoinGecko, Yahoo Finance (unofficial), Jolpica F1, MyMemory, ipinfo.io
 - **Optional keyed API:** Wolfram|Alpha (`WOLFRAM_APP_ID`) — factual questions before Ollama;
+  TMDB movies (`TMDB_API_KEY`, attribution text required);
   Transit app / Google Routes (`TRANSIT_API_KEY`, `GOOGLE_MAPS_API_KEY`, `BUS_HOME`) — bus times
 - **Documents:** `pypdf` (PDF text for "summarise"); Word/PowerPoint are read from their XML, no package
 - **Deps note:** `numpy<2.0` required — PyTorch 2.2.2 crashes on numpy 2.x
@@ -40,6 +42,7 @@ Jarvis/
 ├── config.py              # ALL constants: APP_MAP, SEQUENCES, SITE_MAP, paths
 ├── local_secrets.py       # Spotify/Discord client IDs + secrets (gitignored; env vars override)
 ├── state.py               # Shared mutable globals (convo, speaking flags, shutdown_flag)
+├── offline_voice.py       # George/Alan voices on this PC: install() (SHA-256 checked), make(text) → WAV, choice()
 ├── tts.py                 # speak(), _stop_tts(), TTS worker thread, quip lists, cache
 ├── intent_parser.py       # parse_intent(text) → (intent, *args) — pure function
 ├── hud_bridge.py          # JARVIS ↔ Command Center IPC: open/close HUD, publish live status
@@ -66,6 +69,12 @@ Jarvis/
 │   │                      #   reminders ("prayer-watch" thread, .prayer_alerts.json)
 │   ├── session.py         # "where did I leave off": session-watch thread saves open apps + recent docs
 │   │                      #   (session.json → last_session.json on a new boot / 3 h gap); yes = reopen
+│   ├── deals.py           # Epic free games, "is X on sale", sale watch list ("deal-watch" thread, game_sales.json)
+│   ├── lookups.py         # service status pages, next episode (TVmaze), movies (TMDB), security holes (KEV/NVD)
+│   ├── quran.py           # verses by surah/ayah, verse of the day (AlQuran Cloud; read verbatim, never via the AI)
+│   ├── lyrics.py          # synced lyrics card following Spotify ("lyrics" thread, LRCLIB)
+│   ├── phone.py           # reminders to the phone via ntfy: push(kind, title, text); opt-in, random topic
+│   ├── voice.py           # "use the George voice", "let me hear the voices"
 │   ├── packages.py        # "track my package": tracking number (said / clipboard) → carrier page (packages.json)
 │   ├── info.py            # live info via free APIs: weather, currency, crypto, stocks,
 │   │                      #   F1 data, translate, morning briefing
@@ -167,6 +176,12 @@ OneDrive-synced repo — never build a runtime path from `BASE_DIR`:
 ├── file_pins.json         # "make that my main resume": name → the file that comes first
 ├── session.json, last_session.json   # open apps + Recent-folder document shortcuts (session.py)
 ├── packages.json          # last 10 tracking numbers + carrier (no names/addresses)
+├── game_sales.json        # games being watched for a sale
+├── kev.json               # CISA's exploited-holes list, kept 3 h
+├── phone.json             # phone reminders on/off + the ntfy topic (treat as a password: never log or commit it)
+├── focus_log.json         # study rounds finished per day (weekly recap)
+├── iracing_stats.json     # last seen iRating/licence per category + race results
+├── voice.json, voices/    # chosen voice + downloaded offline voices (~400 MB)
 ├── athan.mp3, athan_fajr.mp3         # optional, user-supplied athan recordings (prayer.athan_file)
 ```
 
@@ -229,8 +244,9 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **Intent matching is whole-word**: use `_has_any()` / `_verb_then_app()` in `intent_parser.py`, never bare `"x" in t` for short words (substring matching made "shut down discord" power off the PC). Power intents (`shutdown`/`restart`/`sleep`) must `fullmatch`, and the fuzzy fallback never returns them (`_FUZZY_BLOCKED`: "start" once meant "restart").
 - **Tests**: run `py -3.10 -m unittest discover tests` after any parser/handler change. Add a case to `tests/test_jarvis.py` for every new intent (and a `TO_AI` case for phrases it must *not* steal).
 - **AI command routing**: phrases the parser misses go to Ollama with the whole `command_catalog` in the system prompt; it may answer `CMD: <catalog phrase>`, which is re-parsed and dispatched. Intents in `ai_handler.ROUTE_BLOCKED` (power, recycle bin, send) are never run this way. The AI also scrubs Marvel role-play from replies (`_strip_lore`).
-  `route_plausible()` runs a routed command if it shares a word with what was said, or if the request
-  had 3+ content words and the intent isn't a known fallback pick (`_ROUTE_SUSPECT`: HUD, card, stop…).
+  `route_plausible()` runs a routed command if it shares a word with what was said
+  (sharing only "open"/"show"/"file"/"folder", `_ROUTE_GENERIC`, doesn't count: that opened Downloads for "open folder")
+  or if the request had 3+ content words and the intent isn't a known fallback pick (`_ROUTE_SUSPECT`: HUD, card, stop…).
   Routing calls use `OLLAMA_ROUTE_TEMPERATURE`. Benchmark models with phrases that reach the AI
   (`parse_intent(p)[0] == "ai"`), never ones the parser already handles: `py -3.10 tools/ai_bench.py <model>`.
 - **Wolfram vs. routed lookups**: Wolfram (`/v1/spoken`, `WOLFRAM_APP_ID`) runs beside Ollama for factual
@@ -277,9 +293,11 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
   captions. The globe dims (`CommandCenter.dim`) while a card is up. Both sides write IPC files with
   `paths.write_atomic`, which retries: `os.replace` fails on Windows while the other process is reading the file.
 - **HUD full screen** is native (strip WS_CAPTION, SetWindowPos to the monitor rect). Tk 8.6's `-fullscreen` always fills the *primary* monitor. Target monitor = EDID code in `hud_app.TARGET_MONITOR_IDS` (HP = `HPN`/`HWP`).
+- **Notification name**: `tray.name_app()` registers `Jarvis.Assistant` → "JARVIS" under
+  `HKCU\Software\Classes\AppUserModelId`, before the tray icon exists; without it pop-ups say "Python".
 - **Crash handling** lives in `logging_config.py`: `threading.excepthook` + `sys.excepthook` log CRITICAL with traceback → `_CrashReportHandler` writes `crash_reports/`. `recent_problems()` is an in-memory WARNING+ buffer (diagnostics reads that, never `jarvis.log`). Deliberate exits must call `end_session()` first, or the next start reports a crash.
 - **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`, `game-watch`, `deadline-watch`, `clipboard-watch`,
-  `schedule-watch`, `f1-watch`, `prayer-watch`, `session-watch`, `screen-time`, `message-watch`).
+  `schedule-watch`, `f1-watch`, `deal-watch`, `prayer-watch`, `session-watch`, `screen-time`, `message-watch`).
 - **Screen-first answers**: handlers answer with `tts.show_or_say(text, card)` — a Command Center card when
   the HUD is visible (or `state.quiet_mode`, which opens it; never while a game runs), else spoken. Card schema
   is in `hud_bridge.show_card` (rows, sections, colours, `{"until": epoch}` live countdowns); display time is
@@ -312,7 +330,8 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
   Only "my/our (home) postal code|address" — "ip address" / "email address" must not match.
 - **Claude Code** (`claude_code`, `apps.handle_claude_code`): Windows Terminal `-d BASE_DIR` running the
   full path of `claude.exe`. Bare "open claude" stays the claude.ai site; "cloud code" (STT) counts.
-- **Wake word** matching is whole-word over `config.WAKE_ALIASES` (common STT mishearings) via `voice_listener._wake_command()`.
+- **Wake word** matching is whole-word over `config.WAKE_ALIASES` (common STT mishearings) via `voice_listener._wake_command()`. It keeps "jarvis" when it's the object ("open jarvis folder", `_OBJECT_AFTER_RX`).
+- **Local secrets** (`open_secrets`) opens in Notepad. Script files are never `os.startfile`d: Windows would run them (`files._SCRIPT_EXT`).
 - **Discord messages** drive the desktop app (no user-account API; never use a user token — against Discord ToS). Send only if the window title still matches the chat the draft was typed into. `send_pending` dispatches on `pending_message["app"]`.
 - **Messaging apps need the foreground**: WhatsApp Desktop (WinUI + WebView2) and Discord ignore UIA `SetValue` and posted key messages while in the background (tested). Wrap typing in `winfocus.borrowed(hwnd)` so focus returns to the user's window/game. A true background path needs `--remote-debugging-port` on those apps, which exposes the logged-in session to any local process — not done without the user's say-so.
 - **Reading messages** ("any new messages") uses only the Windows notification database, opened
@@ -367,6 +386,27 @@ Never read or modify these — they are runtime-generated (in `%LOCALAPPDATA%\JA
 
 ---
 
+## Round 6 notes (deals, lookups, Quran, lyrics, phone, voices)
+
+- **Parser**: `_ROUND6` is a table of (pattern, → intent) run early in `parse_intent`; all fullmatch. "movie" must be
+  said for a movie, "ayah"/"surah"/an al- name for the Quran, so ordinary questions still reach the AI.
+- **Phone** (`phone.push`): called from `transit._ring` / `_bus_update`, `agenda._deadline_loop` and `prayer._announce`,
+  there *before* the idle check, since being away from the PC is when the phone matters. Not hooked into `state.notify`
+  (breaks and other pop-ups would go too). ntfy topics are readable by anyone who knows the name. `phone` is in `ROUTE_BLOCKED`.
+- **Prices**: Steam's own price in `HOME_COUNTRY` when the game is on Steam, else CheapShark (US dollars, 25 %+ only,
+  because key shops are always a bit off). A watched game is announced once, then dropped.
+- **Quran**: translation only. Tk lays right-to-left words out left to right, which scrambles Arabic. Don't add it to a card.
+- **AI prompt size**: the model runs with a 4,096-token context. `_command_list` cuts each description to its first part
+  (3,557 tokens; the full list was 4,350 and got truncated). A test caps the length. A bigger `num_ctx` costs VRAM (8192: +0.7 GB).
+- **Lecture quiz**: questions are kept only if their answer is in the notes; answers are compared locally first, and the AI only
+  judges other wordings. A number in the answer must match exactly. While it runs, any phrase that isn't a command is an answer.
+- **iRacing ratings/results** come from the sim's own feed (`racing.note_stats`), saved while you drive. iRacing's web API needs an
+  OAuth client and new ones are paused (checked 2026-12-22), so older results aren't available.
+- **Offline voice** order: chosen voice → edge-tts → `offline_voice.best()` → pyttsx3. Offline audio is never cached or prefetched.
+- **Focus nudge**: `_Nudger` runs only in "Focus" rounds (`state.focus_session` stays True in breaks), once per round.
+
+---
+
 ## Round 4 notes (lectures, dictation, schedules, network, downloads, screen time, files)
 
 - **Scheduled commands** run through `process_command()` and must not open the follow-up window
@@ -379,7 +419,7 @@ Never read or modify these — they are runtime-generated (in `%LOCALAPPDATA%\JA
   little slower while a lecture is being transcribed. Loopback delivers no frames during silence — poll
   `get_read_available()`, never block on `read()`. "stop recording" goes to the lecture when one is recording.
 - **Prayer reminders** (`handlers/prayer.py`): times are computed offline (PrayTimes.org formulas; the test
-  pins Toronto against api.aladhan.com). Spoken when a prayer begins (≤10 min late, once per day per prayer),
+  pins Toronto against api.aladhan.com). Spoken, with a pop-up unless a game is running, when a prayer begins (≤10 min late, once per day per prayer),
   optional heads-up `PRAYER_REMIND_BEFORE`; skipped when idle 15 min (not during games: a wheel/controller doesn't count as input), spoken mid-game
   with the music paused (`PRAYER_IN_GAMES`; False = held as "Asr began at …" until the game ends).
   Dhuhr on Friday is spoken as Jumu'ah. `PRAYER_LOCATION` / `PRAYER_OFFSETS` come from `local_secrets.py`

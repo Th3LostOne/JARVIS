@@ -9,16 +9,21 @@ Telemetry: iRacing's shared-memory feed via pyirsdk (local, no network). While
 the sim runs a sampler records fuel at every lap line, so "how much fuel" can
 say how many laps it's good for.
 """
+import datetime
+import json
 import logging
+import re
 import statistics
 import threading
+import time
 
 import state
 from config import (
     APP_MAP, RACE_AUTO_SETUP, RACE_COMPANIONS, RACE_DISCORD_VOLUME, RACE_PARTY_MODE,
     RACE_PLAYLIST,
 )
-from tts import speak
+from paths import data, write_atomic
+from tts import speak, show_or_say
 
 log = logging.getLogger("JARVIS")
 
@@ -147,6 +152,7 @@ class _Telemetry:
         self._lap_fuel = None
         self._stop = threading.Event()
         self._thread = None
+        self._stats_at = 0.0
 
     def connect(self) -> bool:
         with self.lock:
@@ -202,6 +208,9 @@ class _Telemetry:
             self.ir = None
 
     def _sample(self) -> None:
+        if time.time() - self._stats_at > 10:
+            self._stats_at = time.time()
+            note_stats(self.get)
         lap, fuel = self.get("LapCompleted"), self.get("FuelLevel")
         if lap is None or fuel is None:
             return
@@ -368,3 +377,95 @@ def handle_race_setup(on: bool) -> None:
         threading.Thread(target=apply_setup, daemon=True, name="race-setup").start()
     else:
         restore_setup()
+
+
+# ── iRating, safety rating and race results ───────────────────────────────────
+# iRacing's web API needs an OAuth client, and iRacing has paused giving those out. The sim's
+# own feed has your rating and licence though, so they're saved whenever you drive, and
+# race results are kept from now on (RACES_KEPT).
+STATS_FILE = data("iracing_stats.json")
+RACES_KEPT = 50
+_CHECKERED = 5                       # SessionState: 5 = checkered flag, 6 = cool down
+
+
+def _stats() -> dict:
+    try:
+        with open(STATS_FILE, encoding="utf-8") as f:
+            st = json.load(f)
+        return st if isinstance(st, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def note_stats(get) -> None:
+    """Save your rating, licence and (once the flag falls) race result. `get` reads the sim's feed."""
+    info, week = get("DriverInfo") or {}, get("WeekendInfo") or {}
+    me = info.get("DriverCarIdx")
+    mine = next((d for d in info.get("Drivers") or [] if d.get("CarIdx") == me), None)
+    if me is None or not mine:
+        return
+    st = _stats()
+    before = json.dumps(st, sort_keys=True)
+    cat = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(week.get("Category") or "Road")).lower()
+    rating, lic = int(mine.get("IRating") or 0), str(mine.get("LicString") or "").strip()
+    if rating > 1:                                   # 0/1 = offline or not rated yet
+        old = st.setdefault("ratings", {}).get(cat, {})
+        new = {"irating": rating, "licence": lic}
+        if {k: old.get(k) for k in new} != new:
+            st["ratings"][cat] = {**new, "was": old.get("irating"), "at": time.time()}
+        st["last"] = cat
+    race = _race_result(get, me, week)
+    if race:
+        st["races"] = ([r for r in st.get("races", []) if r["id"] != race["id"]] + [race])[-RACES_KEPT:]
+    if json.dumps(st, sort_keys=True) != before:
+        write_atomic(STATS_FILE, json.dumps(st))
+
+
+def _race_result(get, me: int, week: dict) -> dict | None:
+    num = get("SessionNum")
+    sessions = (get("SessionInfo") or {}).get("Sessions") or []
+    if num is None or num >= len(sessions) or (get("SessionState") or 0) < _CHECKERED:
+        return None
+    sess = sessions[num]
+    if str(sess.get("SessionType", "")).lower() != "race":
+        return None
+    res = next((p for p in sess.get("ResultsPositions") or [] if p.get("CarIdx") == me), None)
+    if not res:
+        return None
+    track = str(week.get("TrackDisplayName") or "")
+    return {"id": f"{week.get('SubSessionID') or time.strftime('%Y-%m-%d')}/{track}/{num}", "track": track,
+            "pos": res.get("Position"), "of": len(sess["ResultsPositions"]), "inc": res.get("Incidents"),
+            "best": res.get("FastestTime"), "at": time.time()}
+
+
+def handle_race_stats(what: str) -> None:
+    st = _stats()
+    if what == "results":
+        races = st.get("races") or []
+        if not races:
+            speak("I haven't saved a race yet. I keep each result from now on, while I'm running.")
+            return
+        r = races[-1]
+        when = datetime.date.fromtimestamp(r["at"])
+        days = (datetime.date.today() - when).days
+        day = "today" if days == 0 else "yesterday" if days == 1 else f"on {when:%A}" if days < 7 else f"on {when:%B} {when.day}"
+        text = f"Your last race was {day} at {r['track']}: P{r['pos']} of {r['of']}"
+        text += f", with {r['inc']} incident point{'s' * (r['inc'] != 1)}." if r.get("inc") is not None else "."
+        show_or_say(text, {"title": "RACE RESULTS", "subtitle": "SAVED BY JARVIS", "text": text, "rows": [
+            [x["track"], f"P{x['pos']}/{x['of']}", f"{x['inc']}x" if x.get("inc") is not None else ""]
+            for x in reversed(races[-10:])], "cols": [[0.0, "w"], [0.8, "e"], [1.0, "e"]]})
+        return
+    cat = st.get("last")
+    r = (st.get("ratings") or {}).get(cat)
+    if not r:
+        speak("I haven't seen your iRacing ratings yet. I'll pick them up next time you join a session.")
+        return
+    if what == "irating":
+        change = r["irating"] - r["was"] if r.get("was") else 0
+        text = f"Your {cat} iRating was {r['irating']:,} when you last joined a session"
+        text += f", {'up' if change > 0 else 'down'} {abs(change)} on the time before." if change else "."
+    else:
+        text = f"Your {cat} licence is {r['licence']}, from your last session." if r["licence"] else "I couldn't see your licence."
+    show_or_say(text, {"title": "IRACING", "subtitle": "FROM YOUR LAST SESSION", "text": text, "rows": [
+        [c.title(), v["licence"], f"{v['irating']:,}"] for c, v in st["ratings"].items()],
+        "cols": [[0.0, "w"], [0.7, "e"], [1.0, "e"]]})

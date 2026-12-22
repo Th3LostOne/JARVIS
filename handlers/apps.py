@@ -431,6 +431,9 @@ def handle_web_search(query: str, site: str | None = None) -> None:
 
 
 def handle_open_folder(folder_name: str) -> None:
+    if not folder_name:
+        speak("Which folder? Say open downloads, open documents, or open the Jarvis folder.")
+        return
     path = FOLDER_MAP.get(folder_name)
     if path and os.path.exists(path):
         speak(_q(_QUIPS_LAUNCH))

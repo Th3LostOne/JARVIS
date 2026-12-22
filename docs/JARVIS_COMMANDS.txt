@@ -420,8 +420,8 @@
   "when's the next prayer"      Next prayer + how long until it
   "when is asr" / "what time is maghrib" / "what time is fajr tomorrow"
   "when is jummah"              Friday's Dhuhr time
-  "turn on prayer reminders"    Spoken athan reminder at each prayer time
-  "turn off prayer reminders"   (spoken during games too; skipped if the PC is idle)
+  "turn on prayer reminders"    Spoken athan reminder + pop-up at each prayer time
+  "turn off prayer reminders"   (voice only during games; skipped if the PC is idle)
   "how long till isha" / "time left for asr" / "has maghrib started"
   "pause music at prayer time"  Spotify pauses when a prayer begins — videos keep playing,
   "don't pause music at prayer time"   music starts again 10 min later (PRAYER_RESUME_MINUTES)
@@ -1154,6 +1154,57 @@
   "open it" / "show it in the folder"
   "summarise it"                     AI summary: PDF, Word, PowerPoint, text
   "summarise my latest download"
+
+════════════════════════════════════════════════════════════════════
+  GAMES, SHOWS, LOOKUPS
+════════════════════════════════════════════════════════════════════
+
+  "what games are free this week"    Epic's free games, now and next
+  "is hades on sale"                 Steam price in Canadian dollars
+  "tell me when hades goes on sale"  Checked every few hours, said once
+  "what games are you watching"      "stop watching hades for a sale"
+  "when's the next episode of severance"
+  "is discord down"                  Also GitHub, Reddit, Epic, ChatGPT, Claude,
+                                     Cloudflare, Zoom, Dropbox
+  "any big security holes today"     Holes being used in attacks (or "this week")
+  "look up CVE 2021 44228"
+  "what movies are out"              "tell me about the movie dune"
+                                     Needs a free TMDB key (TMDB_API_KEY in
+                                     local_secrets.py). This product uses the TMDB API
+                                     but is not endorsed or certified by TMDB.
+
+  "verse of the day"                 A Quran verse, in English
+  "read me ayah 255 of al baqarah"   "read surah al ikhlas", "ayat al kursi",
+                                     "read verses 1 to 5 of surah al kahf"
+
+  "show me the lyrics"               Spotify's song on the Command Center, in time.
+                                     "hide the lyrics"
+
+════════════════════════════════════════════════════════════════════
+  PHONE, STUDY, YOUR WEEK, VOICES
+════════════════════════════════════════════════════════════════════
+
+  "open local secrets"               The file for your keys and private settings, in
+                                     Notepad. Restart JARVIS after saving it.
+
+  "send reminders to my phone"       Time to leave, prayers and deadlines, through the
+                                     free ntfy app. Follow the card on screen once.
+                                     Anyone with the topic name can read them, so keep
+                                     it private. Only while this PC is on.
+  "test my phone"                    "stop sending reminders to my phone"
+
+  "quiz me on my lecture"            Questions from your newest lecture notes
+                                     (also "make flashcards"). "skip", "stop the quiz"
+  Focus mode                         One gentle reminder per study round if a game or
+                                     YouTube stays open. Never during a break.
+  "weekly recap"                     Screen time, study rounds, what was due, what's next
+
+  "what's my irating"                From your last iRacing session; "my safety rating"
+  "how did my last race go"          Results saved while JARVIS is running
+
+  "let me hear the voices"           Ryan (online), George and Alan (on this PC)
+  "use the george voice"             "use the alan voice", "use the online voice"
+                                     If the internet drops, George takes over by itself.
 
   "turn on f1 alerts"                Heads-up 15 min before every session
   "turn off f1 alerts"               (skipped if you're away from the PC)

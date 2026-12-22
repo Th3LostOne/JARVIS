@@ -831,11 +831,17 @@ def _leave_due(timer) -> None:
               + (" You'll have to hurry." if bus["time"] - now < walk_seconds(bus) - 60 else ""))
 
 
+def _to_phone(title: str, text: str, urgent: bool = False) -> None:
+    from handlers.phone import push                  # lazy
+    push("bus", title, text, urgent)
+
+
 def _bus_update(text: str) -> None:
     """The bus moved: spoken, mid-game too (Windows may not be showing notifications)."""
     import state
     log.info(f"\U0001f68c {text}")
     state.notify("Bus update", text.removeprefix("Bus update: "))
+    _to_phone("Bus update", text.removeprefix("Bus update: "))
     speak(text)
 
 
@@ -844,6 +850,7 @@ def _ring(text: str) -> None:
     import state
     log.info(f"\U0001f68c {text}")
     state.notify("Time to leave", text.removeprefix("Time to leave. "))
+    _to_phone("Time to leave", text.removeprefix("Time to leave. "), urgent=True)
     _chime()
     speak(text)
 

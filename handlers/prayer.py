@@ -223,11 +223,15 @@ def due_alerts(times: dict, now: datetime.datetime, said: list, before: int,
 
 
 def _announce(st: dict, msg: str, held: str | None, prayer: str = "") -> None:
-    """Say one due alert. Mid-game it is still spoken and the music paused (PRAYER_IN_GAMES),
+    """Say one due alert, with a pop-up when a prayer begins (not in games). Mid-game it is still spoken and the music paused (PRAYER_IN_GAMES),
     or held until the game ends."""
     import config
     import state
     from handlers.screentime import _idle_seconds    # lazy
+    from handlers.phone import push
+    # before the idle check: away from the PC is when the phone matters
+    title, _, rest = msg.partition(". ")
+    push("prayer", title.rstrip("."), f"{held or ''} {rest}".strip() or msg)
     # a wheel/controller isn't Windows input: mid-game the PC only looks idle
     if not state.game_active and _idle_seconds() > 900:
         log.info(f"Prayer reminder skipped (PC idle): {msg}")
@@ -243,6 +247,9 @@ def _announce(st: dict, msg: str, held: str | None, prayer: str = "") -> None:
     if paused:
         msg += (f" I've paused your music, and I'll start it again in {resume_in} minutes." if resume_in
                 else " I've paused your music. Say resume when you're done.")
+    if held and not state.game_active:           # a prayer began: a pop-up too, but never over a game
+        title, _, rest = msg.partition(". ")
+        state.notify(title.rstrip("."), f"{held} {rest}".strip())
     speak(msg)
     athan = athan_file(prayer) if held and st.get("athan", True) and not state.game_active else None
     if athan:

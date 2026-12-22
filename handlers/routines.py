@@ -106,6 +106,63 @@ def handle_daily_recap() -> None:
     speak(" ".join(parts) if parts else "Not much to report today.")
 
 
+def _names(evs: list, limit: int = 2) -> str:
+    """The first few titles, cut at about 45 characters (course feeds have very long ones)."""
+    import textwrap
+    from wording import join_and
+    names = [textwrap.shorten(e["title"], 46, placeholder="").rstrip(" -,(") for e in evs[:limit]]
+    return join_and(names + [f"{len(evs) - limit} more"] if len(evs) > limit else names)
+
+
+def _week_screen() -> tuple | None:
+    from handlers.screentime import totals, spoken_time, _short
+    t = totals("week")
+    total = sum(t.values())
+    if total < 600:
+        return None
+    top = list(t.items())[:5]
+    return (f"This week you were on the PC for {spoken_time(total)}, mostly in {top[0][0]}.",
+            {"heading": "SCREEN TIME", "right": _short(total), "rows": [[n, _short(s)] for n, s in top]})
+
+
+def _week_focus() -> tuple | None:
+    import datetime
+    from handlers.timers import focus_days
+    since = (datetime.date.today() - datetime.timedelta(days=6)).isoformat()
+    n = sum(v for d, v in focus_days().items() if d >= since)
+    return (f"You finished {n} study round{'s' * (n != 1)}.",
+            {"heading": "STUDY ROUNDS", "right": str(n)}) if n else None
+
+
+def _week_due(ahead: bool) -> tuple | None:
+    """What was due in the last 7 days / what's due in the next 7. (Nothing says if it was handed in.)"""
+    import datetime
+    from handlers.agenda import deadlines_configured, deadlines_between, _due_when
+    if not deadlines_configured():
+        return None
+    now = datetime.datetime.now().astimezone()
+    week = datetime.timedelta(days=7)
+    evs = deadlines_between(now, now + week) if ahead else deadlines_between(now - week, now)
+    if not evs:
+        return ("Nothing's due in the next week.", {"heading": "DUE NEXT", "right": "nothing"}) if ahead else None
+    if ahead:
+        return (f"Due in the next week: {_names(evs)}.",
+                {"heading": "DUE NEXT", "right": str(len(evs)),
+                 "rows": [[e["title"], _due_when(e, now)] for e in evs[:6]]})
+    return (f"{_names(evs)} {'was' if len(evs) == 1 else 'were'} due.",
+            {"heading": "WAS DUE", "right": str(len(evs)), "rows": [[e["title"], f"{e['start']:%A}"] for e in evs[:5]]})
+
+
+def handle_weekly_recap() -> None:
+    from tts import show_or_say
+    parts = [p for p in (_safe(_week_screen), _safe(_week_focus), _safe(_week_due, False), _safe(_week_due, True)) if p]
+    if not parts:
+        speak("Not much to report this week.")
+        return
+    text = " ".join(p[0] for p in parts)
+    show_or_say(text, {"title": "YOUR WEEK", "subtitle": "LAST 7 DAYS", "text": text, "sections": [p[1] for p in parts]})
+
+
 def handle_goodnight() -> None:
     """Pause music, recap the day (screen time, tomorrow, Fajr), mention the alarm and weather, lock the PC."""
     # Lazy imports keep handlers decoupled at import time (CLAUDE.md).

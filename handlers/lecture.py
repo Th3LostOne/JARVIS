@@ -140,6 +140,17 @@ def write_notes(started: datetime.datetime, minutes: int, segs: list, summary: s
     return path
 
 
+def latest_notes() -> str | None:
+    """The newest lecture notes file, or None."""
+    if last_notes and os.path.exists(last_notes):
+        return last_notes
+    try:
+        files = sorted(f for f in os.listdir(LECTURE_DIR) if f.endswith(".md"))
+    except OSError:
+        return None
+    return os.path.join(LECTURE_DIR, files[-1]) if files else None
+
+
 def _finish(rec: dict) -> None:
     global last_notes, transcribing
     transcribing = True
@@ -218,13 +229,7 @@ def handle_lecture(action: str, source: str = "pc") -> None:
             speak("I'm not recording.")
         return
     if action == "open":
-        path = last_notes
-        if not path or not os.path.exists(path):
-            try:
-                files = sorted(f for f in os.listdir(LECTURE_DIR) if f.endswith(".md"))
-                path = os.path.join(LECTURE_DIR, files[-1]) if files else None
-            except OSError:
-                path = None
+        path = latest_notes()
         if not path:
             speak("You don't have any lecture notes yet.")
             return

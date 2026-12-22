@@ -57,6 +57,7 @@ PACKAGES = [
     ("uiautomation",      "uiautomation       —  WhatsApp messages to saved contacts"),
     ("icalendar",         "icalendar          —  calendar"),
     ("recurring-ical-events", "recurring-ical-events  —  repeating calendar events"),
+    ("sherpa-onnx==1.13.8", "sherpa-onnx        —  offline voices (George, Alan)"),
     ("pyirsdk",           "pyirsdk            —  live iRacing info (position, fuel, gaps)"),
     ("youtube-transcript-api", "youtube-transcript-api  —  \"summarize this video\""),
     ("winrt-runtime",     "winrt-runtime      —  Windows OCR (read text on screen)"),

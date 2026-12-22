@@ -26,7 +26,8 @@ def mock_timer(delay):
 
 
 def setUpModule():
-    """The user's real bus routes must neither affect the tests nor be overwritten by them."""
+    """The user's real bus routes, study rounds and settings must neither affect the tests nor be
+    overwritten by them."""
     import tempfile
     import handlers.transit as tr
     tmp = tempfile.TemporaryDirectory()
@@ -34,6 +35,13 @@ def setUpModule():
     tr._KNOWN_FILE = os.path.join(tmp.name, "known.json")
     tr._known.clear()
     tr.BUS_USUAL = ""
+    import offline_voice
+    from handlers import deals, phone, racing, timers
+    timers._FOCUS_LOG = os.path.join(tmp.name, "focus.json")
+    deals.WATCH_FILE = os.path.join(tmp.name, "sales.json")
+    phone.FILE = os.path.join(tmp.name, "phone.json")
+    racing.STATS_FILE = os.path.join(tmp.name, "stats.json")
+    offline_voice._CHOICE = os.path.join(tmp.name, "voice.json")
 
 
 class PowerSafety(unittest.TestCase):
@@ -1832,6 +1840,25 @@ class PrayerTimes(unittest.TestCase):
             hold.assert_called_once_with("Isha began at 5:52 PM.")
             self.assertEqual(len(said), 1)
 
+    def test_popup_when_a_prayer_begins_but_not_in_games(self):
+        from unittest import mock
+        import handlers.prayer as pr
+        import handlers.screentime as scr
+        import state
+        with mock.patch.object(pr, "speak") as say, mock.patch.object(pr, "athan_file", return_value=None), \
+                mock.patch.object(pr, "_pause_music", return_value=False), mock.patch.object(scr, "_idle_seconds", return_value=0), \
+                mock.patch.object(state, "notify") as popup:
+            with mock.patch.object(state, "game_active", None):
+                pr._announce({}, "It's time for Asr.", "Asr began at 2:05 PM.")
+                popup.assert_called_once_with("It's time for Asr", "Asr began at 2:05 PM.")
+                pr._announce({}, "It's time for Fajr. Sunrise is at 7:40 AM.", "Fajr began at 6:00 AM.")
+                popup.assert_called_with("It's time for Fajr", "Fajr began at 6:00 AM. Sunrise is at 7:40 AM.")
+                pr._announce({}, "Asr is in 10 minutes.", None)                 # a heads-up is only spoken
+                self.assertEqual((popup.call_count, say.call_count), (2, 3))
+            with mock.patch.object(state, "game_active", "iracing"):
+                pr._announce({}, "It's time for Isha.", "Isha began at 5:52 PM.")
+            self.assertEqual((popup.call_count, say.call_count), (2, 4))        # in a game: voice only
+
     def test_pause_music_only_when_spotify_plays(self):
         from unittest import mock
         import handlers.media as media
@@ -3307,6 +3334,20 @@ class HomeAddressClaudeAndBoot(unittest.TestCase):
 
 
 class TrayPicture(unittest.TestCase):
+    def test_notifications_are_named_jarvis(self):
+        import ctypes
+        import winreg
+        from unittest import mock
+        import tray
+        with mock.patch.object(winreg, "CreateKey") as key, mock.patch.object(winreg, "SetValueEx") as put, \
+                mock.patch.object(ctypes.windll.shell32, "SetCurrentProcessExplicitAppUserModelID") as set_id:
+            tray.name_app()
+            self.assertIn(tray.APP_ID, key.call_args[0][1])
+            self.assertIn(("DisplayName", "JARVIS"), [(c[0][1], c[0][4]) for c in put.call_args_list])
+            set_id.assert_called_once_with(tray.APP_ID)
+            key.side_effect = OSError()
+            tray.name_app()                                            # no registry: still starts
+
     def test_icon_and_notification(self):
         from unittest import mock
         import tray
@@ -3442,6 +3483,382 @@ class CancelReminderAndStutter(unittest.TestCase):
             self.assertTrue(V.started_at_logon())                 # 90 s after logon
             me.create_time = lambda: 1000.0 + 3600
             self.assertFalse(V.started_at_logon())                # restarted an hour later
+
+
+class RoundSix(unittest.TestCase):
+    """Deals, lookups, Quran, lyrics, phone, lecture quiz, weekly recap, race stats, voices."""
+    ROUTES = [
+        ("what games are free this week", ("free_games",)),
+        ("what's free on epic", ("free_games",)),
+        ("tell me when hades goes on sale", ("game_sale", "watch", "hades")),
+        ("remind me when hades 2 is on sale", ("game_sale", "watch", "hades 2")),
+        ("is ori and the blind forest on sale", ("game_sale", "check", "ori and the blind forest")),
+        ("stop watching hades for a sale", ("game_sale", "stop", "hades")),
+        ("what games are you watching", ("game_sale", "list", None)),
+        ("is discord down", ("service_status", "discord")),
+        ("is epic games having issues", ("service_status", "epic games")),
+        ("when's the next episode of law and order", ("next_episode", "law and order")),
+        ("when does the next episode of the bear come out", ("next_episode", "the bear")),
+        ("what movies are out", ("movie", "playing", None)),
+        ("when does the movie dune three come out", ("movie", "info", "dune three")),
+        ("any big security holes today", ("security", "today", None)),
+        ("any big security holes this week", ("security", "week", None)),
+        ("look up cve 2021 44228", ("security", "cve", "CVE-2021-44228")),
+        ("verse of the day", ("quran", "daily")),
+        ("read me ayah 255 of al baqarah", ("quran", "verse", "al baqarah", 255, 255)),
+        ("read verses 1 to 5 of surah al kahf", ("quran", "verse", "al kahf", 1, 5)),
+        ("ayatul kursi", ("quran", "verse", "2", 255, 255)),
+        ("show me the lyrics", ("lyrics", "show")),
+        ("hide the lyrics", ("lyrics", "stop")),
+        ("send reminders to my phone", ("phone", "on")),
+        ("stop sending reminders to my phone", ("phone", "off")),
+        ("test my phone", ("phone", "test")),
+        ("weekly recap", ("weekly_recap",)),
+        ("quiz me on my lecture", ("quiz", "start", "lecture")),
+        ("quiz me", ("quiz", "start", None)),
+        ("what's my i rating", ("race_stats", "irating")),
+        ("what's my safety rating", ("race_stats", "safety")),
+        ("how did my last race go", ("race_stats", "results")),
+        ("use the offline voice", ("voice", "george")),
+        ("let me hear the voices", ("voice", "compare")),
+    ]
+    NOT_THESE = ["is discord running", "tell me when the download finishes", "when's the next race", "next episode",
+                 "play surah rahman", "read verse 3 of my poem", "is hades a good game", "what's the movie about",
+                 "movie mode", "daily recap", "find my phone", "is my internet down", "switch to headphones",
+                 "read this", "what's my best lap", "remind me to buy milk", "tell me when the internet's back"]
+
+    def test_routes(self):
+        for phrase, want in self.ROUTES:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_intent(phrase), want)
+
+    def test_near_misses_keep_their_meaning(self):
+        new = {w[0] for _, w in self.ROUTES} - {"quiz"}
+        for phrase in self.NOT_THESE:
+            with self.subTest(phrase=phrase):
+                self.assertNotIn(parse_intent(phrase)[0], new)
+
+    def test_jarvis_folder_keeps_its_name(self):
+        """"open jarvis folder" lost the wake word, became "open folder", and the AI opened Downloads."""
+        from voice_listener import _wake_command
+        for said in ("open jarvis folder", "open the jarvis folder", "jarvis open jarvis folder", "hey jarvis open the jarvis folder",
+                     "open jarvis's folder", "open jervis folder", "open jarvis files", "open jarvis file location", "jarvis folder",
+                     "show me the jarvis folder", "open jarvis project folder", "open jarvis", "jarvis open your folder",
+                     "open the file location of jarvis"):
+            self.assertEqual(parse_intent(_wake_command(said)), ("open_folder", "jarvis"), said)
+        for said, left in (("jarvis open the downloads folder", "open the downloads folder"), ("jarvis what time is it", "what time is it"),
+                           ("open spotify jarvis", "open spotify"), ("open discord jarvis please", "open discord please"),
+                           ("jarvis open my files", "open my files"), ("jarvis", ""), ("hey jarvis", ""), ("restart jarvis", "restart jarvis")):
+            self.assertEqual(_wake_command(said), left, said)
+        self.assertEqual(parse_intent("open folder"), ("open_folder", None))
+        self.assertEqual(parse_intent("open the downloads folder"), ("open_folder", "downloads"))
+
+    def test_open_my_mail_and_calendar(self):
+        self.assertEqual(parse_intent("open my mail")[:2], ("open_app", "outlook"))
+        self.assertEqual(parse_intent("open my calendar"), parse_intent("what's on my calendar today"))
+        self.assertEqual(parse_intent("open my calendar")[0], "calendar")
+
+    def test_sharing_only_open_isnt_a_match(self):
+        from handlers.ai_handler import route_plausible
+        for heard, cmd, intent, want in (("open folder", "open downloads", "open_folder", False), ("show 86", "show commands", "hud", False),
+                                         ("show me the 86", "show bus times", "bus_screen", True), ("open that spreadsheet app", "open excel", "open_app", False),
+                                         ("crank it up", "volume up", "volume", True), ("fire up discord", "open discord", "open_app", True)):
+            self.assertEqual(route_plausible(heard, cmd, intent), want, heard)
+
+    def test_open_local_secrets(self):
+        import handlers.files as f
+        from handlers.ai_handler import route_plausible
+        for p in ("open local secrets", "open local secrets file", "open the local secrets file", "open my local secrets files",
+                  "show me the local secrets file", "open local secrets dot py", "open local secret"):
+            self.assertEqual(parse_intent(p), ("open_secrets",), p)
+        self.assertEqual(parse_intent("open claude code"), ("claude_code",))
+        self.assertNotEqual(parse_intent("tell me a secret")[0], "open_secrets")
+        # what happened: the AI guessed Claude Code, and sharing "open" was enough to run it
+        for heard in ("open local secrets", "open local secrets file", "open my tax return files"):
+            self.assertFalse(route_plausible(heard, "open claude code", "claude_code"))
+        self.assertTrue(route_plausible("get claude to work on the code", "open claude code", "claude_code"))
+        with mock.patch.object(f, "speak"), mock.patch.object(f.os, "startfile") as run, mock.patch.object(f.subprocess, "Popen") as pop, \
+                mock.patch.object(f.os.path, "exists", return_value=True), mock.patch.object(f, "last_found", "C:/x/thing.py"):
+            f.handle_open_found("open")               # a script is shown, never run
+            run.assert_not_called()
+            self.assertEqual(pop.call_args[0][0][0], "notepad.exe")
+
+    def test_and_in_a_title_isnt_two_commands(self):
+        from intent_parser import split_compound
+        for p in ("tell me when law and order goes on sale", "when's the next episode of law and order"):
+            self.assertIsNone(split_compound(p))
+
+    def test_free_games_only_counts_whats_free_now(self):
+        from handlers.deals import free_games
+        now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.timezone.utc)
+
+        def offer(title, start, end, pct, key="promotionalOffers"):
+            return {"title": title, "promotions": {key: [{"promotionalOffers": [{
+                "startDate": start, "endDate": end, "discountSetting": {"discountPercentage": pct}}]}]}}
+        feed = {"data": {"Catalog": {"searchStore": {"elements": [
+            offer("Free Now", "2026-12-20T16:00:00.000Z", "2026-12-27T16:00:00.000Z", 0),
+            offer("Half Price", "2026-12-20T16:00:00.000Z", "2026-12-27T16:00:00.000Z", 50),
+            offer("Over", "2026-12-10T16:00:00.000Z", "2026-12-17T16:00:00.000Z", 0),
+            offer("Next", "2026-12-27T16:00:00.000Z", "2027-01-03T16:00:00.000Z", 0, "upcomingPromotionalOffers"),
+            {"title": "No Promo", "promotions": None}]}}}}
+        current, coming = free_games(feed, now)
+        self.assertEqual([t for t, _ in current], ["Free Now"])
+        self.assertEqual([t for t, _ in coming], ["Next"])
+
+    def test_picks_the_game_you_named(self):
+        from handlers.deals import pick_game
+        found = [{"external": n} for n in ("Portal 2", "Portal", "Hades II", "Hades", "Hades Soundtrack",
+                                           "The Witcher 3: Wild Hunt")]
+        for said, want in (("portal", "Portal"), ("portal two", "Portal 2"), ("hades 2", "Hades II"),
+                           ("hades", "Hades"), ("witcher 3", "The Witcher 3: Wild Hunt")):
+            self.assertEqual(pick_game(said, found)["external"], want)
+        self.assertIsNone(pick_game("stardew valley", found))
+
+    def test_a_sale_is_said_once_then_dropped(self):
+        import tempfile
+        import handlers.deals as d
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(d, "WATCH_FILE", os.path.join(tmp, "w.json")), \
+                mock.patch.object(d, "speak") as speak, mock.patch.object(d.time, "sleep"), \
+                mock.patch("state.notify"), mock.patch("state.game_active", None):
+            d._save([{"gameID": "1", "title": "Hades"}, {"gameID": "2", "title": "Portal"}])
+            prices = {"1": {"shop": "Steam", "now": 8.12, "was": 32.5, "off": 75, "currency": "CAD"},
+                      "2": {"shop": "Steam", "now": 12.49, "was": 12.49, "off": 0, "currency": "CAD"}}
+            with mock.patch.object(d, "price_of", side_effect=lambda g: prices[g["gameID"]]):
+                d.announce_sales(d.check_sales())
+                d.announce_sales(d.check_sales())
+            speak.assert_called_once_with("Hades is 75% off on Steam: $8.12, down from $32.50.")
+            self.assertEqual([g["title"] for g in d._load()], ["Portal"])
+
+    def test_status_and_episode_wording(self):
+        from handlers.lookups import status_text, episode_text
+        self.assertIn("looks fine", status_text("Discord", {"status": {"indicator": "none"}}))
+        bad = status_text("Discord", {"status": {"indicator": "major"}, "incidents": [
+            {"name": "Voice problems.", "status": "investigating"}]})
+        self.assertEqual(bad, "Discord is having a major outage. They're reporting: Voice problems.")
+        now = datetime.datetime(2026, 12, 22, 12).astimezone()
+        self.assertIn("no date yet", episode_text({"name": "X", "status": "Running"}, now))
+        self.assertIn("has ended", episode_text({"name": "X", "status": "Ended"}, now))
+
+    def test_movies_need_a_key_and_never_log_it(self):
+        import handlers.lookups as l
+        with mock.patch.object(l, "TMDB_API_KEY", ""), mock.patch.object(l, "speak") as speak:
+            l.handle_movie("playing")
+            self.assertIn("TMDB key", speak.call_args[0][0])
+        with mock.patch.object(l, "TMDB_API_KEY", "SECRETKEY"), mock.patch.object(l, "speak"), \
+                mock.patch.object(l, "_get", side_effect=OSError("url?api_key=SECRETKEY")), \
+                mock.patch.object(l.log, "warning") as warn:
+            l.handle_movie("playing")
+            self.assertNotIn("SECRETKEY", str(warn.call_args))
+        m = {"title": "Dune", "release_date": "2021-10-22", "vote_count": 99, "vote_average": 7.8, "overview": "A. B. C."}
+        self.assertEqual(l.movie_text(m, datetime.date(2026, 12, 22)), "Dune came out in 2021. It's rated 7.8 out of 10. A. B.")
+
+    def test_security_puts_home_software_first(self):
+        from handlers.lookups import recent_holes
+        v = [{"vendorProject": "ServiceNow", "product": "AI", "dateAdded": "2026-12-22"},
+             {"vendorProject": "Microsoft", "product": "Windows", "dateAdded": "2026-12-20"},
+             {"vendorProject": "Google", "product": "Chromium", "dateAdded": "2026-11-01"}]
+        got = recent_holes(v, datetime.date(2026, 12, 22), 7)
+        self.assertEqual([x["vendorProject"] for x in got], ["Microsoft", "ServiceNow"])
+
+    def test_surah_names_and_counts(self):
+        from handlers.quran import SURAHS, DAILY, find_surah
+        self.assertEqual((len(SURAHS), sum(int(s[1]) for s in SURAHS)), (114, 6236))
+        for said, n in (("al-baqarah", 2), ("al bakara", 2), ("yaseen", 36), ("al kahf", 18), ("qaf", 50), ("the cave", 18),
+                        ("kafiroon", 109), ("112", 112)):
+            self.assertEqual(find_surah(said), n, said)
+        for said in ("115", "weather", "bitcoin"):
+            self.assertIsNone(find_surah(said), said)
+        for ref in DAILY:
+            s, a = map(int, ref.split(":"))
+            self.assertLessEqual(a, int(SURAHS[s - 1][1]))
+
+    def test_lyrics_timing(self):
+        from handlers.lyrics import parse_lrc, line_at, lyrics_card
+        lines = parse_lrc("[ar:X]\n[00:10.50]One\n[00:20.00][01:00.00]Two\n[00:15]\n")
+        self.assertEqual(lines, [(10500, "One"), (15000, ""), (20000, "Two"), (60000, "Two")])
+        self.assertEqual([line_at(lines, ms) for ms in (0, 10500, 19999, 99999)], [-1, 0, 1, 3])
+        c = lyrics_card({"title": "T", "artist": "A"}, lines, 0)
+        self.assertEqual([r[0] for r, k in zip(c["rows"], c["row_colors"]) if k == "cyan"], ["One"])
+
+    def test_phone_is_off_by_default_and_topic_is_long(self):
+        import tempfile
+        import handlers.phone as p
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(p, "FILE", os.path.join(tmp, "none.json")), \
+                mock.patch.object(p, "NTFY_TOPIC", ""), mock.patch.object(p.threading, "Thread") as thread:
+            p.push("bus", "a", "b")
+            thread.assert_not_called()
+        names = {p._new_topic() for _ in range(50)}
+        self.assertEqual(len(names), 50)
+        self.assertRegex(names.pop(), r"^jarvis(-[a-z2-9]{4}){4}$")
+
+    def test_prayer_goes_to_the_phone_even_when_the_pc_is_idle(self):
+        import handlers.prayer as pr
+        with mock.patch("handlers.phone.push") as push, mock.patch("handlers.screentime._idle_seconds", return_value=5000), \
+                mock.patch("state.game_active", None), mock.patch.object(pr, "speak") as speak:
+            pr._announce({}, "It's time for Asr.", "Asr began at 2:05 PM.", "asr")
+            push.assert_called_once_with("prayer", "It's time for Asr", "Asr began at 2:05 PM.")
+            speak.assert_not_called()
+
+    def test_leave_now_goes_to_the_phone(self):
+        import handlers.transit as tr
+        with mock.patch("handlers.phone.push") as push, mock.patch("state.notify"), mock.patch.object(tr, "_chime"), \
+                mock.patch.object(tr, "speak"):
+            tr._ring("Time to leave. The 86 comes in 5 minutes.")
+            push.assert_called_once_with("bus", "Time to leave", "The 86 comes in 5 minutes.", True)
+
+    def test_focus_nudge_once_and_only_after_a_while(self):
+        import handlers.timers as t
+        n = t._Nudger()
+        with mock.patch.object(t, "speak") as speak, mock.patch.object(t.time, "time") as now, \
+                mock.patch.object(t, "_distraction", return_value="YouTube") as what:
+            now.return_value = 1000
+            n.look(900)
+            now.return_value = 1020
+            n.look(880)
+            speak.assert_not_called()
+            what.return_value = None                  # closed it: the clock starts again
+            n.look(870)
+            what.return_value = "YouTube"
+            now.return_value = 1060
+            n.look(840)
+            speak.assert_not_called()
+            now.return_value = 1110
+            n.look(780)
+            now.return_value = 1300
+            n.look(600)
+            speak.assert_called_once()
+            self.assertIn("13 minutes left", speak.call_args[0][0])
+
+    def test_no_nudge_during_a_break(self):
+        import threading
+        import handlers.timers as t
+        for label, want in (("Break", 0), ("Focus", 1)):
+            seen = [{"remaining": 100}, {"done": True}]
+            with mock.patch.object(t, "_FOCUS_POLL", 0), mock.patch.object(t, "_focus_timer", side_effect=seen), \
+                    mock.patch.object(t._Nudger, "look") as look:
+                self.assertEqual(t._focus_wait(threading.Event(), label, 60), "done")
+                self.assertEqual(look.call_count, want)
+
+    def test_lecture_questions_must_come_from_the_notes(self):
+        from handlers.study import parse_questions
+        notes = "OSPF uses Dijkstra's algorithm. The backbone area is area zero. Hello packets go every ten seconds."
+        reply = ("Q: What algorithm does OSPF use? | A: Dijkstra's algorithm\nQ: What is the backbone area? | A: area zero\n"
+                 "Q: Who invented the internet? | A: Vint Cerf\nQ: How often are hellos sent? | A: ten seconds")
+        self.assertEqual([q["a"] for q in parse_questions(reply, notes)], ["Dijkstra's algorithm", "area zero", "ten seconds"])
+
+    def test_lecture_answers(self):
+        import handlers.study as s
+        import state
+        with mock.patch("handlers.ai_handler.ask_ai", return_value="No") as ai:
+            for said, answer, want in (("i think it's dijkstra", "Dijkstra's algorithm", False), ("dijkstra's algorithm", "Dijkstra's algorithm", True),
+                                       ("40 seconds", "forty seconds", True), ("ten seconds", "forty seconds", False),
+                                       ("data base", "database", True), ("not area zero", "area zero", False)):
+                self.assertEqual(s._lecture_right(said, {"q": "?", "a": answer}), want, said)
+            self.assertEqual(ai.call_count, 1)         # wrong numbers and "not …" never reach the AI
+        try:
+            state.quiz = {"items": [], "current": {"q": "?", "a": "area zero", "say": "area zero"}, "at": time.time(),
+                          "asked": 0, "right": 0, "topic": "lecture"}
+            self.assertTrue(s.is_quiz_reply("it's area zero"))
+            self.assertTrue(s.is_quiz_reply("something about routers"))
+            self.assertTrue(s.is_quiz_reply("skip"))
+            self.assertFalse(s.is_quiz_reply("what's the weather"))
+            with mock.patch.object(s, "speak") as speak:
+                s.handle_quiz_reply("area zero")
+            self.assertIsNone(state.quiz)              # that was the last question
+            self.assertIn("1 out of 1", speak.call_args[0][0])
+        finally:
+            state.quiz = None
+
+    def test_weekly_recap(self):
+        import handlers.routines as r
+        with mock.patch("handlers.screentime.totals", return_value={"Brave": 7200, "VS Code": 3600}), \
+                mock.patch("handlers.timers.focus_days", return_value={datetime.date.today().isoformat(): 3, "2020-01-01": 9}), \
+                mock.patch("handlers.agenda.deadlines_configured", return_value=False), mock.patch("tts.show_or_say") as show:
+            r.handle_weekly_recap()
+        self.assertEqual(show.call_args[0][0], "This week you were on the PC for 3 hours, mostly in Brave. You finished 3 study rounds.")
+
+    def test_weekly_recap_keeps_long_lists_short(self):
+        from handlers.routines import _names
+        evs = [{"title": t} for t in ("Lab 1", "A very long course name that nobody wants read out in full (LEC) - Essay", "C", "D")]
+        self.assertEqual(_names(evs[:1]), "Lab 1")
+        self.assertEqual(_names(evs), "Lab 1, A very long course name that nobody wants read and 2 more")
+
+    def test_iracing_stats_are_kept(self):
+        import tempfile
+        import handlers.racing as rc
+        feed = {"DriverInfo": {"DriverCarIdx": 3, "Drivers": [{"CarIdx": 3, "IRating": 1800, "LicString": "B 3.10"}]},
+                "WeekendInfo": {"Category": "SportsCar", "TrackDisplayName": "Test Track", "SubSessionID": 7},
+                "SessionNum": 0, "SessionState": 4, "SessionInfo": {"Sessions": [{"SessionType": "Race", "ResultsPositions": [
+                    {"CarIdx": 9, "Position": 1}, {"CarIdx": 3, "Position": 2, "Incidents": 1}]}]}}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rc, "STATS_FILE", os.path.join(tmp, "s.json")), \
+                mock.patch.object(rc, "show_or_say") as show, mock.patch.object(rc, "speak") as speak:
+            rc.handle_race_stats("irating")
+            self.assertIn("haven't seen", speak.call_args[0][0])
+            rc.note_stats(feed.get)
+            self.assertNotIn("races", rc._stats())     # still racing
+            feed["DriverInfo"]["Drivers"][0]["IRating"] = 1835
+            feed["SessionState"] = 5
+            rc.note_stats(feed.get)
+            rc.note_stats(feed.get)                    # the same race isn't saved twice
+            self.assertEqual(len(rc._stats()["races"]), 1)
+            feed["DriverInfo"]["Drivers"][0]["IRating"] = 1      # a test drive has no real rating
+            rc.note_stats(feed.get)
+            rc.handle_race_stats("irating")
+            self.assertEqual(show.call_args[0][0], "Your sports car iRating was 1,835 when you last joined a session, up 35 on the time before.")
+            rc.handle_race_stats("results")
+            self.assertEqual(show.call_args[0][0], "Your last race was today at Test Track: P2 of 2, with 1 incident point.")
+
+    def test_offline_voice_replaces_the_robot_one(self):
+        import tts
+        self.assertEqual(tts._pieces("Hi. This one is a good deal longer than forty characters. End."),
+                         ["Hi. This one is a good deal longer than forty characters.", "End."])
+        with mock.patch.object(tts, "_speak_pyttsx3") as robot, mock.patch("offline_voice.best", return_value="george"):
+            with mock.patch.object(tts, "_speak_offline", return_value=True):
+                tts._speak_fallback("Hello.")
+                robot.assert_not_called()
+            with mock.patch.object(tts, "_speak_offline", return_value=False):
+                tts._speak_fallback("Hello.")
+                robot.assert_called_once()
+
+    def test_voice_download_is_checked(self):
+        import tempfile
+        import offline_voice as o
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(o, "_DIR", os.path.join(tmp, "v")):
+            bad = os.path.join(tmp, "x.tar.bz2")
+            with open(bad, "wb") as f:
+                f.write(b"not the voice")
+            with self.assertRaises(ValueError):
+                o.unpack(bad, "alan")
+            self.assertFalse(o.installed("alan"))
+
+    def test_the_ai_prompt_fits_its_context(self):
+        from handlers.ai_handler import _system_prompt
+        # ~3.8 characters per token for this text; the context is 4,096 tokens, and the question,
+        # the history and the reply need ~300 of them
+        self.assertLess(len(_system_prompt(route=True)), 14300)
+
+    def test_movie_questions_reach_the_ai_without_a_key(self):
+        import handlers
+        for key, ai, tmdb in (("", 1, 0), ("k", 0, 1)):
+            with mock.patch.object(handlers, "TMDB_API_KEY", key), mock.patch.object(handlers, "handle_movie") as movie, \
+                    mock.patch.object(handlers, "recall_from_question", return_value=True) as asked:
+                handlers._dispatch("how good is the movie heat", "movie", ["info", "heat"])
+                self.assertEqual((asked.call_count, movie.call_count), (ai, tmdb))
+        with mock.patch.object(handlers, "TMDB_API_KEY", ""), mock.patch.object(handlers, "handle_movie") as movie:
+            handlers._dispatch("what movies are out", "movie", ["playing", None])
+            movie.assert_called_once()
+
+    def test_stop_drops_queued_voice_samples(self):
+        import tts
+        with mock.patch.object(tts, "_tts_queue", tts.queue.Queue()) as q, mock.patch.object(tts, "_USE_EDGE_TTS", False), \
+                mock.patch.object(tts, "_now_speaking", None), mock.patch("state.resume_speech", None):
+            q.put(("voice", "george", "This is a sample that nobody needs to hear again."))
+            tts._stop_tts()
+            import state
+            self.assertTrue(q.empty())
+            self.assertIsNone(state.resume_speech)
+            tts._interrupt_event.clear()
+            tts._ai_cancelled.clear()
 
 
 if __name__ == "__main__":

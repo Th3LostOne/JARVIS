@@ -20,6 +20,7 @@ from config import (
 import state
 import hud_bridge
 import ducking
+import offline_voice
 
 # ── Edge TTS + pygame ─────────────────────────────────────────────────────────
 _USE_EDGE_TTS     = False
@@ -122,6 +123,77 @@ async def _cache_tts_async(text: str) -> str:
 
 
 # ── TTS backends ──────────────────────────────────────────────────────────────
+def _speak_fallback(text: str) -> None:
+    """The online voice can't be reached: the offline one if it's installed, else Windows' own."""
+    name = offline_voice.best()
+    if not (name and _speak_offline(text, name)):
+        _speak_pyttsx3(text)
+
+
+def _pieces(text: str) -> list:
+    """Sentences, short ones joined: the first is spoken while the rest is being made."""
+    out: list = []
+    for s in re.split(r"(?<=[.!?;])\s+", text.strip()):
+        if out and len(out[-1]) < 40:
+            out[-1] += " " + s
+        else:
+            out.append(s)
+    return [p for p in out if p]
+
+
+def _speak_offline(text: str, name: str) -> bool:
+    """Speak with a voice on this PC. False if nothing could be said (the caller falls back)."""
+    global _now_speaking, _dipped
+    if not _init_pygame_mixer():
+        return False
+    made: queue.Queue = queue.Queue(maxsize=2)
+    quit_ = threading.Event()
+    _interrupt_event.clear()
+
+    def make():
+        try:
+            for p in _pieces(text):
+                if quit_.is_set():
+                    break
+                made.put(offline_voice.make(p, name))
+        except Exception as e:
+            log.warning(f"Offline voice failed: {type(e).__name__}: {e}")
+        made.put(None)
+
+    threading.Thread(target=make, daemon=True, name="tts-offline").start()
+    started = stopped = False
+    while (path := made.get()) is not None:
+        try:
+            stopped = stopped or _interrupt_event.is_set()
+            if quit_.is_set() or stopped:
+                quit_.set()
+                continue                         # drain what's left, so its files are deleted
+            pygame.mixer.music.load(path)
+            pygame.mixer.music.set_volume(TTS_VOLUME * (BARGE_DIP_LEVEL if _dipped and started else 1))
+            pygame.mixer.music.play()
+            if not started:
+                _now_speaking, _dipped, started = (text, time.time()), False, True
+            _wait_for_playback()
+        except Exception as e:
+            log.warning(f"Offline voice playback failed: {e}")
+            quit_.set()
+        finally:
+            try:
+                pygame.mixer.music.unload()
+                os.unlink(path)
+            except Exception:
+                pass
+    return started or stopped
+
+
+def _wait_for_playback() -> None:
+    while pygame.mixer.music.get_busy():
+        if _interrupt_event.is_set():
+            pygame.mixer.music.stop()
+            break
+        time.sleep(0.05)
+
+
 def _speak_pyttsx3(text: str) -> None:
     code = (
         f"import pyttsx3\n"
@@ -144,7 +216,7 @@ _prefetch_lock = threading.Lock()
 
 
 def _prefetch(text: str) -> None:
-    if not _USE_EDGE_TTS or time.time() < _edge_down_until or _get_cached_tts(text):
+    if not _USE_EDGE_TTS or time.time() < _edge_down_until or offline_voice.choice() != "online" or _get_cached_tts(text):
         return
     with _prefetch_lock:
         if text in _prefetched or len(_prefetched) >= 8:
@@ -236,8 +308,8 @@ def _speak_edge(text: str) -> None:
                             pass
                         if attempt < 2:
                             continue
-                        log.warning("Edge TTS returned no audio 3× — using pyttsx3 for this message.")
-                        _speak_pyttsx3(text)
+                        log.warning("Edge TTS returned no audio 3× — using the offline voice for this message.")
+                        _speak_fallback(text)
                         return
                     raise
 
@@ -247,11 +319,7 @@ def _speak_edge(text: str) -> None:
             pygame.mixer.music.play()
             global _now_speaking, _dipped
             _now_speaking, _dipped = (text, time.time()), False
-            while pygame.mixer.music.get_busy():
-                if _interrupt_event.is_set():
-                    pygame.mixer.music.stop()
-                    break
-                time.sleep(0.05)
+            _wait_for_playback()
             pygame.mixer.music.unload()
             if is_temp:                     # uncached one-off audio: done with it
                 try:
@@ -276,8 +344,8 @@ def _speak_edge(text: str) -> None:
             else:
                 global _edge_down_until
                 _edge_down_until = time.time() + _EDGE_COOLDOWN
-                log.error("Edge TTS failed 3\u00d7 — using pyttsx3 for this message.")
-                _speak_pyttsx3(text)
+                log.error("Edge TTS failed 3\u00d7 — using the offline voice for this message.")
+                _speak_fallback(text)
 
 
 # ── TTS worker thread ─────────────────────────────────────────────────────────
@@ -287,6 +355,9 @@ def _tts_worker() -> None:
         text = _tts_queue.get()
         if text is None:
             break
+        voice = None
+        if isinstance(text, tuple) and text[0] == "voice":       # ("voice", name, text): one line in that voice
+            _, voice, text = text
         if isinstance(text, tuple):              # ("audio", path, volume): a sound file, e.g. the athan
             _play_queued_file(*text[1:])
             _tts_queue.task_done()
@@ -295,10 +366,13 @@ def _tts_worker() -> None:
             state.jarvis_speaking = True
             hud_bridge.publish(speaking=True, reply=text)
             ducking.duck()
-            if _USE_EDGE_TTS and time.time() >= _edge_down_until:
+            voice = voice or offline_voice.choice()
+            if voice != "online" and offline_voice.ready(voice) and _speak_offline(text, voice):
+                pass
+            elif _USE_EDGE_TTS and time.time() >= _edge_down_until:
                 _speak_edge(text)
             else:
-                _speak_pyttsx3(text)
+                _speak_fallback(text)
         except Exception as ex:
             log.error(f"TTS worker error: {ex}")
         finally:
@@ -328,11 +402,7 @@ def _play_queued_file(path: str, volume: float) -> None:
         _interrupt_event.clear()
         pygame.mixer.music.set_volume(max(0.0, min(1.0, volume)))
         pygame.mixer.music.play()
-        while pygame.mixer.music.get_busy():
-            if _interrupt_event.is_set():
-                pygame.mixer.music.stop()
-                break
-            time.sleep(0.05)
+        _wait_for_playback()
         pygame.mixer.music.unload()
     except Exception as e:
         log.warning(f"Couldn't play {os.path.basename(path)}: {e}")
@@ -349,6 +419,16 @@ def play_audio(path: str, volume: float = 0.6) -> None:
         return
     log.info(f"\U0001f3b5 playing {os.path.basename(path)}")
     _tts_queue.put(("audio", path, volume))
+
+
+def speak_as(voice: str, text: str) -> None:
+    """Queue one line in a particular voice ("online", "george", "alan"), to compare them."""
+    if state.superseded():
+        return
+    with state.state_lock:
+        state.recent_spoken.append(text)         # so the mic doesn't take it for you
+    log.info(f"\U0001f50a ({voice}) {text}")
+    _tts_queue.put(("voice", voice, text))
 
 
 threading.Thread(target=_tts_worker, daemon=True, name="tts-worker").start()

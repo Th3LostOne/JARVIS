@@ -3,8 +3,10 @@
 All answers are computed locally with the ipaddress module — never by the AI —
 so they're exact. Conceptual questions ("explain OSPF areas") still go to Ollama.
 """
+import difflib
 import ipaddress
 import logging
+import os
 import random
 import re
 import time
@@ -199,6 +201,8 @@ def is_quiz_reply(text: str) -> bool:
     t = text.lower().strip().rstrip(".!?")
     if _STOP_RX.fullmatch(t) or _SKIP_RX.fullmatch(t):
         return True
+    if state.quiz.get("items") is not None:
+        return _is_lecture_reply(t)
     expected = state.quiz["current"]["a"]
     if not _normalise(t, expected):
         return False
@@ -211,7 +215,13 @@ def is_quiz_reply(text: str) -> bool:
 
 def _ask_next() -> None:
     q = state.quiz
-    q["current"] = _question(q["topic"])
+    if q.get("items") is not None:                       # lecture quiz: a fixed set, then done
+        if not q["items"]:
+            handle_quiz("stop")
+            return
+        q["current"] = q["items"].pop(0)
+    else:
+        q["current"] = _question(q["topic"])
     q["at"] = time.time()
     speak(q["current"]["q"])
 
@@ -223,6 +233,9 @@ def handle_quiz(action: str, topic: str | None = None) -> None:
             speak(f"Quiz over. {q['right']} out of {q['asked']}.")
         else:
             speak("No quiz running.")
+        return
+    if topic == "lecture":
+        _start_lecture_quiz()
         return
     topic = "binary" if topic and "binary" in topic else "subnetting"
     state.quiz = {"topic": topic, "right": 0, "asked": 0, "current": None, "at": time.time()}
@@ -241,10 +254,130 @@ def handle_quiz_reply(text: str) -> None:
     q["asked"] += 1
     if _SKIP_RX.fullmatch(t):
         speak(f"It's {cur['say']}.")
-    elif _normalise(t, cur["a"]) == cur["a"]:
+    elif (_lecture_right(t, cur) if q.get("items") is not None else _normalise(t, cur["a"]) == cur["a"]):
         q["right"] += 1
         speak(random.choice(["Correct.", "Right.", "Yes.", "Spot on."]))
     else:
         speak(f"Not quite. It's {cur['say']}.")
     log.info(f"Quiz answer {t!r} vs {cur['a']!r} — {q['right']}/{q['asked']}")
+    if state.quiz is not q:
+        return                                           # stopped while the answer was being checked
     _ask_next()
+
+
+# ── Quiz from your lecture notes ──────────────────────────────────────────────
+# The local AI writes the questions from the newest notes in LECTURE_DIR. Only ones whose
+# answer really is in the notes are kept.
+_QA_RX = re.compile(r"Q\d*\s*[:.)]\s*(.+?\?)\s*\|?\s*A\d*\s*[:.)]\s*([^\n|]+)", re.I | re.S)
+_SMALL = set("a an the of in on to is are was were it its and or for by with that this as at be from i think".split())
+_NOTES_MAX = 6500            # characters: the prompt has to fit the model's context
+
+
+def _key_words(text: str) -> list:
+    t = re.sub(r"[^a-z0-9. ]", " ", re.sub(r"['’]", "", text.lower()))
+    t = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", t)              # full stops go, 224.0.0.5 stays
+    return [w for w in _words_to_digits(t).split() if w not in _SMALL]
+
+
+def _notes_excerpt(text: str) -> str:
+    """The summary plus stretches from the whole transcript, not just its start."""
+    text = re.sub(r"\*\*\[[\d:]+\]\*\*\s*", "", text)
+    if len(text) <= _NOTES_MAX:
+        return text
+    head, _, body = text.partition("## Transcript")
+    head = head[:2500]
+    paras = [p.strip() for p in body.split("\n\n") if p.strip()]
+    room, step = _NOTES_MAX - len(head), max(1, round(len(body) / (_NOTES_MAX - len(head))))
+    return (head + "\n" + "\n".join(paras[::step]))[:len(head) + room]
+
+
+def parse_questions(reply: str, notes: str) -> list:
+    """[{"q", "a", "say"}] from the AI's reply: short answers that are in the notes."""
+    have, out, seen = set(_key_words(notes)), [], set()
+    for q, a in _QA_RX.findall(reply or ""):
+        q, a = " ".join(q.split()), a.strip().rstrip(".").strip("\"*")
+        words = _key_words(a)
+        if not words or len(a.split()) > 7 or q.lower() in seen:
+            continue
+        if sum(w in have for w in words) < len(words) / 2 + 0.01 and len(words) > 1 or not any(w in have for w in words):
+            continue                                     # made up, not from the lecture
+        if set(words) <= set(_key_words(q)):
+            continue                                     # the question gives it away
+        seen.add(q.lower())
+        out.append({"q": q, "a": a, "say": a})
+    return out
+
+
+def _start_lecture_quiz() -> None:
+    from config import LECTURE_QUIZ_SIZE
+    from handlers.ai_handler import ask_ai               # lazy: handlers don't import each other at load
+    from handlers.lecture import latest_notes
+    path = latest_notes()
+    if not path:
+        speak("You don't have any lecture notes yet. Say record this lecture first.")
+        return
+    try:
+        with open(path, encoding="utf-8") as f:
+            notes = _notes_excerpt(f.read())
+    except OSError as e:
+        log.warning(f"Lecture notes not read: {e}")
+        speak("I couldn't open your lecture notes.")
+        return
+    speak("Writing questions from your latest lecture. One moment.")
+    state.ai_processing = True
+    try:
+        reply = ask_ai(f"Write {LECTURE_QUIZ_SIZE + 2} quiz questions for a student about the lecture below. Use only facts "
+                       "stated in it. Each answer must be one to four words taken from the lecture. One per line, "
+                       f"exactly like this:\nQ: question? | A: answer\nNo other text.\n\n{notes}")
+    finally:
+        state.ai_processing = False
+    if state.superseded():
+        return
+    if (reply or "").startswith("AI is offline"):
+        speak(reply)
+        return
+    items = parse_questions(reply, notes)[:LECTURE_QUIZ_SIZE]
+    if len(items) < 2:
+        speak("I couldn't get good questions out of those notes. They may be too short.")
+        return
+    state.quiz = {"topic": "lecture", "items": items, "right": 0, "asked": 0, "current": None, "at": time.time()}
+    log.info(f"Lecture quiz: {len(items)} questions from {os.path.basename(path)}")
+    speak(f"{len(items)} questions. Say skip to pass, or stop the quiz.")
+    _ask_next()
+
+
+def _wrong_number(want: list, got: list) -> bool:
+    """A number in the answer has to be that number: "ten seconds" isn't nearly "forty seconds"."""
+    return not {w for w in want if w[0].isdigit()} <= set(got)
+
+
+def _matches(said: str, expected: str) -> float:
+    """How much of the expected answer was said, 0–1, allowing for misheard spellings."""
+    want, got = _key_words(expected), _key_words(said)
+    if not want or not got or _wrong_number(want, got):
+        return 0.0
+    hit = sum(any(w == g or (len(w) > 3 and not w.isdigit() and difflib.SequenceMatcher(None, w, g).ratio() >= 0.8)
+                  for g in got) for w in want)
+    if hit < len(want) and difflib.SequenceMatcher(None, "".join(want), "".join(got)).ratio() >= 0.85:
+        return 1.0                                       # "data base" for "database"
+    return hit / len(want)
+
+
+def _is_lecture_reply(t: str) -> bool:
+    """Any words can be an answer, but a real command still runs."""
+    if _matches(t, state.quiz["current"]["a"]) >= 0.5:
+        return True
+    from intent_parser import parse_intent
+    return parse_intent(t)[0] in ("ai", "confirm")
+
+
+def _lecture_right(said: str, cur: dict) -> bool:
+    if _matches(said, cur["a"]) >= 0.99:
+        return not re.search(r"\b(?:not|isn'?t|never)\b", said)
+    if _wrong_number(_key_words(cur["a"]), _key_words(said)):
+        return False
+    # Another way of saying it? The AI only compares the two answers.
+    from handlers.ai_handler import ask_ai
+    reply = ask_ai(f"Quiz question: {cur['q']}\nCorrect answer: {cur['a']}\nStudent's answer: {said}\n"
+                   "Does the student's answer mean the same thing as the correct answer? Reply with only yes or no.")
+    return (reply or "").strip().lower().startswith("yes")

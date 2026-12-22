@@ -13,7 +13,7 @@ import requests
 from logging_config import _NO_WINDOW
 from config import (
     OLLAMA_URL, OLLAMA_CHAT_URL, OLLAMA_MODEL, OLLAMA_HOST, OLLAMA_KEEP_ALIVE,
-    OLLAMA_ROUTE_TEMPERATURE, AI_MISS_LOG, AI_MISS_LOG_MAX,
+    OLLAMA_ROUTE_TEMPERATURE, TMDB_API_KEY, AI_MISS_LOG, AI_MISS_LOG_MAX,
     WOLFRAM_APP_ID, TEMP_UNIT,
 )
 from paths import data as _data_path
@@ -90,6 +90,8 @@ def _strip_lore(reply: str, prompt: str) -> str:
 ROUTE_BLOCKED = {"shutdown", "restart", "sleep", "restart_jarvis", "restart_app", "recycle_bin",
                  "clear_notes", "send_pending", "ai", "confirm", "mode_edit", "redo",
                  "layout", "clip_history", "schedule", "dictation",
+                 "open_secrets",             # puts your keys on screen: only when you ask for it
+                 "phone", "voice",           # sends reminders off this PC / changes JARVIS's voice
                  # closes or deletes things — only when you say it yourself
                  "close_app", "close_sequence", "forget_fact", "cancel_reminder", "tab_close_current",
                  "tab_close_others", "tab_close_named",
@@ -98,11 +100,16 @@ ROUTE_BLOCKED = {"shutdown", "restart", "sleep", "restart_jarvis", "restart_app"
 
 
 def _command_list() -> str:
+    """The catalog for the AI. Descriptions are cut to their first part: in full, the prompt no longer
+    fits the 4,096-token context, and the short list routed at least as well in tools/ai_bench.py."""
     import command_catalog
     lines = []
     for *_, phrase, desc, intent in command_catalog.iter_commands():
+        if intent == "movie" and not TMDB_API_KEY:
+            continue                        # it answers those itself
         if intent and intent not in ROUTE_BLOCKED:
-            lines.append(f"- {phrase} ({desc})")
+            short = re.split(r" — | \(|;", desc)[0]
+            lines.append(f"- {phrase} ({short})")
     return "\n".join(lines)
 
 
@@ -149,7 +156,8 @@ _ROUTE_SUSPECT = {"hud", "card", "quiet_mode", "party_mode", "resume_speech", "a
 
 
 # Commands about one named thing: the routed phrase must name what was said, not just share the verb.
-_ROUTE_NAMED = {"find_file", "pin"}
+_ROUTE_NAMED = {"find_file", "pin", "claude_code"}
+_ROUTE_GENERIC = {"open", "show", "launch", "folder", "file", "files"}
 _ROUTE_VERBS = {"open", "find", "show", "get", "pull", "up", "bring", "file", "document", "doc", "main"}
 
 
@@ -166,6 +174,11 @@ def route_plausible(heard: str, cmd: str, intent: str | None = None) -> bool:
         # "open the local secrets file" → "open my resume": sharing "open" isn't enough
         h, c = h - _ROUTE_VERBS, c - _ROUTE_VERBS
         return bool(h & c) or any(len(a) >= 4 and len(b) >= 4 and a[:4] == b[:4] for a in h for b in c)
+    if intent and intent.startswith("bus") and re.search(r"\b\d{1,3}\b", heard):
+        return True             # "show me the 86" → bus times: the number is the route
+    # Sharing only "open" or "show" says nothing about *what*: that let "open local secrets" start
+    # Claude Code and "open folder" open Downloads.
+    h, c = h - _ROUTE_GENERIC, c - _ROUTE_GENERIC
     if h & c or any(len(a) >= 4 and len(b) >= 4 and (a.startswith(b[:4]) or b.startswith(a[:4]))
                     for a in h for b in c):
         return True

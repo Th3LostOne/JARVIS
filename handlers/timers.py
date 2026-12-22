@@ -16,7 +16,7 @@ from config import (
     _TIMER_APP, _TIMER_QUEUE, _TIMER_STATE, _TIMER_PID,
     PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE,
 )
-from paths import data
+from paths import data, write_atomic
 from tts import speak
 
 log = logging.getLogger("JARVIS")
@@ -417,6 +417,7 @@ _focus_stop: threading.Event | None = None
 _focus_rounds = {"day": None, "n": 0}
 
 
+_FOCUS_LOG   = data("focus_log.json")   # day → study rounds finished, for the weekly recap
 _FOCUS_POLL  = 2          # seconds between looks at the timer window
 _UNKNOWN = object()       # the timer window's state file was mid-write
 
@@ -445,17 +446,85 @@ def _focus_timer(label: str) -> dict | None:
     return next((t for t in mine if not t.get("done")), mine[0] if mine else None)
 
 
+def _log_round(day: datetime.date) -> None:
+    rounds = focus_days()
+    rounds[day.isoformat()] = rounds.get(day.isoformat(), 0) + 1
+    keep = (day - datetime.timedelta(days=60)).isoformat()
+    try:
+        write_atomic(_FOCUS_LOG, json.dumps({d: n for d, n in rounds.items() if d >= keep}))
+    except OSError as e:
+        log.warning(f"Couldn't save the study round: {e}")
+
+
+def focus_days() -> dict:
+    """{"YYYY-MM-DD": study rounds finished}"""
+    try:
+        with open(_FOCUS_LOG, encoding="utf-8") as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+_BROWSERS = {"brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "vivaldi.exe"}
+
+
+def _distraction() -> str | None:
+    """The game or distracting site in the window you're using, else None."""
+    from config import FOCUS_NUDGE_SITES, GAME_PROCS
+    from handlers.screentime import _foreground_exe       # lazy
+    exe = _foreground_exe() or ""
+    game = GAME_PROCS.get(exe.removesuffix(".exe"))
+    if game:
+        return game
+    if exe not in _BROWSERS:
+        return None
+    user32 = ctypes.windll.user32
+    buf = ctypes.create_unicode_buffer(512)
+    user32.GetWindowTextW(ctypes.c_void_p(user32.GetForegroundWindow()), buf, 512)
+    return next((s for s in FOCUS_NUDGE_SITES if re.search(rf"\b{s}\b", buf.value, re.I)), None)
+
+
+class _Nudger:
+    """One gentle reminder per study round when a game or YouTube stays in front."""
+
+    def __init__(self):
+        self.what, self.since, self.done = None, 0.0, False
+
+    def look(self, left: float) -> None:
+        from config import FOCUS_NUDGE, FOCUS_NUDGE_AFTER
+        if self.done or not FOCUS_NUDGE:
+            return
+        try:
+            what = _distraction()
+        except Exception as e:
+            log.debug(f"Focus nudge check failed: {e}")
+            return
+        if what != self.what:
+            self.what, self.since = what, time.time()
+        if not what or time.time() - self.since < FOCUS_NUDGE_AFTER:
+            return
+        self.done = True
+        log.info(f"Focus nudge: {what}")
+        mins = max(1, round(left / 60))
+        speak(f"{what} is open. If it's for studying, carry on. If not, you've got "
+              f"{mins} minute{'s' * (mins != 1)} left in this round.")
+
+
 def _focus_wait(stop: threading.Event, label: str, secs: int) -> str:
     """Wait out one Focus/Break round. Follows the timer window, so pausing the timer
     there pauses the round. "done", "stopped" (stop focus / replaced), or "closed": you
     closed that timer or the timer window."""
     start, seen, missing = time.time(), False, 0
+    nudger = _Nudger() if label == "Focus" else None         # breaks are yours
     while not stop.wait(_FOCUS_POLL):
         t = _focus_timer(label)
         if t is _UNKNOWN:
             continue
         if t is not None and not t.get("done"):
             seen, missing = True, 0
+            if nudger and not t.get("paused"):
+                nudger.look(t.get("remaining", 0))
             continue
         if seen:
             if t is not None:
@@ -493,6 +562,7 @@ def _focus_worker(stop: threading.Event, focus_secs: int, break_secs: int) -> No
             _focus_rounds.update(day=today, n=0)
         _focus_rounds["n"] += 1
         n = _focus_rounds["n"]
+        _log_round(today)
         long_break = n % 4 == 0
         brk = max(break_secs, 15 * 60) if long_break else break_secs
         tally = f"That's {n} focus sessions today. " if n > 1 else ""

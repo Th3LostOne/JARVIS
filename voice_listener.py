@@ -194,9 +194,20 @@ def _wake_command(text: str):
     if m.start() > 0 and _OBJECT_BEFORE_RX.search(text[:m.start()]):
         # "open the file location of jarvis", "repair jarvis": JARVIS is what the command
         # is about, so it stays in the command. A leading "Jarvis, …" is still stripped.
-        lead = _WAKE_RX.match(text)
-        return (text[lead.end():] if lead else text).strip(" ,.?!")
-    return (text[:m.start()] + " " + text[m.end():]).strip(" ,.?!")
+        return _object_text(text)
+    if _OBJECT_AFTER_RX.match(text[m.end():]) or (m.start() > 0 and _OPEN_JARVIS_RX.fullmatch(text)):
+        return _object_text(text)               # "open jarvis folder" isn't "open folder"
+    return " ".join((text[:m.start()] + " " + text[m.end():]).split()).strip(" ,.?!")
+
+
+def _object_text(text: str) -> str:
+    """The command with JARVIS kept in it, spelled "jarvis" however it was heard."""
+    return " ".join(_WAKE_RX.sub(lambda m: "jarvis" + ("'s" if m[0].endswith("'s") else ""), text).split()).strip(" ,.?!")
+
+
+# Words after "jarvis" that make it JARVIS's own folder, not the wake word.
+_OBJECT_AFTER_RX = re.compile(r"(?:'?s)?\s+(?:(?:main|project|install(?:ation)?|source)\s+)?(?:folder|directory|repo|files|file\s+location|location)\s*[.?!]?$")
+_OPEN_JARVIS_RX = re.compile(r"(?:open|show\s+me|go\s+to)\s+\S+[.?!]?")
 
 
 # Words that make a following "jarvis" the object of the command, not the wake word.

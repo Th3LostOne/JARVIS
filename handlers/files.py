@@ -219,6 +219,25 @@ def handle_pin_file(what: str) -> None:
     speak(f"Done. {_spoken_name(last_found)} is your main {what} now.")
 
 
+# Windows runs these when they're opened, so they're shown as text instead
+_SCRIPT_EXT = (".py", ".pyw", ".js", ".jse", ".vbe", ".wsf", ".reg", ".hta")
+
+
+def _open_in_notepad(path: str) -> None:
+    subprocess.Popen(["notepad.exe", path])
+
+
+def handle_open_secrets() -> None:
+    """"open local secrets": JARVIS's own settings file with your keys, in Notepad."""
+    from config import BASE_DIR
+    path = os.path.join(BASE_DIR, "local_secrets.py")
+    if not os.path.isfile(path):
+        speak("There's no local secrets file in my folder yet.")
+        return
+    speak("Opening local secrets. Restart me after you save it.")
+    _open_in_notepad(path)
+
+
 def handle_open_found(action: str = "open") -> None:
     if not last_found or not os.path.exists(last_found):
         speak("Find a file first. Say find my, then its name.")
@@ -231,6 +250,9 @@ def handle_open_found(action: str = "open") -> None:
         subprocess.Popen(["explorer", "/select,", last_found])
         return
     speak(f"Opening {_spoken_name(last_found)}.")
+    if last_found.lower().endswith(_SCRIPT_EXT):
+        _open_in_notepad(last_found)
+        return
     os.startfile(last_found)
 
 

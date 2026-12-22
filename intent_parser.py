@@ -6,7 +6,7 @@ import modes
 from config import (
     APP_NAMES, APP_MAP, SITE_MAP, FOLDER_MAP, DISCORD_VOICE_CHANNELS,
     TRANSLATE_LANGS, CURRENCY_NAMES, CRYPTO_IDS, MARKET_INDEXES, STEAM_GAMES, SPORTS_TEAMS, SPORTS_ALIASES, SPORTS_LEAGUE_WORDS,
-    WHATSAPP_CONTACTS,
+    WHATSAPP_CONTACTS, STATUS_PAGES,
 )
 
 # parse_intent uses ~750 patterns; Python keeps 512, so every phrase recompiled them (28 ms, now 1).
@@ -770,7 +770,8 @@ def _discord_message_request(t: str):
 # Intents whose argument is free text: "and" inside them is part of the text.
 _TEXT_INTENTS = {"discord_message", "whatsapp", "note", "type_text", "translate", "reminder",
                  "reminder_at", "remember_fact", "web_search", "define", "wikipedia", "mode_edit",
-                 "layout", "schedule", "find_file", "summarize_file", "morse"}
+                 "layout", "schedule", "find_file", "summarize_file", "morse",
+                 "game_sale", "next_episode", "movie", "quran"}
 # Never fired as part of a compound — say these on their own.
 _NO_COMPOUND = {"ai", "shutdown", "restart", "sleep", "restart_jarvis", "recycle_bin",
                 "send_pending", "multi_sequence", "confirm", "app_updates"}
@@ -1304,6 +1305,99 @@ def _round5_intents(t: str):
     return None
 
 
+# ── Deals, phone, lookups, Quran, lyrics, lecture quiz, voices ───────────────
+_WHATS = r"what(?:'s|\s+is|\s+are)\s+"
+_NOW = r"(?:\s+(?:right\s+)?now|\s+at\s+the\s+moment|\s+today)?"
+_READ = r"(?:(?:can\s+you\s+)?(?:read|recite|tell|show|give)\s+(?:me\s+)?)"
+_AYAH = r"(?:ayahs?|ayats?|ayas?|verses?)"
+_SURAH = r"(?:surahs?|surat|suras?)"
+_FILM = r"(?:movie|film)"
+_STATUS_NAMES = "|".join(sorted(map(re.escape, STATUS_PAGES), key=len, reverse=True))
+_ROUND6 = [(re.compile(rx), make) for rx, make in (
+    # Epic's free games
+    (rf"(?:{_WHATS}|any\s+|are\s+there\s+any\s+|which\s+games\s+are\s+)?(?:the\s+)?free\s+(?:epic\s+|pc\s+)?games(?:\s+on\s+epic(?:\s+games)?)?(?:\s+(?:this\s+week|today|right\s+now|now))?"
+     rf"|(?:{_WHATS}free\s+on\s+epic(?:\s+games)?|(?:which|what)\s+games\s+are\s+free(?:\s+on\s+epic(?:\s+games)?)?)(?:\s+(?:this\s+week|today|right\s+now|now))?",
+     lambda m: ("free_games",)),
+    # sales
+    (r"(?:tell|let|alert|notify|ping|remind)\s+me\s+(?:know\s+)?(?:when|if|once)\s+(.+?)\s+(?:goes|is|gets|comes)\s+on\s+sale(?:\s+on\s+steam)?"
+     r"|watch\s+(.+?)\s+for\s+(?:a\s+)?sales?", lambda m: ("game_sale", "watch", m[1] or m[2])),
+    (r"(?:what|which)\s+games\s+are\s+you\s+watching(?:\s+for\s+(?:a\s+)?sales?)?", lambda m: ("game_sale", "list", None)),
+    (r"stop\s+watching\s+(?:for\s+)?(?:game\s+|any\s+)?sales|stop\s+watching\s+(.+?)\s+for\s+(?:a\s+)?sales?",
+     lambda m: ("game_sale", "stop", m[1])),
+    (rf"is\s+(.+?)\s+on\s+sale(?:\s+on\s+steam)?{_NOW}|how\s+much\s+(?:is|does)\s+(.+?)\s+(?:cost\s+)?on\s+steam",
+     lambda m: ("game_sale", "check", m[1] or m[2])),
+    # "is discord down"
+    (rf"(?:check\s+if\s+|is\s+)({_STATUS_NAMES})\s+(?:is\s+)?(?:down|up|broken|working|having\s+(?:any\s+)?(?:issues|problems|trouble|an\s+outage))"
+     rf"{_NOW}(?:\s+for\s+everyone)?|what(?:'s|\s+is)\s+wrong\s+with\s+({_STATUS_NAMES})|({_STATUS_NAMES})\s+(?:server\s+)?status",
+     lambda m: ("service_status", m[1] or m[2] or m[3])),
+    # next episode
+    (r"(?:when(?:'s|\s+is|\s+does|\s+will)\s+|what(?:'s|\s+is)\s+)?(?:the\s+)?(?:next|new)\s+episode\s+of\s+(.+?)"
+     r"(?:\s+(?:be\s+)?(?:com(?:e|ing)\s+out|air(?:ing|s)?|released?|out))?", lambda m: ("next_episode", m[1])),
+    # movies: the word "movie" is always said, so ordinary questions never land here
+    (rf"(?:{_WHATS}|which\s+|what\s+)?(?:the\s+)?(?:new\s+)?{_FILM}s\s+(?:are\s+)?(?:(?:out|playing|showing|on)(?:\s+(?:right\s+)?now|\s+in\s+(?:the\s+)?(?:theat(?:er|re)s?|cinemas?))?"
+     r"|in\s+(?:the\s+)?(?:theat(?:er|re)s?|cinemas?))(?:\s+(?:right\s+)?now)?|what(?:'s|\s+is)\s+(?:playing|on)\s+(?:at|in)\s+(?:the\s+)?(?:theat(?:er|re)s?|cinemas?|movies)",
+     lambda m: ("movie", "playing", None)),
+    (rf"(?:recommend|suggest)\s+(?:me\s+)?(?:a|some)\s+(?:good\s+)?{_FILM}s?|{_WHATS}(?:a\s+good|some\s+good|the\s+(?:most\s+)?popular)\s+{_FILM}s?(?:\s+to\s+watch)?{_NOW}",
+     lambda m: ("movie", "popular", None)),
+    (rf"(?:tell\s+me\s+about\s+|look\s+up\s+|{_WHATS}|how\s+good\s+is\s+|when\s+(?:does|did|is|will)\s+)the\s+{_FILM}\s+(.+?)"
+     r"(?:\s+(?:about|rated|com(?:e|ing)\s+out|out|be\s+out|released?))?", lambda m: ("movie", "info", m[1]) if m[1] not in ("about", "rated", "on", "out") else None),
+    # security
+    (r"(?:(?:are|were)\s+there\s+)?any\s+(?:(?:big|new|major|serious|recent)\s+)*(?:cyber\s*)?security\s+(?:holes?|vulnerabilit(?:y|ies)|flaws?|threats?|bugs?)(?:\s+(today|this\s+week))?"
+     rf"|{_WHATS}(?:the\s+)?(?:latest|newest|new)\s+(?:security\s+(?:holes|vulnerabilities|flaws|threats)|vulnerabilities|cves)(?:\s+(today|this\s+week))?",
+     lambda m: ("security", "week" if "week" in (m[1] or m[2] or "") else "today", None)),
+    (rf"(?:look\s+up\s+|{_WHATS}|tell\s+me\s+about\s+|explain\s+|check\s+|how\s+bad\s+is\s+)?cve[\s-]*(\d{{4}})[\s-]+(\d{{4,7}})",
+     lambda m: ("security", "cve", f"CVE-{m[1]}-{m[2]}")),
+    # Quran
+    (rf"(?:{_WHATS}|{_READ})?(?:the\s+|today's\s+)?(?:quran(?:ic)?\s+)?{_AYAH}\s+of\s+the\s+day|(?:{_WHATS}|{_READ})today's\s+(?:quran\s+)?{_AYAH}",
+     lambda m: ("quran", "daily")),
+    (rf"{_READ}?(?:the\s+)?ayat[\s-]*(?:ul|al|u)?[\s-]*(?:kursi|kursee|qursi|kursy)", lambda m: ("quran", "verse", "2", 255, 255)),
+    (rf"{_READ}?({_AYAH})\s+(\d{{1,3}})(?:\s*(?:to|through|until|-)\s*(\d{{1,3}}))?\s+(?:of|from|in)\s+(?:the\s+)?({_SURAH}\s+)?(.+)",
+     lambda m: ("quran", "verse", m[5], int(m[2]), int(m[3] or m[2]))
+     if m[4] or m[1][0] == "a" or re.match(r"(?:al|an|ar|as|ash|at|az|ad|adh|ya|ta)[\s-]", m[5]) else None),
+    (rf"{_READ}?(?:the\s+)?{_SURAH}\s+(.+?)(?:\s+(?:{_AYAH}|number)\s+(\d{{1,3}})(?:\s*(?:to|through|until|-)\s*(\d{{1,3}}))?)?",
+     lambda m: ("quran", "verse", m[1], int(m[2]) if m[2] else None, int(m[3] or m[2]) if m[2] else None)),
+    # lyrics
+    (r"(?:hide|close|stop|dismiss|turn\s+off|remove|get\s+rid\s+of)\s+(?:the\s+)?lyrics|(?:the\s+)?lyrics\s+off", lambda m: ("lyrics", "stop")),
+    (rf"(?:(?:show|give|bring|pull|put)\s+(?:up\s+)?(?:me\s+)?(?:up\s+)?|{_WHATS}|open\s+|turn\s+on\s+)?(?:the\s+)?(?:synced\s+|song\s+)?lyrics"
+     r"(?:\s+(?:for|to|of)\s+(?:this|the|that)(?:\s+(?:current\s+)?song)?)?(?:\s+on(?:\s+(?:the\s+)?screen)?)?", lambda m: ("lyrics", "show")),
+    # phone reminders
+    (r"(?:stop|don't|quit)\s+send(?:ing)?\s+(?:my\s+|any\s+)?(?:(?:reminders|alerts|notifications)\s+)?to\s+my\s+phone|turn\s+off\s+(?:my\s+)?phone\s+(?:reminders|alerts|notifications)",
+     lambda m: ("phone", "off")),
+    (r"(?:send|push|forward)\s+(?:my\s+|the\s+)?(?:reminders|alerts|notifications)\s+to\s+my\s+phone(?:\s+too)?"
+     r"|(?:turn\s+on|enable|set\s+up)\s+(?:my\s+)?phone\s+(?:reminders|alerts|notifications)|(?:connect|set\s+up)\s+my\s+phone", lambda m: ("phone", "on")),
+    (r"test\s+my\s+phone(?:\s+(?:reminders|alerts|notifications))?|send\s+(?:a\s+)?test\s+(?:notification\s+|alert\s+|reminder\s+)?to\s+my\s+phone", lambda m: ("phone", "test")),
+    # the week
+    (r"(?:give\s+me\s+(?:a|my|the)\s+|my\s+|a\s+)?(?:weekly|week's|week)\s+(?:recap|summary|rundown|review)|(?:recap|sum\s+up|summari[sz]e|review)\s+(?:my|the)\s+week|how\s+was\s+my\s+week",
+     lambda m: ("weekly_recap",)),
+    # quiz from lecture notes ("quiz me" alone stays subnetting)
+    (r"(?:quiz|test)\s+me\s+on\s+(?:my\s+|the\s+|this\s+|today's\s+)?(?:last\s+|latest\s+|newest\s+)?(?:lecture|class)(?:\s+notes)?"
+     r"|(?:start\s+(?:a\s+)?|give\s+me\s+a\s+)?lecture\s+quiz|(?:make|start|do|give\s+me|quiz\s+me\s+with)\s+(?:me\s+)?(?:some\s+)?flash\s*cards(?:\s+(?:from|on|for)\s+(?:my\s+|the\s+)?(?:last\s+|latest\s+)?(?:lecture|class)(?:\s+notes)?)?",
+     lambda m: ("quiz", "start", "lecture")),
+    # iRacing ratings and results
+    (rf"{_WHATS}my\s+(?:iracing\s+)?(?:i|eye)\s*-?\s*rating|my\s+(?:i|eye)\s*-?\s*rating", lambda m: ("race_stats", "irating")),
+    (rf"{_WHATS}my\s+(?:iracing\s+)?safety\s+rating|{_WHATS}my\s+iracing\s+licen[sc]e", lambda m: ("race_stats", "safety")),
+    (rf"how\s+did\s+my\s+last\s+race\s+go|how\s+did\s+i\s+do\s+in\s+my\s+last\s+race|(?:{_WHATS}|show\s+me\s+)?my\s+(?:last\s+|recent\s+|iracing\s+)?race\s+results?",
+     lambda m: ("race_stats", "results")),
+    # JARVIS's voice
+    (r"(?:let\s+me\s+hear|compare|try|play)\s+(?:me\s+)?(?:the\s+|your\s+)?(?:different\s+|offline\s+|other\s+)?voices", lambda m: ("voice", "compare")),
+    (r"(?:use|switch\s+to|change\s+(?:your\s+voice\s+)?to|try|go\s+back\s+to)\s+(?:the\s+|your\s+)?(george|alan|allan|allen|ryan|offline|online|local|normal)(?:'s)?\s+voice",
+     lambda m: ("voice", {"george": "george", "offline": "george", "local": "george", "ryan": "online", "online": "online",
+                          "normal": "online"}.get(m[1], "alan"))),
+)]
+
+
+def _round6_intents(t: str):
+    s = re.sub(r"^(?:please|hey|so|can\s+you|could\s+you)\s+", "", t.replace("’", "'"))
+    s = re.sub(r"\s+please$", "", s)
+    for rx, make in _ROUND6:
+        m = rx.fullmatch(s)
+        if m:
+            got = make(m)
+            if got:
+                return got
+    return None
+
+
 def _new_feature_intents(t: str):
     r = _round5_intents(t) or _round4_intents(t) or _round2_intents(t)
     if r:
@@ -1461,6 +1555,8 @@ _ROLE_RE = re.compile(
     r"i\s+want|give\s+me)(?:\s+me)?(?:\s+up)?\s+(?:my\s+|the\s+|a\s+)?(.+?)(?:\s+up)?")
 _WEATHER_WORDS = (r"cold|chilly|freezing|hot|warm|rainy|sunny|windy|snowy|nice|humid|wet")
 _REWORDS = [   # (fullmatch pattern, catalog phrase or function of the match)
+    (r"(?:open|show\s+me|check|bring\s+up|pull\s+up)\s+(?:my\s+|the\s+)?(?:e-?\s?mails?|mail|inbox)", "open outlook"),
+    (r"(?:open|show\s+me|check|bring\s+up|pull\s+up)\s+(?:my\s+|the\s+)?calendar", "what's on my calendar today"),
     # volume
     (r"(?:crank|pump|bump|ramp|turn)\s+(?:up\s+)?(?:the\s+|my\s+|this\s+)?(?:music|volume|sound|tunes|jams)"
      r"(?:\s+up)?(?:\s+a\s+(?:bit|little|touch|notch|tad))?", "volume up"),
@@ -1686,6 +1782,9 @@ def parse_intent(text: str) -> tuple:
     _sch = _schedule_request(t)
     if _sch:
         return _sch
+    _r6 = _round6_intents(t)
+    if _r6:
+        return _r6
     _leave = _bus_leave_request(t)
     if _leave:
         return _leave
@@ -1697,6 +1796,15 @@ def parse_intent(text: str) -> tuple:
         return _mor
     if _CLAUDE_CODE_RE.fullmatch(t):
         return ("claude_code",)
+    if re.fullmatch(r"(?:open|show|show\s+me|go\s+to|bring\s+up)\s+(?:up\s+)?(?:a\s+|the\s+|my\s+|that\s+)?(?:folder|directory|file\s+location)", t):
+        return ("open_folder", None)            # which one? ask, don't guess
+    if re.fullmatch(r"(?:(?:open|show|show\s+me|go\s+to|bring\s+up|find|where(?:'s|\s+is))\s+)?(?:the\s+|my\s+)?(?:jarvis(?:'?s)?|your)\s+"
+                    r"(?:(?:main|project|install(?:ation)?|source)\s+)?(?:folder|directory|repo|files|file\s+location|location)", t):
+        return ("open_folder", "jarvis")
+    if re.fullmatch(r"(?:(?:please|can\s+you|could\s+you)\s+)?(?:open|show|edit|bring\s+up|pull\s+up|get|find|launch|go\s+to)\s+(?:me\s+)?(?:up\s+)?"
+                    r"(?:the\s+|my\s+|your\s+|jarvis(?:'s)?\s+)?(?:local\s+secrets?|secrets)(?:\s*(?:dot|\.)\s*(?:py|pie|python))?(?:\s+files?)?"
+                    r"(?:\s+(?:in|with)\s+(?:notepad|an?\s+editor))?(?:\s+please)?", t):
+        return ("open_secrets",)
     if re.fullmatch(rf"{_CLAUDE_VERB}(?:clod|claud|clawed)(?:\s+please)?", t):   # STT for "open claude"
         return ("open_site", "claude", "https://claude.ai")
 
