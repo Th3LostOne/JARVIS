@@ -16,7 +16,7 @@ log = logging.getLogger("JARVIS")
 _MAX_SAVED = 10
 
 # (carrier, pattern, tracking URL). Order matters: specific formats first.
-CARRIERS = [
+CARRIERS = [(name, re.compile(pattern), url) for name, pattern, url in (
     ("UPS", r"1Z[0-9A-Z]{16}", "https://www.ups.com/track?tracknum={n}"),
     ("Amazon", r"TBA\d{12}", "https://www.amazon.ca/progress-tracker/package?trackingId={n}"),
     ("Canada Post", r"[A-Z]{2}\d{9}CA", "https://www.canadapost-postescanada.ca/track-reperage/en#/search?searchFor={n}"),
@@ -25,8 +25,7 @@ CARRIERS = [
     ("FedEx", r"\d{15}", "https://www.fedex.com/fedextrack/?trknbr={n}"),
     ("Purolator or FedEx", r"\d{12}", "https://parcelsapp.com/en/tracking/{n}"),
     ("DHL", r"\d{10}", "https://www.dhl.com/ca-en/home/tracking/tracking-express.html?submit=1&tracking-id={n}"),
-]
-_ANY = "|".join(f"(?:{p})" for _, p, _ in CARRIERS)
+)]
 
 
 def find_number(text: str) -> tuple | None:
@@ -41,7 +40,7 @@ def find_number(text: str) -> tuple | None:
             for carrier, pat, url in CARRIERS:
                 if carrier == "DHL" and "dhl" not in text.lower():
                     continue            # 10 digits alone is a phone number far more often
-                m = re.compile(pat).match(squashed, start)
+                m = pat.match(squashed, start)
                 if m and (start == 0 or not squashed[start - 1].isdigit()):
                     end = m.end()
                     if end == len(squashed) or not squashed[end].isdigit():
@@ -83,7 +82,8 @@ def _clipboard() -> str:
 
 
 def _spoken(number: str) -> str:
-    return number[-4:]
+    """The last four, read one by one."""
+    return " ".join(number[-4:])
 
 
 def handle_track_package(spoken: str | None = None) -> None:
@@ -93,7 +93,7 @@ def handle_track_package(spoken: str | None = None) -> None:
         n, carrier, url = hit
         _remember(n, carrier)
         open_in_brave(url)
-        speak(f"That's a {carrier} number ending in {' '.join(_spoken(n))}. Opening the tracking page.")
+        speak(f"That's a {carrier} number ending in {_spoken(n)}. Opening the tracking page.")
         return
     saved = _load()
     if not saved:
@@ -102,7 +102,7 @@ def handle_track_package(spoken: str | None = None) -> None:
     last = saved[-1]
     url = next(u for c, p, u in CARRIERS if re.fullmatch(p, last["n"]))
     open_in_brave(url.format(n=last["n"]))
-    speak(f"Opening your last {last['carrier']} package, ending in {' '.join(_spoken(last['n']))}.")
+    speak(f"Opening your last {last['carrier']} package, ending in {_spoken(last['n'])}.")
 
 
 def handle_forget_packages() -> None:

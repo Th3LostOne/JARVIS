@@ -241,10 +241,7 @@ def handle_list_reminders() -> None:
     """"do I have any reminders": the timer app's reminders plus the bus leave alert."""
     from handlers.transit import alert_sentence
     try:
-        with open(_REMIND_FILE, encoding="utf-8") as f:
-            due = sorted((r["due"], r["message"]) for r in json.load(f) if r["due"] > time.time())
-    except FileNotFoundError:
-        due = []
+        due = sorted((r["due"], r["message"]) for r in _pending_reminders())
     except (OSError, ValueError, KeyError, TypeError) as e:
         log.warning(f"Reminders unreadable: {type(e).__name__}: {e}")
         speak("I couldn't read your reminders.")

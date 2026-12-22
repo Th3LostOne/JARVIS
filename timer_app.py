@@ -13,7 +13,6 @@ Usage:
 
 import json
 import os
-import re
 import sys
 import threading
 import time
@@ -21,7 +20,7 @@ import uuid
 import tkinter as tk
 from tkinter import ttk
 from dataclasses import dataclass
-from typing import Optional, Dict, List
+from typing import Dict, List
 
 try:
     import winsound
@@ -121,23 +120,6 @@ def _fmt(secs: float, cs: bool = False) -> str:
     m, s = divmod(r, 60)
     base = f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
     return f"{base}.{int((secs % 1) * 100):02d}" if cs else base
-
-
-def _parse(text: str) -> Optional[float]:
-    """Parse '5m', '1h 30m', '90s', bare integer (→ minutes) into seconds."""
-    t = text.lower().strip()
-    total = 0.0
-    for pat, mult in [(r'(\d+(?:\.\d+)?)\s*h', 3600),
-                      (r'(\d+(?:\.\d+)?)\s*m(?!s)', 60),
-                      (r'(\d+(?:\.\d+)?)\s*s', 1)]:
-        hit = re.search(pat, t)
-        if hit:
-            total += float(hit.group(1)) * mult
-    if not total:
-        bare = re.fullmatch(r'\d+(?:\.\d+)?', t)
-        if bare:
-            total = float(bare.group()) * 60
-    return total if total > 0 else None
 
 
 def _beep_done():

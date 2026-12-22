@@ -22,7 +22,7 @@ import time
 
 from config import BASE_DIR, PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE
 from logging_config import log
-from paths import data
+from paths import data, write_atomic
 
 HUD_APP    = os.path.join(BASE_DIR, "hud_app.py")
 HUD_PID    = data(".hud_pid")
@@ -64,24 +64,6 @@ def hud_running(use_cache: bool = False) -> bool:
         pass
     _alive_cache = (now, alive)
     return alive
-
-
-def _write_atomic(path: str, text: str) -> None:
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    for attempt in range(5):
-        try:
-            os.replace(tmp, path)   # readers never see a half-written file
-            return
-        except PermissionError:     # the other process is reading it right now
-            if attempt == 4:
-                try:
-                    os.remove(tmp)  # don't leave it behind
-                except OSError:
-                    pass
-                raise
-            time.sleep(0.01)
 
 
 def _hud_pid() -> int | None:
@@ -148,7 +130,7 @@ def show_card(card: dict, seconds: float | None = None, force: bool = False) -> 
     try:
         ttl = seconds if seconds is not None else card_seconds(card)
         full = {**card, "ttl": ttl, "id": time.time()}
-        _write_atomic(HUD_CARD, json.dumps(full))
+        write_atomic(HUD_CARD, json.dumps(full))
         _last_card = full
         publish(reply=card.get("text") or card.get("title") or "")
         return True
@@ -189,7 +171,7 @@ def update_card(card: dict, seconds: float) -> bool:
         full = {**card, "id": cur["id"], "ttl": time.time() - cur["id"] + seconds}
         if cur.get("pinned"):
             full["pinned"] = True
-        _write_atomic(HUD_CARD, json.dumps(full))
+        write_atomic(HUD_CARD, json.dumps(full))
         _last_card = full
         return True
     except Exception as e:
@@ -206,7 +188,7 @@ def pin_card() -> bool:
     cur["pinned"] = True
     _last_card = cur
     try:
-        _write_atomic(HUD_CARD, json.dumps(cur))
+        write_atomic(HUD_CARD, json.dumps(cur))
         return True
     except OSError:
         return False
@@ -230,13 +212,13 @@ def publish(**fields) -> None:
             _status["ts"] = time.time()
             if not hud_running(use_cache=True):
                 return
-            _write_atomic(HUD_STATUS, json.dumps(_status))
+            write_atomic(HUD_STATUS, json.dumps(_status))
     except Exception as e:
         log.debug(f"HUD publish skipped: {e}")
 
 
 def _signal(cmd: str) -> None:
-    _write_atomic(HUD_SIGNAL, cmd)
+    write_atomic(HUD_SIGNAL, cmd)
 
 
 def _pythonw() -> str:
@@ -259,7 +241,7 @@ def open_hud() -> bool:
     try:
         # Seed the status so the HUD shows the last exchange immediately.
         with _lock:
-            _write_atomic(HUD_STATUS, json.dumps({**_status, "ts": time.time()}))
+            write_atomic(HUD_STATUS, json.dumps({**_status, "ts": time.time()}))
         subprocess.Popen(
             [_pythonw(), HUD_APP],
             cwd=BASE_DIR,

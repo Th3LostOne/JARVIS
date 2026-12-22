@@ -39,7 +39,7 @@ if _DIR not in sys.path:
 import command_catalog as catalog  # noqa: E402  (pure data, no side effects)
 import command_usage  # noqa: E402  (★ FREQUENT: counts per catalog phrase)
 
-from paths import data  # noqa: E402
+from paths import data, write_atomic  # noqa: E402
 PID_FILE    = data(".hud_pid")
 SIGNAL_FILE = data(".hud_signal")
 STATUS_FILE = data(".hud_status.json")
@@ -158,24 +158,6 @@ def _other_instance_running() -> bool:
         return pid != os.getpid() and _pid_alive(pid)
     except (OSError, ValueError):
         return False
-
-
-def _write_atomic(path: str, text: str) -> None:
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    for attempt in range(5):
-        try:
-            os.replace(tmp, path)   # readers never see a half-written file
-            return
-        except PermissionError:     # the other process is reading it right now
-            if attempt == 4:
-                try:
-                    os.remove(tmp)  # don't leave it behind
-                except OSError:
-                    pass
-                raise
-            time.sleep(0.01)
 
 
 def _remove_own_pid_file() -> None:
@@ -1685,14 +1667,14 @@ class CommandCenter:
 
 def main():
     if _other_instance_running():
-        _write_atomic(SIGNAL_FILE, "focus")      # bring the open one forward instead
+        write_atomic(SIGNAL_FILE, "focus")      # bring the open one forward instead
         return
     _enable_dpi_awareness()
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Jarvis.CommandCenter")
     except Exception:
         pass
-    _write_atomic(PID_FILE, str(os.getpid()))
+    write_atomic(PID_FILE, str(os.getpid()))
     try:
         if os.path.exists(SIGNAL_FILE):
             os.remove(SIGNAL_FILE)                # stale signal from a previous run

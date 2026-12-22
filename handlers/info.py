@@ -17,6 +17,7 @@ from config import (
     HOME_CITY, HOME_REGION, HOME_CURRENCY, SPORTS_TEAMS, SPORTS_ALIASES, SPORTS_LEAGUES, TEMP_UNIT, INFO_UA, NOTES_FILE, TRANSLATE_LANGS,
 )
 from tts import speak, show_or_say
+from wording import ordinal
 
 log = logging.getLogger("JARVIS")
 
@@ -177,12 +178,8 @@ def _applies(h: dict, region: str | None) -> bool:
     return h.get("global") or (region is not None and region in (h.get("counties") or []))
 
 
-def _ordinal(n: int) -> str:
-    return f"{n}{'th' if 11 <= n % 100 <= 13 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
-
-
 def _spoken_date(d: datetime.date) -> str:
-    return f"{d:%A}, {d:%B} {_ordinal(d.day)}"
+    return f"{d:%A}, {d:%B} {ordinal(d.day)}"
 
 
 def _away(days: int) -> str:
@@ -1066,7 +1063,7 @@ def _local_when(dt: datetime.datetime) -> str:
         return f"tomorrow{' night' if loc.hour >= 17 else ''} at {clock}"
     if 1 < days < 7:
         return f"{loc:%A} at {clock}"
-    return f"{loc:%B} {_ordinal(loc.day)} at {clock}"
+    return f"{loc:%B} {ordinal(loc.day)} at {clock}"
 
 
 def _ago(dt: datetime.datetime) -> str:
@@ -1079,7 +1076,7 @@ def _ago(dt: datetime.datetime) -> str:
         return "last night" if loc.hour >= 17 else "yesterday"
     if days < 7:
         return f"on {loc:%A}"
-    return f"on {loc:%B} {_ordinal(loc.day)}"
+    return f"on {loc:%B} {ordinal(loc.day)}"
 
 
 def _team_schedule(lg: str, tid: str) -> list:

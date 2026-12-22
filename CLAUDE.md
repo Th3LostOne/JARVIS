@@ -124,7 +124,8 @@ Jarvis/
 │   └── jarvis.ico          # tray, taskbar, window + notification icon (drawn by tools/make_icon.py)
 │
 ├── winfocus.py            # borrow foreground for WhatsApp/Discord typing, then hand focus back
-├── paths.py               # DATA_DIR = %LOCALAPPDATA%\JARVIS + data(name); moves old repo copies once
+├── paths.py               # DATA_DIR = %LOCALAPPDATA%\JARVIS + data(name), write_atomic(); moves old repo copies once
+├── wording.py             # ordinal(), join_and() for spoken sentences
 │
 # ── User data (in the repo, so OneDrive backs it up) ────────────────────────
 ├── .jarvis_memory.json    # personal facts (user data, gitignored — don't read)
@@ -185,7 +186,7 @@ Read these first when starting a new task:
 ## Import Dependency Chain (strictly one-way, no cycles)
 
 ```
-paths           ← (nothing)
+paths, wording  ← (nothing)
 logging_config  ← paths
 config          ← logging_config
 state           ← config, logging_config
@@ -274,7 +275,7 @@ jarvis          ← logging_config, tts, handlers.ai_handler, tray, voice_listen
 - **HUD look**: keep it quiet — accent colour on the category glyph and the picked row only, `LABEL`/`TEXT_DIM`/
   `TEXT_FAINT` for secondary text (`CYAN_DIM` and `LINE*` are for lines, too dark to read), sentence case for
   captions. The globe dims (`CommandCenter.dim`) while a card is up. Both sides write IPC files with
-  `_write_atomic`, which retries: `os.replace` fails on Windows while the other process is reading the file.
+  `paths.write_atomic`, which retries: `os.replace` fails on Windows while the other process is reading the file.
 - **HUD full screen** is native (strip WS_CAPTION, SetWindowPos to the monitor rect). Tk 8.6's `-fullscreen` always fills the *primary* monitor. Target monitor = EDID code in `hud_app.TARGET_MONITOR_IDS` (HP = `HPN`/`HWP`).
 - **Crash handling** lives in `logging_config.py`: `threading.excepthook` + `sys.excepthook` log CRITICAL with traceback → `_CrashReportHandler` writes `crash_reports/`. `recent_problems()` is an in-memory WARNING+ buffer (diagnostics reads that, never `jarvis.log`). Deliberate exits must call `end_session()` first, or the next start reports a crash.
 - **Diagnostics**: a new subsystem should add a check to `handlers/diagnostics.py` (and a `rep.fix(...)` only if the repair is safe and reversible). Background threads must be *named* — the runtime check looks them up by name (`listen-watchdog`, `tts-worker`, `discord-presence`, `game-watch`, `deadline-watch`, `clipboard-watch`,
@@ -405,6 +406,8 @@ Never read or modify these — they are runtime-generated (in `%LOCALAPPDATA%\JA
   route from the last board is in it, `transit.misheard_leave` turns it back into a leave alert. The same function runs *before* the AI
   (`handlers._from_context`) on any "remind me / alert / to leave" phrase about a bus: it rebuilds the command from the parts
   (route, nth, headsign by sound, minutes). Extend that, not the regexes, for new wordings.
+  Stop names are matched by `_asked_headsign`, which skips the request's own words (`_LEAVE_WORDS`: "remind me for the"
+  sounds like "Riverside") — add new request wordings there too.
   With no recent board it falls back to `_known` (`.bus_known.json`), only when the phrase is clearly about a bus.
   No direction said: `BUS_USUAL` (`local_secrets.py`) is set at once and the other direction suggested; the reply
   ("the other one", its name, "yes") is read by `transit.offer_reply` for 2 minutes.

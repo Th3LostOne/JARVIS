@@ -14,6 +14,7 @@ import threading
 
 from config import BASE_DIR
 from tts import speak
+from wording import ordinal
 
 log = logging.getLogger("JARVIS")
 
@@ -229,9 +230,8 @@ def handle_days_until_fact(key: str) -> bool:
     except ValueError:                     # Feb 29 in a non-leap year
         d = datetime.date(today.year if datetime.date(today.year, 3, 1) > today else today.year + 1, 3, 1)
     days = (d - today).days
-    suffix = "th" if 10 <= d.day % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(d.day % 10, "th")
     when = ("today!" if days == 0 else "tomorrow!" if days == 1 else
-            f"in {days} days, on {d:%A}." if days < 7 else f"in {days} days, on {d:%A}, {d:%B} {d.day}{suffix}.")
+            f"in {days} days, on {d:%A}." if days < 7 else f"in {days} days, on {d:%A}, {d:%B} {ordinal(d.day)}.")
     speak(f"Your {k} is {when}")
     return True
 

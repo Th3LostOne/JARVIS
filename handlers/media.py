@@ -88,7 +88,6 @@ def resume_music() -> bool:
         return False
     if not _control_spotify("playpause"):           # Spotify closed
         return False
-    log.info("Spotify resumed (after prayer)")
     return True
 
 

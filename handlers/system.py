@@ -889,10 +889,6 @@ def _pythonw() -> str:
     return os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
 
 
-def _autostart_command() -> str:
-    return f'"{_pythonw()}" "{os.path.join(BASE_DIR, "jarvis.py")}"'
-
-
 def _task_xml() -> str:
     from xml.sax.saxutils import escape
     user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}"

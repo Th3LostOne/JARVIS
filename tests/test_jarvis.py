@@ -1250,7 +1250,7 @@ class WeatherCardAndCutIn(unittest.TestCase):
         with mock.patch.object(info, "_home_location", return_value={"name": "Halifax", "lat": 1, "lon": 2}), \
                 mock.patch.object(info, "_fetch_weather", return_value=self._DATA), \
                 mock.patch.object(hud_bridge, "hud_visible", return_value=True), \
-                mock.patch.object(hud_bridge, "_write_atomic") as write, \
+                mock.patch.object(hud_bridge, "write_atomic") as write, \
                 mock.patch.object(hud_bridge, "publish"), \
                 mock.patch("tts.speak") as speak:
             info.handle_weather()
@@ -2249,6 +2249,22 @@ class NotIgnored(unittest.TestCase):
             lead = tr._leave_at(arm.call_args[0][0]) - now
         self.assertAlmostEqual(lead, 41 * 60 - tr.walk_seconds(deps[0]) - 60, delta=3)
         self.assertIn("86 to Bunney's Meadow", speak.call_args[0][0])
+
+    def test_request_words_are_not_a_stop(self):
+        """"remind me for the" once matched a stop called Riverside, so the alert went the wrong way."""
+        from unittest import mock
+        import handlers.transit as tr
+        heads = {"riverside", "lakeview", "northgate", "leeds", "heron", "aldershot", "downtown", "second ave"}
+        with mock.patch.dict(tr._last_shown, {"at": time.time(), "routes": {"86"}, "heads": heads}, clear=True):
+            for p in ("remind me for the 12:00 bus", "remind me for the bus in 16 minutes", "i'll take the 13 minute one",
+                      "alert me for the 86 in 20 minutes", "tell me when to leave for the bus in 15 minutes",
+                      "remind me to leave for the second 86 that's in 30 minutes", "remind me when the 86 comes"):
+                with self.subTest(no_stop=p):
+                    self.assertRegex(tr.misheard_leave(p), r"^remind me to leave for the (second )?(86|bus)( that's in \d+ minutes)?$")
+            for p, stop in (("remind me for the 9:32 rivers eyed bus", "riverside"), ("remind me for the lake few bus in 9 minutes", "lakeview"),
+                            ("remind me for the 86 to second ave", "second ave"), ("i'll take the 12 minute down town one", "downtown")):
+                with self.subTest(stop=p):
+                    self.assertIn(f" to {stop}", tr.misheard_leave(p))
 
     def test_bus_named_by_where_it_goes(self):
         from unittest import mock
@@ -3346,20 +3362,19 @@ class LostUpdatesAndEmptyCases(unittest.TestCase):
         """The other process reading the file makes os.replace fail for a moment."""
         import os, tempfile
         from unittest import mock
-        import hud_app, hud_bridge
+        import paths
         real = os.replace
-        for mod in (hud_app, hud_bridge):
-            with tempfile.TemporaryDirectory() as d:
-                path = os.path.join(d, "status.json")
-                fails = [PermissionError(), PermissionError(), None]
-                with mock.patch.object(mod.os, "replace", side_effect=lambda a, b: real(a, b) if (e := fails.pop(0)) is None
-                                       else (_ for _ in ()).throw(e)):
-                    mod._write_atomic(path, "new")
-                with open(path) as f:
-                    self.assertEqual(f.read(), "new")
-                with mock.patch.object(mod.os, "replace", side_effect=PermissionError()):
-                    self.assertRaises(PermissionError, mod._write_atomic, path, "newer")
-                self.assertEqual(os.listdir(d), ["status.json"])       # no orphaned .tmp
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "status.json")
+            fails = [PermissionError(), PermissionError(), None]
+            with mock.patch.object(os, "replace", side_effect=lambda a, b: real(a, b) if (e := fails.pop(0)) is None
+                                   else (_ for _ in ()).throw(e)):
+                paths.write_atomic(path, "new")
+            with open(path) as f:
+                self.assertEqual(f.read(), "new")
+            with mock.patch.object(os, "replace", side_effect=PermissionError()):
+                self.assertRaises(PermissionError, paths.write_atomic, path, "newer")
+            self.assertEqual(os.listdir(d), ["status.json"])       # no orphaned .tmp
 
 
 class CancelReminderAndStutter(unittest.TestCase):

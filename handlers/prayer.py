@@ -18,6 +18,7 @@ import threading
 import time
 
 from tts import speak, show_or_say
+from wording import ordinal
 
 log = logging.getLogger("JARVIS")
 
@@ -522,14 +523,10 @@ def hijri(day: datetime.date, adjust: int | None = None) -> tuple:
     return 30 * n + j - 30, m, l - (709 * m) // 24
 
 
-def _ordinal(n: int) -> str:
-    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
-
-
 def hijri_text(day: datetime.date) -> str:
     """'the 10th of Rajab, 1448'."""
     y, m, d = hijri(day)
-    return f"the {_ordinal(d)} of {HIJRI_MONTHS[m - 1]}, {y}"
+    return f"the {ordinal(d)} of {HIJRI_MONTHS[m - 1]}, {y}"
 
 
 def is_ramadan(day: datetime.date) -> bool:

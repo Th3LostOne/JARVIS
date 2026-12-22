@@ -24,7 +24,7 @@ from config import (
     BUS_STOP_RADIUS, BUS_WALK_MINUTES, BUS_SCREEN_SECONDS, BUS_DOOR_MINUTES, BUS_WALK_SPEED, BUS_USUAL,
     BUS_CHANGE_MINUTES,
 )
-from paths import data
+from paths import data, write_atomic
 from tts import speak, show_or_say
 
 log = logging.getLogger("JARVIS")
@@ -108,6 +108,14 @@ def _in_minutes(ts: float, now: float) -> str:
 
 def _clock(dt: datetime.datetime) -> str:
     return f"{dt:%I:%M %p}".lstrip("0")
+
+
+def _clock_at(ts: float) -> str:
+    return _clock(datetime.datetime.fromtimestamp(ts))
+
+
+def _to(bus: dict) -> str:
+    return f" to {bus['headsign']}" if bus["headsign"] else ""
 
 
 def _route_matches(name: str, wanted: list) -> bool:
@@ -218,9 +226,7 @@ def _save_known(deps: list) -> None:
         return
     _known[:] = new
     try:
-        with open(_KNOWN_FILE + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(new, f)
-        os.replace(_KNOWN_FILE + ".tmp", _KNOWN_FILE)
+        write_atomic(_KNOWN_FILE, json.dumps(new))
     except OSError as e:
         log.warning(f"Known bus routes not saved: {e}")
 
@@ -277,6 +283,29 @@ _LEAVE_ASK = re.compile(r"\b(?:remind\s+me|reminder|alert|notify\s+me|(?:to|shou
                         r"|i\s+want(?:\s+to\s+(?:take|catch))?)\b")
 
 
+# The words of the request itself: "remind me for the" sounds enough like "Riverside" to
+# match it, so headsigns are only looked for in what's left between them.
+_LEAVE_WORDS = re.compile(
+    r"\b(?:(?:remind|alert|notify|tell|give|let)\s+me(?:\s+know)?|(?:set\s+)?(?:an?\s+)?(?:reminder|alert)"
+    r"|i(?:'ll|\s+will)\s+(?:take|catch)|i\s+want(?:\s+to\s+(?:take|catch))?|(?:when\s+)?(?:(?:to|should\s+i)\s+)?leav(?:e|ing)"
+    r"|(?:that's|which\s+is)|com(?:es?|ing)|arriv\w+|next|first|second|third|fourth|\d\w*|bus|one)\b"
+    r"(?:\s+(?:for|of|about|in|on|at|when|to|before)\b)?(?:\s+(?:the|an?)\b)?")
+
+
+def _asked_headsign(rest: str, heads, rough: bool = False) -> str | None:
+    """The headsign named in a request: said exactly, else what the words between the
+    request's own sound like. rough: accept a badly misheard name too."""
+    said = [h for h in heads if len(h) > 3 and re.search(rf"(?<!\w){re.escape(h.lower())}(?!\w)", rest)]
+    if said:
+        return match_headsign(max(said, key=len), said)
+    parts = _LEAVE_WORDS.split(rest)
+    for least in (0.7, 0.55) if rough else (0.7,):
+        for part in parts:
+            if head := match_headsign(part, heads, least):
+                return head
+    return None
+
+
 def misheard_leave(heard: str, from_ai: bool = False) -> str | None:
     """Any wording that asks to be told about a bus, rebuilt from its parts — route, which
     one, where it goes, how far away — as a command the parser knows. Real ones:
@@ -305,7 +334,7 @@ def misheard_leave(heard: str, from_ai: bool = False) -> str | None:
     heads = _last_shown.get("heads", ()) if recent else ()
     if asked and not recent:            # no board up lately: buses seen before, if it's clearly about one
         known = {h.lower() for _, h in _known if h}
-        if (match_headsign(rest, known) or re.search(r"\bbus\b", rest)
+        if (_asked_headsign(rest, known) or re.search(r"\bbus\b", rest)
                 or re.search(r"\bwhen\b.*\b(?:comes?|coming|arriv\w+|here|due|leaves?|leaving)\b", rest)):
             routes, heads = {r.lower() for r, _ in _known}, known
     route = next((m.group(1) for m in re.finditer(r"\b(\d{1,3}[a-z]?)(?:st|nd|rd|th)?\b", rest)
@@ -314,7 +343,7 @@ def misheard_leave(heard: str, from_ai: bool = False) -> str | None:
         m = re.search(r"\b(\d{1,3})\s+bus\b|\bbus\s+(\d{1,3})\b", rest)
         route = (m.group(1) or m.group(2)) if m else None
     # With the minutes to back it up, a rougher match of the name is safe.
-    head = match_headsign(rest, heads, 0.55 if mins else 0.7)
+    head = _asked_headsign(rest, heads, rough=bool(mins))
     nth = re.search(r"\b(second|2nd|third|3rd|fourth|4th)\b", rest)
     # "the third one" / "the 9:32" right after the board
     pointed = recent and (nth or mins) and (re.search(r"\bone\b", rest) or clock)
@@ -383,7 +412,7 @@ def bus_board_card(deps: list, now: float | None = None) -> dict:
         first = dirs[0]
         spoken.append(f"The {r} to {first[0]} {_in_minutes(first[1][0]['time'], now)}")
     first = deps[0]
-    return {"title": "BUS TIMES", "subtitle": f"UPDATED {_clock(datetime.datetime.fromtimestamp(now))}",
+    return {"title": "BUS TIMES", "subtitle": f"UPDATED {_clock_at(now)}",
             "caption": f"Next: {first['route']} to {first['headsign'] or first['stop']}",
             "sections": sections, "text": ". ".join(spoken[:4]) + "."}
 
@@ -584,9 +613,8 @@ def _speak_nth(deps: list, route: str | None, headsign: str | None, nth: int) ->
         to = f" to {headsign}" if headsign else ""
         speak(f"I don't see a {_which(nth)}{route or 'bus'}{to} coming to the stops near you.")
         return
-    to = f" to {bus['headsign']}" if bus["headsign"] else ""
-    speak(f"The {_which(nth)}{bus['route']}{to} comes {_in_minutes(bus['time'], now)}, "
-          f"at {_clock(datetime.datetime.fromtimestamp(bus['time']))}.")
+    speak(f"The {_which(nth)}{bus['route']}{_to(bus)} comes {_in_minutes(bus['time'], now)}, "
+          f"at {_clock_at(bus['time'])}.")
 
 
 def handle_bus(route: str | None = None, destination: str | None = None, nth: int | None = None) -> None:
@@ -663,8 +691,7 @@ def bus_sentence() -> str | None:
     if not deps:
         return None
     d = deps[0]
-    to = f" to {d['headsign']}" if d["headsign"] else ""
-    return f"Next bus: the {d['route']}{to}, {_in_minutes(d['time'], time.time())}."
+    return f"Next bus: the {d['route']}{_to(d)}, {_in_minutes(d['time'], time.time())}."
 
 
 # ── "Tell me when to leave for the bus" ──────────────────────────────────────
@@ -683,9 +710,7 @@ def _save_alert(bus: dict | None) -> None:
             if os.path.exists(_ALERT_FILE):
                 os.remove(_ALERT_FILE)
             return
-        with open(_ALERT_FILE + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(bus, f)
-        os.replace(_ALERT_FILE + ".tmp", _ALERT_FILE)
+        write_atomic(_ALERT_FILE, json.dumps(bus))
     except OSError as e:
         log.warning(f"Bus alert not saved: {e}")
 
@@ -704,10 +729,6 @@ def _leave_at(bus: dict) -> float:
     return bus.get("leave_at") or bus["time"] - walk_seconds(bus) - 60          # a minute early
 
 
-def _to(bus: dict) -> str:
-    return f" to {bus['headsign']}" if bus["headsign"] else ""
-
-
 def _fresh_time(bus: dict) -> dict:
     """The same bus with its latest live time (unchanged if it can't be looked up). "said" =
     the time you were last told, "told" = you've been told to leave."""
@@ -716,10 +737,10 @@ def _fresh_time(bus: dict) -> dict:
                 if d["headsign"] == bus["headsign"] and abs(d["time"] - bus["time"]) < 600]
         if near:
             fresh = min(near, key=lambda d: abs(d["time"] - bus["time"]))
-            fresh = {**fresh, "said": bus.get("said", bus["time"]), **({"told": True} if bus.get("told") else {})}
+            new = {**bus, **fresh, "said": bus.get("said", bus["time"])}
             if bus.get("leave_at"):       # a time you chose stays, unless the bus is now early
-                fresh = {**fresh, "leave_at": bus["leave_at"] + min(0, fresh["time"] - bus["time"])}
-            return fresh
+                new["leave_at"] += min(0, fresh["time"] - bus["time"])
+            return new
     except Exception as e:
         log.info(f"Bus leave alert: refresh failed ({type(e).__name__}) — using the plan")
     return bus
@@ -778,7 +799,6 @@ def _leave_due(timer) -> None:
         bus = _leave_bus
     bus, now = _fresh_time(bus), time.time()
     moved, lead = _moved(bus), _leave_at(bus) - now
-    at = lambda ts: _clock(datetime.datetime.fromtimestamp(ts))
     name = f"the {bus['route']}{_to(bus)}"
 
     if bus.get("told"):
@@ -788,8 +808,8 @@ def _leave_due(timer) -> None:
         if moved:
             again = lead > 120 and not bus.get("leave_at")        # late enough to wait inside
             if _arm_leave({**bus, "said": bus["time"], "told": not again}, timer):
-                _bus_update(f"Bus update: {name} is now {moved}, at {at(bus['time'])}."
-                            + (f" No rush, I'll tell you again around {at(_leave_at(bus))}." if again
+                _bus_update(f"Bus update: {name} is now {moved}, at {_clock_at(bus['time'])}."
+                            + (f" No rush, I'll tell you again around {_clock_at(_leave_at(bus))}." if again
                                else " Hurry." if moved.endswith("earlier") else ""))
             return
         _arm_leave(bus, timer)
@@ -797,8 +817,8 @@ def _leave_due(timer) -> None:
 
     if lead > 45:
         if _arm_leave({**bus, "said": bus["time"]} if moved else bus, timer) and moved:
-            _bus_update(f"Bus update: {name} is now {moved}, at {at(bus['time'])}. "
-                        f"I'll tell you to leave around {at(_leave_at(bus))}.")
+            _bus_update(f"Bus update: {name} is now {moved}, at {_clock_at(bus['time'])}. "
+                        f"I'll tell you to leave around {_clock_at(_leave_at(bus))}.")
         return
 
     if bus["time"] < now - 60:
@@ -887,11 +907,10 @@ def alert_sentence() -> str | None:
     bus = _leave_bus
     if not bus:
         return None
-    at = lambda ts: _clock(datetime.datetime.fromtimestamp(ts))
     if bus.get("told"):
-        return f"It's time to leave for the {bus['route']}{_to(bus)}, which comes at {at(bus['time'])}."
-    return (f"I'll tell you to leave around {at(_leave_at(bus))} for the {bus['route']}{_to(bus)}, "
-            f"which comes at {at(bus['time'])}.")
+        return f"It's time to leave for the {bus['route']}{_to(bus)}, which comes at {_clock_at(bus['time'])}."
+    return (f"I'll tell you to leave around {_clock_at(_leave_at(bus))} for the {bus['route']}{_to(bus)}, "
+            f"which comes at {_clock_at(bus['time'])}.")
 
 
 def _speak_alert_status() -> None:
@@ -976,24 +995,23 @@ def _move_alert(when: str) -> None:
     if not bus:
         speak("There's no bus reminder to move.")
         return
-    at = lambda ts: _clock(datetime.datetime.fromtimestamp(ts))
     ts = _move_time(when, bus, now)
     if ts is None:
         speak("I didn't catch the time for that.")
         return
-    keep = f"I've kept it at {at(_leave_at(bus))}."
+    keep = f"I've kept it at {_clock_at(_leave_at(bus))}."
     if ts >= bus["time"]:
-        speak(f"The {bus['route']} comes at {at(bus['time'])}, so {at(ts)} is too late. {keep}")
+        speak(f"The {bus['route']} comes at {_clock_at(bus['time'])}, so {_clock_at(ts)} is too late. {keep}")
         return
     if ts <= now:
-        speak(f"{at(ts)} has already passed. {keep}")
+        speak(f"{_clock_at(ts)} has already passed. {keep}")
         return
     walk = walk_seconds(bus)
     _cancel_leave()
     _arm_leave({**bus, "leave_at": ts, "said": bus["time"], "told": False})
     late = (f" Careful, it's about {round(walk / 60)} minutes to the stop, so you could miss it."
             if bus["time"] - ts < walk else "")
-    speak(f"Okay, I'll tell you at {at(ts)} for the {bus['route']}{_to(bus)}, which comes at {at(bus['time'])}.{late}")
+    speak(f"Okay, I'll tell you at {_clock_at(ts)} for the {bus['route']}{_to(bus)}, which comes at {_clock_at(bus['time'])}.{late}")
 
 
 _offer: dict = {}                    # the other direction just suggested: {route, heads, other, until}
@@ -1009,7 +1027,7 @@ def _suggest_other(deps: list, bus: dict, now: float) -> str:
     _offer.update(route=bus["route"], other=other["headsign"].lower(), until=now + 120,
                   heads={d["headsign"].lower() for d in deps if d["headsign"] and d["route"] == bus["route"]})
     return (f" Or say {other['headsign']} for the other way, at "
-            f"{_clock(datetime.datetime.fromtimestamp(other['time']))}.")
+            f"{_clock_at(other['time'])}.")
 
 
 def offer_reply(heard: str) -> str | None:
@@ -1080,7 +1098,7 @@ def handle_bus_leave(action: str = "start", route: str | None = None, headsign: 
               f" at {bus['stop'] or 'your stop'}.{other}")
         return
     _arm_leave(bus)
-    speak(f"I'll tell you when to leave, around {_clock(datetime.datetime.fromtimestamp(now + lead))}, "
-          f"for the {bus['route']}{_to(bus)} at {_clock(datetime.datetime.fromtimestamp(bus['time']))}. "
+    speak(f"I'll tell you when to leave, around {_clock_at(now + lead)}, "
+          f"for the {bus['route']}{_to(bus)} at {_clock_at(bus['time'])}. "
           f"That's about {round(walk / 60)} minutes to {bus['stop'] or 'the stop'}. I'll let you know if its time changes.{other}")
     log.info(f"Bus leave alert in {lead / 60:.0f} min for route {bus['route']} ({bus['headsign']}).")

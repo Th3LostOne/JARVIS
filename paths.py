@@ -10,6 +10,7 @@ once, on first import.
 """
 import os
 import shutil
+import time
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "JARVIS")
@@ -18,6 +19,26 @@ os.makedirs(DATA_DIR, exist_ok=True)
 
 def data(name: str) -> str:
     return os.path.join(DATA_DIR, name)
+
+
+def write_atomic(path: str, text: str) -> None:
+    """Replace a file in one step, so another process never reads half of it. Windows refuses
+    while that process has the file open, so it's tried a few times."""
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 4:
+                try:
+                    os.remove(tmp)  # don't leave it behind
+                except OSError:
+                    pass
+                raise
+            time.sleep(0.01)
 
 
 _MOVED = (

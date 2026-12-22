@@ -17,6 +17,7 @@ from config import (
 )
 from tts import speak, _q, _QUIPS_LAUNCH, _QUIPS_DONE, _QUIPS_SEARCH
 from logging_config import _NO_WINDOW
+from wording import join_and
 
 log = logging.getLogger("JARVIS")
 
@@ -299,14 +300,10 @@ def handle_close_sequence(name: str) -> None:
         return
     closed = [a for a in apps if _close_quietly(a)]
     if closed:
-        speak(f"Closed {_join(closed)}.")
+        speak(f"Closed {join_and(closed)}.")
     else:
         speak(f"Nothing from {name} is running.")
     log.info(f"Closed {name}: {closed or 'nothing running'}.")
-
-
-def _join(words: list) -> str:
-    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
 _ITEM_SPLIT = re.compile(r"\s*,\s*|\s+(?:and|plus|also|then|&)\s+")
@@ -345,9 +342,9 @@ def handle_mode_edit(action: str, name: str | None = None, items_text: str | Non
         all_m = modes.all_modes()
         custom = modes.custom_modes()
         names = [n.removesuffix(" mode") for n in all_m]
-        msg = f"You have {len(names)} modes: {_join(names)}."
+        msg = f"You have {len(names)} modes: {join_and(names)}."
         if custom:
-            msg += f" {_join([n.removesuffix(' mode') for n in custom])} {'are' if len(custom) > 1 else 'is'} yours."
+            msg += f" {join_and([n.removesuffix(' mode') for n in custom])} {'are' if len(custom) > 1 else 'is'} yours."
         speak(msg)
         return
     key = modes.mode_key(name or "")
@@ -361,7 +358,7 @@ def handle_mode_edit(action: str, name: str | None = None, items_text: str | Non
         if current is None:
             speak(f"There's no {key}.")
         else:
-            speak(f"{key.capitalize()} opens {_join([_item_label(i) for i in current])}.")
+            speak(f"{key.capitalize()} opens {join_and([_item_label(i) for i in current])}.")
         return
 
     if action == "delete":
@@ -375,7 +372,7 @@ def handle_mode_edit(action: str, name: str | None = None, items_text: str | Non
         return
 
     items, unknown = resolve_mode_items(items_text or "")
-    skipped = f" I didn't recognise {_join(unknown)}." if unknown else ""
+    skipped = f" I didn't recognise {join_and(unknown)}." if unknown else ""
     if action in ("add", "remove") and current is None:
         speak(f"There's no {key} yet. Say make a {base} mode with, and the apps.")
         return
@@ -393,7 +390,7 @@ def handle_mode_edit(action: str, name: str | None = None, items_text: str | Non
         labels = {_item_label(i) for i in items}
         new = [i for i in current if i not in items and _item_label(i) not in labels]
         if len(new) == len(current):
-            speak(f"{key.capitalize()} doesn't open {_join([_item_label(i) for i in items])}.")
+            speak(f"{key.capitalize()} doesn't open {join_and([_item_label(i) for i in items])}.")
             return
         verb = "Updated"
     if not new:
@@ -401,7 +398,7 @@ def handle_mode_edit(action: str, name: str | None = None, items_text: str | Non
         return
     # Save as app names / URLs, so built-in candidate-path lists become portable names.
     modes.save_mode(key, [_item_app(i) or i for i in new])
-    speak(f"{verb} {key}: {_join([_item_label(i) for i in new])}.{skipped}")
+    speak(f"{verb} {key}: {join_and([_item_label(i) for i in new])}.{skipped}")
     log.info(f"Mode {action}: {key} → {new}")
 
 

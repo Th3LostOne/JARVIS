@@ -9,6 +9,9 @@ from config import (
     WHATSAPP_CONTACTS,
 )
 
+# parse_intent uses ~750 patterns; Python keeps 512, so every phrase recompiled them (28 ms, now 1).
+re._MAXCACHE = max(re._MAXCACHE, 4096)
+
 # ── Action-verb synonym groups ────────────────────────────────────────────────
 # Used in multiple checks below so we define them once here.
 
@@ -485,13 +488,15 @@ _FUZZY_CANONICAL_COMMANDS = (
 
 # ── Bus / email / WhatsApp ───────────────────────────────────────────────────
 _ROUTE = r"(\d{1,3}[a-z]?)"
+_ROUTE_NAMED = _ROUTE.replace("(", "(?P<route>", 1)
+_POLITE = r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?"
 _BUS_ASK = re.compile(r"\b(?:when|what\s+time|how\s+long|next|times?|schedule|coming|arriving|leaving|due)\b")
 _BUS_VERBS = r"(?:coming|arriving|getting\s+here|here|come|arrive|get\s+here|leaving|leave|due)"
 
 
 _BUS_NTH = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4}
 _BUS_LEAVE_RE = re.compile(
-    r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:"
+    _POLITE + r"(?:"
     r"(?P<ask>(?:(?:set|create|make|add|put|start|give|i\s+(?:want|need))\s+(?:me\s+)?)?(?:an?\s+|the\s+)?"
     r"(?:reminder|alert|alarm|timer)(?:\s+for\s+me)?\s+(?:(?:to|for\s+when\s+(?:to|i\s+(?:should|need\s+to|have\s+to)))\s+"
     r"(?:leave|go|head\s+out)\s+(?:for|to\s+(?:catch|get|take))|to\s+(?:catch|take)|for)"
@@ -500,7 +505,7 @@ _BUS_LEAVE_RE = re.compile(
     r"|(?P<take>(?:i\s+(?:want|wanna|need|have|got)\s+to|i\s+wanna|i(?:'ll|\s+will)|i'm\s+(?:going\s+to|gonna)"
     r"|i\s+am\s+(?:going\s+to|gonna)|let\s+me|let's)\s+(?:take|catch|get)))"
     r"\s+(?P<the>the\s+|my\s+)?(?:(?P<nth>next|" + "|".join(_BUS_NTH) + r")\s+)?"
-    r"(?:(?:bus\s+)?" + _ROUTE.replace("(", "(?P<route>", 1) + r"(?P<bus>\s+bus)?|bus)"
+    r"(?:(?:bus\s+)?" + _ROUTE_NAMED + r"(?P<bus>\s+bus)?|bus)"
     r"(?:\s+(?:to|towards|for|going\s+to)\s+(?P<dest>[a-z' ]+?))?"
     r"(?:\s+(?P<that>(?:that(?:'s|s|\s+is|\s+will\s+be)?|which\s+is|the\s+one)\s+)?"
     r"(?:(?P<verb>coming|comes|arriving|arrives|leaving|leaves|due|here)\s+)?in\s+(?:about\s+|around\s+|like\s+)?"
@@ -509,17 +514,17 @@ _BUS_LEAVE_RE = re.compile(
 
 # "remind me when the 86 comes": an alert, not a question about the time
 _BUS_COMES_RE = re.compile(
-    r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:(?:remind|alert|notify)\s+me|let\s+me\s+know)\s+when\s+"
+    _POLITE + r"(?:(?:remind|alert|notify)\s+me|let\s+me\s+know)\s+when\s+"
     r"(?:the\s+|my\s+)(?:(?P<nth>next|" + "|".join(_BUS_NTH) + r")\s+)?"
-    r"(?:(?:bus\s+)?" + _ROUTE.replace("(", "(?P<route>", 1) + r"(?:\s+bus)?|bus)"
+    r"(?:(?:bus\s+)?" + _ROUTE_NAMED + r"(?:\s+bus)?|bus)"
     r"(?:\s+(?:to|towards|for|going\s+to)\s+(?P<dest>[a-z' ]+?))?\s+"
     r"(?:(?:is|'s)\s+)?(?:about\s+to\s+)?(?:comes?|coming|arrives?|arriving|here|gets\s+here|due|close|near(?:by)?)(?:\s+please)?")
 
 
 # "remind me for the 86": no direction, handlers/transit.py suggests one
 _BUS_FOR_RE = re.compile(
-    r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:remind|alert|notify)\s+me\s+(?:for|about|of)\s+(?:the|my)\s+(?:next\s+)?"
-    r"(?:bus\s+)?" + _ROUTE.replace("(", "(?P<route>", 1) + r"(?:\s+bus)?(?:\s+(?:to|towards|going\s+to)\s+(?P<dest>[a-z' ]+?))?(?:\s+please)?")
+    _POLITE + r"(?:remind|alert|notify)\s+me\s+(?:for|about|of)\s+(?:the|my)\s+(?:next\s+)?"
+    r"(?:bus\s+)?" + _ROUTE_NAMED + r"(?:\s+bus)?(?:\s+(?:to|towards|going\s+to)\s+(?P<dest>[a-z' ]+?))?(?:\s+please)?")
 
 
 def _bus_leave_request(t: str):
@@ -562,7 +567,7 @@ def _bus_leave_request(t: str):
 _BUS_WHEN_RE = re.compile(
     r"(?:when(?:'s|s|\s+(?:is|does|will|do))|what\s+time(?:'s|\s+(?:is|does|will))|how\s+long\s+(?:until|till|til|before|for)"
     r"|how\s+(?:far|long)\s+(?:away\s+)?is|where(?:'s|\s+is))\s+(?P<the>the\s+|my\s+)?(?:next\s+)?"
-    r"(?:(?P<nth>" + "|".join(_BUS_NTH) + r")\s+)?(?:(?:(?P<b1>bus)\s+|route\s+)?" + _ROUTE.replace("(", "(?P<route>", 1)
+    r"(?:(?P<nth>" + "|".join(_BUS_NTH) + r")\s+)?(?:(?:(?P<b1>bus)\s+|route\s+)?" + _ROUTE_NAMED
     + r"(?P<b2>\s+bus)?|bus)(?:\s+(?:to|towards|for|going\s+to)\s+(?P<dest>[a-z' ]+?))?(?:\s+" + _BUS_VERBS + r")?")
 
 
@@ -593,7 +598,7 @@ BUS_MOVE_WHEN = (r"(?:\d{1,2}(?::?\d{2})?(?:\s*[ap]\.?m\b\.?)?|\d{1,3}\s+(?:minu
 def _bus_move(t: str):
     """"move the bus reminder to 9:50" — the short forms ("remind me at 950 instead") only mean
     this while an alert is set, so handlers/transit.py move_request turns them into it."""
-    m = re.fullmatch(r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:move|change|set|switch|push|make)\s+(?:the\s+|my\s+)?bus\s+"
+    m = re.fullmatch(_POLITE + r"(?:move|change|set|switch|push|make)\s+(?:the\s+|my\s+)?bus\s+"
                      rf"(?:reminder|alert|alarm)\s+(?:(?:to|for|at)\s+)?({BUS_MOVE_WHEN})(?:\s+instead)?(?:\s+please)?", _digits(t))
     return ("bus_leave", "move", m.group(1)) if m else None
 
@@ -616,9 +621,6 @@ def _bus_request(t: str):
             or re.fullmatch(r"(?:stop|don't|do\s+not)\s+(?:remind(?:ing)?|alert(?:ing)?|tell(?:ing)?)\s+me\s+(?:about|for|when\s+to\s+leave\s+for)"
                             rf"\s+(?:the\s+|my\s+)?(?:.*\bbus\b.*|{_ROUTE})", t)):
         return ("bus_leave", "cancel", None)
-    if re.fullmatch(r"(?:do\s+i\s+have\s+(?:a|any)|what(?:'s|\s+is)\s+my|is\s+(?:my|the|there\s+a)|check\s+my|show\s+(?:me\s+)?my)\s+"
-                    r"bus\s+(?:alert|reminder|alarm)s?(?:\s+(?:set|on|still\s+on))?", t):
-        return ("bus_leave", "status", None)
     move = _bus_move(t)
     if move:
         return move

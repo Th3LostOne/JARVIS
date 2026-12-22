@@ -257,14 +257,3 @@ def handle_new_messages(app: str | None = None) -> None:
     show_or_say(text, card)
     with _lock:
         _reported.update(m["id"] for m in pending)
-
-
-def database_readable() -> tuple[bool, str]:
-    """For diagnostics."""
-    try:
-        con = _connect()
-        con.execute("SELECT count(*) FROM Notification").fetchone()
-        con.close()
-        return True, "readable"
-    except Exception as e:
-        return False, f"{type(e).__name__}: {e}"

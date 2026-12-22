@@ -14,6 +14,7 @@ import threading
 import time
 
 from tts import speak
+from wording import join_and
 import state
 
 log = logging.getLogger("JARVIS")
@@ -135,10 +136,6 @@ def _file_label(lnk: str) -> str:
     return os.path.basename(lnk)[:-4]
 
 
-def _join(words: list) -> str:
-    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
-
-
 def _when(t: float) -> str:
     d = datetime.datetime.fromtimestamp(t)
     today = datetime.date.today()
@@ -158,9 +155,9 @@ def leave_off_sentence(snap: dict, running: list) -> tuple:
         return ("Everything from last time is already open.", [], [])
     had = []
     if apps:
-        had.append(f"you had {_join(apps)} open")
+        had.append(f"you had {join_and(apps)} open")
     if files:
-        had.append(f"you were working on {_join([_file_label(f) for f in files])}")
+        had.append(f"you were working on {join_and([_file_label(f) for f in files])}")
     return (f"Last session, {_when(snap.get('t', time.time()))}, {' and '.join(had)}. "
             "Want me to reopen them?", apps, files)
 

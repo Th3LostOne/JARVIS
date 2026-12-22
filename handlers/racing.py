@@ -125,10 +125,6 @@ def restore_setup() -> bool:
     return True
 
 
-def setup_active() -> bool:
-    return _setup is not None
-
-
 def on_sim_start() -> None:
     if RACE_AUTO_SETUP:
         threading.Thread(target=apply_setup, kwargs={"launch_companions": True},

@@ -77,7 +77,10 @@ from handlers.hud import handle_hud, handle_card, handle_quiet_mode, handle_resu
 from handlers.diagnostics import handle_diagnostics
 from handlers.routines import handle_goodnight, handle_daily_recap
 from handlers.agenda import handle_calendar
-from handlers.transit import handle_bus, handle_bus_leave, handle_bus_screen, misheard_leave, leave_alert_set, heard_route, shown_route, pointed_when, offer_reply, move_request
+from handlers.transit import (
+    handle_bus, handle_bus_leave, handle_bus_screen, misheard_leave, leave_alert_set,
+    heard_route, shown_route, pointed_when, offer_reply, move_request,
+)
 from handlers.whatsapp import handle_whatsapp_message, handle_send_pending
 from handlers.discord_voice import handle_discord_join
 from handlers.racing import handle_race_info, handle_race_setup
@@ -106,7 +109,6 @@ _LONG_ANSWER_CHARS = 220
 
 
 def _is_long(reply: str) -> bool:
-    import re
     return len(reply) > _LONG_ANSWER_CHARS or len(re.findall(r"[.!?](?:\s|$)", reply)) > 2
 
 
@@ -158,8 +160,7 @@ def _process_command(text: str) -> None:
         state.last_command = text             # "try again" reruns the whole thing
         return
     intent, *args = parse_intent(text)
-    if intent == "ai" or (intent == "confirm" and not state.pending_action) \
-            or (leave_alert_set() and re.search(r"\binstead\b", text.lower())) or (intent == "reminder_at" and args[0] is None and re.search(r"\bto\s+(?:leave|catch|take)\b", text.lower())):
+    if _maybe_about_bus(text, intent, args):
         meant = _from_context(text)
         if meant:
             log.info(f"\U0001f68c {text!r} is about the bus: {meant!r}")
@@ -187,10 +188,19 @@ def _process_command(text: str) -> None:
         speak("Something went wrong with that one.")
 
 
+def _maybe_about_bus(text: str, intent: str, args: list) -> bool:
+    """The parser had no good answer, or one that a bus alert or board could explain better."""
+    t = text.lower()
+    return (intent == "ai"
+            or (intent == "confirm" and not state.pending_action)
+            or (leave_alert_set() and bool(re.search(r"\binstead\b", t)))
+            or (intent == "reminder_at" and args[0] is None
+                and bool(re.search(r"\bto\s+(?:leave|catch|take)\b", t))))
+
+
 def _from_context(text: str) -> str | None:
     """Phrases only the last bus board or alert explains, before the AI has to guess (it
     picked an 88 that doesn't exist for "the 16 minute Bunney's Meadow one")."""
-    import re
     t = text.lower().strip()
     if leave_alert_set() and re.fullmatch(r"(?:cancel|stop|delete|remove|clear|turn\s+off)\s+(?:the\s+|my\s+|that\s+)?"
                                           r"(?:reminder|alert)", t):

@@ -17,6 +17,7 @@ from tts import speak, _stop_tts, _tts_queue, _init_pygame_mixer, _precache_quip
 from handlers import process_command
 from handlers.ai_handler import ROUTE_BLOCKED
 from intent_parser import parse_intent
+from wording import ordinal
 import state
 import hud_bridge
 import stt
@@ -51,9 +52,7 @@ def boot_greeting(now=None) -> str:
     now = now or datetime.datetime.now()
     h = now.hour
     part = "Good morning" if 5 <= h < 12 else "Good afternoon" if 12 <= h < 17 else "Good evening"
-    d = now.day
-    suffix = "th" if 10 <= d % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(d % 10, "th")
-    return (f"{part}. It's {now:%A}, {now:%B} {d}{suffix}. "
+    return (f"{part}. It's {now:%A}, {now:%B} {ordinal(now.day)}. "
             "All systems are online, and I'm listening.")
 
 

@@ -88,12 +88,6 @@ def capture(target: str = "window", hwnd=None):
             _u32.SetThreadDpiAwarenessContext(old)
 
 
-def _window_title(hwnd) -> str:
-    buf = ctypes.create_unicode_buffer(512)
-    _u32.GetWindowTextW(W.HWND(hwnd), buf, 512)
-    return buf.value
-
-
 # ── OCR ───────────────────────────────────────────────────────────────────────
 def ocr_available() -> bool:
     try:
